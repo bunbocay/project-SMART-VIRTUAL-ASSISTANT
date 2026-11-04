@@ -66,3 +66,20 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# SQLite
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Local environment
+.env
+.DS_Store
+.pytest_cache/
+# Local VS Code settings
+.vscode/
