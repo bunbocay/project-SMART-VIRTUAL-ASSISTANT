@@ -55,10 +55,30 @@ function getErrorMessage(data) {
     return data.detail.map(err => err.msg).join('; ');
 }
 
-// GET /api/items/ -> { items: [...], total: n }
+// Danh sách lô đồ đang hiển thị (đã áp dụng bộ lọc), dùng khi sửa
+let currentItems = [];
+
+// Ghép các ô tìm kiếm/lọc thành query string cho GET /api/items/
+function buildFilterQuery() {
+    const params = new URLSearchParams();
+    const search = document.getElementById('search-input').value.trim();
+    const category = document.getElementById('filter-category').value;
+    const condition = document.getElementById('filter-condition').value;
+    const status = document.getElementById('filter-status').value;
+
+    if (search) params.append('search', search);
+    if (category) params.append('category', category);
+    if (condition) params.append('condition', condition);
+    if (status) params.append('status', status);
+
+    const query = params.toString();
+    return query ? API_URL + '?' + query : API_URL;
+}
+
+// GET /api/items/ (có tìm kiếm/lọc) -> { items: [...], total: n }
 async function loadItems() {
     try {
-        const response = await fetch(API_URL);
+        const response = await fetch(buildFilterQuery());
         const data = await response.json();
 
         if (!response.ok) {
@@ -66,6 +86,7 @@ async function loadItems() {
             return;
         }
 
+        currentItems = data.items;
         renderTable(data.items);
         document.getElementById('total-count').innerText = data.total;
     } catch (error) {
@@ -108,12 +129,10 @@ function openCreateModal() {
     document.getElementById('item-modal').style.display = 'flex';
 }
 
-// Lấy dữ liệu lô đồ từ GET /api/items/ rồi đổ vào form sửa
+// Lấy lô đồ từ danh sách đang hiển thị rồi đổ vào form sửa
 async function openEditModal(id) {
     try {
-        const response = await fetch(API_URL);
-        const data = await response.json();
-        const item = data.items.find(i => i.id === id);
+        const item = currentItems.find(i => i.id === id);
 
         if (!item) {
             showAlert('Không tìm thấy lô đồ đang hoạt động', 'error');

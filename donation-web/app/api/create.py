@@ -1,6 +1,7 @@
-import re
+﻿import re
 from datetime import date
-from fastapi import APIRouter
+from typing import Optional
+from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.db.database import get_db
@@ -80,17 +81,42 @@ def create_item(payload: ItemCreate):
         return dict(new_row)
 
 @router.get("/")
-def get_items():
-    """Lấy danh sách tất cả các lô đồ đang hoạt động."""
-    
+def get_items(
+    search: Optional[str] = Query(None, description="Tìm kiếm theo tên vật phẩm"),
+    category: Optional[str] = Query(None, description="Lọc theo danh mục"),
+    condition: Optional[str] = Query(None, description="Lọc theo tình trạng"),
+    status: Optional[str] = Query(None, description="Lọc theo trạng thái"),
+):
+    """Lấy danh sách lô đồ đang hoạt động, có thể tìm kiếm và lọc."""
+
+    query = "SELECT * FROM items WHERE is_active = 1"
+    params = []
+
+    if search and search.strip():
+        query += " AND lower(name) LIKE lower(?)"
+        params.append(f"%{search.strip()}%")
+
+    if category and category.strip():
+        query += " AND category = ?"
+        params.append(category.strip())
+
+    if condition and condition.strip():
+        query += " AND condition = ?"
+        params.append(condition.strip())
+
+    if status and status.strip():
+        query += " AND status = ?"
+        params.append(status.strip())
+
+    query += " ORDER BY id DESC"
+
     with get_db() as conn:
-        rows = conn.execute(
-            "SELECT * FROM items WHERE is_active = 1 ORDER BY id DESC"
-        ).fetchall()
-        
+        rows = conn.execute(query, params).fetchall()
+
         items = [dict(row) for row in rows]
-        
+
         return {
             "items": items,
             "total": len(items)
         }
+

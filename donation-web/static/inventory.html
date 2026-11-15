@@ -26,6 +26,33 @@
                 <button class="btn btn-outline" onclick="loadItems()">⟳ Làm mới</button>
             </div>
 
+            <div class="filter-bar">
+                <input id="search-input" type="text" placeholder="Tìm theo tên đồ..." oninput="loadItems()">
+
+                <select id="filter-category" onchange="loadItems()">
+                    <option value="">Tất cả loại</option>
+                    <option value="SCHOOL_SUPPLIES">Đồ dùng học tập</option>
+                    <option value="CLOTHING">Quần áo</option>
+                    <option value="PACKAGED_FOOD">Thực phẩm đóng gói</option>
+                    <option value="BEVERAGE">Thức uống</option>
+                    <option value="OTHER">Khác</option>
+                </select>
+
+                <select id="filter-condition" onchange="loadItems()">
+                    <option value="">Tất cả tình trạng</option>
+                    <option value="GOOD">Tốt</option>
+                    <option value="USABLE">Có thể sử dụng</option>
+                    <option value="NEEDS_REVIEW">Cần xem xét</option>
+                    <option value="UNUSABLE">Không thể sử dụng</option>
+                </select>
+
+                <select id="filter-status" onchange="loadItems()">
+                    <option value="">Tất cả trạng thái</option>
+                    <option value="AVAILABLE">Sẵn sàng</option>
+                    <option value="BLOCKED">Bị khóa</option>
+                </select>
+            </div>
+
             <div style="overflow-x: auto;">
                 <table class="inventory-table">
                     <thead>
