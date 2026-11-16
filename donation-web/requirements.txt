@@ -2,3 +2,5 @@ fastapi
 uvicorn
 pytest
 httpx
+pydantic>=2,<3
+tzdata

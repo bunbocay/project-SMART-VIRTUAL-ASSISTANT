@@ -1,4 +1,4 @@
-﻿import re
+import re
 from datetime import date
 from typing import Optional
 from fastapi import APIRouter, Query
@@ -89,7 +89,7 @@ def get_items(
 ):
     """Lấy danh sách lô đồ đang hoạt động, có thể tìm kiếm và lọc."""
 
-    query = "SELECT * FROM items WHERE is_active = 1"
+    query = "SELECT * FROM v_inventory_quantities WHERE is_active = 1"
     params = []
 
     if search and search.strip():

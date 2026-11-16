@@ -1,7 +1,6 @@
 
 import re
 from datetime import date
-from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Path, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -12,23 +11,7 @@ from app.db.database import get_db
 router = APIRouter(prefix="/api/items", tags=["Items"])
 
 
-# Các giá trị đã thống nhất trong tài liệu của nhóm
-Category = Literal[
-    "SCHOOL_SUPPLIES",
-    "CLOTHING",
-    "PACKAGED_FOOD",
-    "BEVERAGE",
-    "OTHER",
-]
-
-Condition = Literal[
-    "GOOD",
-    "USABLE",
-    "NEEDS_REVIEW",
-    "UNUSABLE",
-]
-
-Status = Literal["AVAILABLE", "BLOCKED"]
+from app.common.contracts import Category, Condition, Status, vietnam_today
 
 
 class ItemUpdate(BaseModel):
@@ -101,11 +84,22 @@ def validate_item_rules(item):
                     detail="Hạn dùng không hợp lệ",
                 )
 
-            if expiry_day < date.today():
+            if expiry_day < vietnam_today():
                 raise HTTPException(
                     status_code=422,
                     detail="Đồ đã hết hạn không thể AVAILABLE",
                 )
+
+
+def ensure_item_not_reserved(conn, item_id):
+    """V1: do not mutate a lot used by the current proposal."""
+    row = conn.execute(
+        """SELECT 1 FROM allocation_lines l
+           JOIN allocation_runs a ON a.id=l.run_id
+           WHERE a.is_current=1 AND l.item_id=? LIMIT 1""", (item_id,)
+    ).fetchone()
+    if row:
+        raise HTTPException(status_code=409, detail="Lô đồ đang thuộc phương án hiện hành; cần hủy phương án trước")
 
 
 @router.patch("/{item_id}")
@@ -137,6 +131,7 @@ def update_item(
             )
 
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
 
         # Tìm đúng lô đồ theo ID
         row = conn.execute(
@@ -149,6 +144,8 @@ def update_item(
                 status_code=404,
                 detail="Không tìm thấy lô đồ đang hoạt động",
             )
+
+        ensure_item_not_reserved(conn, item_id)
 
         # Kết hợp thông tin cũ và những trường mới
         updated_data = dict(row)
@@ -193,6 +190,8 @@ def delete_item(item_id: int = Path(gt=0)):
     """
 
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        ensure_item_not_reserved(conn, item_id)
 
         result = conn.execute(
             """

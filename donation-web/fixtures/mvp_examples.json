@@ -1,0 +1,379 @@
+{
+  "donation": {
+    "donor_name": "Donor demo A",
+    "lines": [
+      {
+        "name": "Balo",
+        "category": "SCHOOL_SUPPLIES",
+        "quantity": 5,
+        "condition": "GOOD",
+        "expiry_date": null
+      },
+      {
+        "name": "Vở",
+        "category": "SCHOOL_SUPPLIES",
+        "quantity": 20,
+        "condition": "USABLE",
+        "expiry_date": null
+      }
+    ]
+  },
+  "request": {
+    "recipient_name": "Đại diện demo A",
+    "organization": "Mái ấm demo A",
+    "lines": [
+      {
+        "name": "Balo",
+        "category": "SCHOOL_SUPPLIES",
+        "quantity": 6,
+        "min_condition": "GOOD"
+      },
+      {
+        "name": "Vở",
+        "category": "SCHOOL_SUPPLIES",
+        "quantity": 15,
+        "min_condition": "USABLE"
+      }
+    ]
+  },
+  "allocation_input": {
+    "items": [
+      {
+        "item_id": 1,
+        "name": "Balo",
+        "category": "SCHOOL_SUPPLIES",
+        "quantity": 5,
+        "condition": "GOOD",
+        "status": "AVAILABLE",
+        "is_active": 1,
+        "expiry_date": null
+      },
+      {
+        "item_id": 2,
+        "name": "Vở",
+        "category": "SCHOOL_SUPPLIES",
+        "quantity": 20,
+        "condition": "USABLE",
+        "status": "AVAILABLE",
+        "is_active": 1,
+        "expiry_date": null
+      }
+    ],
+    "requests": [
+      {
+        "request_id": 1,
+        "request_line_id": 1,
+        "line_order": 1,
+        "accepted_at": "2026-11-16 15:00:00.000",
+        "name": "Balo",
+        "category": "SCHOOL_SUPPLIES",
+        "quantity": 6,
+        "min_condition": "GOOD"
+      },
+      {
+        "request_id": 1,
+        "request_line_id": 2,
+        "line_order": 2,
+        "accepted_at": "2026-11-16 15:00:00.000",
+        "name": "Vở",
+        "category": "SCHOOL_SUPPLIES",
+        "quantity": 15,
+        "min_condition": "USABLE"
+      }
+    ]
+  },
+  "allocation_output": {
+    "lines": [
+      {
+        "item_id": 1,
+        "request_line_id": 1,
+        "allocated_quantity": 5
+      },
+      {
+        "item_id": 2,
+        "request_line_id": 2,
+        "allocated_quantity": 15
+      }
+    ]
+  },
+  "ai_parse_request": {
+    "mode": "request",
+    "text": "Mái ấm demo A cần 6 balo tốt và 15 quyển vở"
+  },
+  "ai_parse_response": {
+    "mode": "request",
+    "status": "NEEDS_CLARIFICATION",
+    "draft": {
+      "organization": "Mái ấm demo A",
+      "lines": [
+        {
+          "name": "Balo",
+          "category": "SCHOOL_SUPPLIES",
+          "quantity": 6,
+          "min_condition": "GOOD"
+        },
+        {
+          "name": "Vở",
+          "category": "SCHOOL_SUPPLIES",
+          "quantity": 15
+        }
+      ]
+    },
+    "missing_fields": [
+      "recipient_name",
+      "lines.1.min_condition"
+    ],
+    "message": "Bổ sung người đại diện và tình trạng tối thiểu của vở."
+  },
+  "all_categories_fixture": {
+    "as_of": "2026-11-16",
+    "donation": {
+      "donor_name": "Donor demo 5 danh mục",
+      "lines": [
+        {
+          "name": "Balo",
+          "category": "SCHOOL_SUPPLIES",
+          "quantity": 5,
+          "condition": "GOOD",
+          "expiry_date": null
+        },
+        {
+          "name": "Áo",
+          "category": "CLOTHING",
+          "quantity": 4,
+          "condition": "USABLE",
+          "expiry_date": null
+        },
+        {
+          "name": "Mì gói",
+          "category": "PACKAGED_FOOD",
+          "quantity": 8,
+          "condition": "GOOD",
+          "expiry_date": "2026-12-31"
+        },
+        {
+          "name": "Nước uống",
+          "category": "BEVERAGE",
+          "quantity": 6,
+          "condition": "GOOD",
+          "expiry_date": "2026-11-16"
+        },
+        {
+          "name": "Chăn",
+          "category": "OTHER",
+          "quantity": 3,
+          "condition": "GOOD",
+          "expiry_date": null
+        }
+      ]
+    },
+    "request": {
+      "recipient_name": "Đại diện demo",
+      "organization": "Đơn vị demo",
+      "lines": [
+        {
+          "name": "Balo",
+          "category": "SCHOOL_SUPPLIES",
+          "quantity": 6,
+          "min_condition": "USABLE"
+        },
+        {
+          "name": "Áo",
+          "category": "CLOTHING",
+          "quantity": 3,
+          "min_condition": "USABLE"
+        },
+        {
+          "name": "Mì gói",
+          "category": "PACKAGED_FOOD",
+          "quantity": 10,
+          "min_condition": "USABLE"
+        },
+        {
+          "name": "Nước uống",
+          "category": "BEVERAGE",
+          "quantity": 7,
+          "min_condition": "USABLE"
+        },
+        {
+          "name": "Chăn",
+          "category": "OTHER",
+          "quantity": 4,
+          "min_condition": "USABLE"
+        }
+      ]
+    },
+    "allocation_input": {
+      "items": [
+        {
+          "item_id": 1,
+          "name": "Balo",
+          "category": "SCHOOL_SUPPLIES",
+          "quantity": 5,
+          "condition": "GOOD",
+          "status": "AVAILABLE",
+          "is_active": 1,
+          "expiry_date": null
+        },
+        {
+          "item_id": 2,
+          "name": "Áo",
+          "category": "CLOTHING",
+          "quantity": 4,
+          "condition": "USABLE",
+          "status": "AVAILABLE",
+          "is_active": 1,
+          "expiry_date": null
+        },
+        {
+          "item_id": 3,
+          "name": "Mì gói",
+          "category": "PACKAGED_FOOD",
+          "quantity": 8,
+          "condition": "GOOD",
+          "status": "AVAILABLE",
+          "is_active": 1,
+          "expiry_date": "2026-12-31"
+        },
+        {
+          "item_id": 4,
+          "name": "Nước uống",
+          "category": "BEVERAGE",
+          "quantity": 6,
+          "condition": "GOOD",
+          "status": "AVAILABLE",
+          "is_active": 1,
+          "expiry_date": "2026-11-16"
+        },
+        {
+          "item_id": 5,
+          "name": "Chăn",
+          "category": "OTHER",
+          "quantity": 3,
+          "condition": "GOOD",
+          "status": "AVAILABLE",
+          "is_active": 1,
+          "expiry_date": null
+        },
+        {
+          "item_id": 6,
+          "name": "Mì gói",
+          "category": "PACKAGED_FOOD",
+          "quantity": 99,
+          "condition": "GOOD",
+          "status": "AVAILABLE",
+          "is_active": 1,
+          "expiry_date": "2026-11-15"
+        },
+        {
+          "item_id": 7,
+          "name": "Nước uống",
+          "category": "BEVERAGE",
+          "quantity": 99,
+          "condition": "GOOD",
+          "status": "BLOCKED",
+          "is_active": 1,
+          "expiry_date": null
+        },
+        {
+          "item_id": 8,
+          "name": "Chăn",
+          "category": "OTHER",
+          "quantity": 99,
+          "condition": "UNUSABLE",
+          "status": "BLOCKED",
+          "is_active": 1,
+          "expiry_date": null
+        }
+      ],
+      "requests": [
+        {
+          "request_id": 1,
+          "request_line_id": 1,
+          "line_order": 1,
+          "accepted_at": "2026-11-16 15:00:00.000",
+          "name": "Balo",
+          "category": "SCHOOL_SUPPLIES",
+          "quantity": 6,
+          "min_condition": "USABLE"
+        },
+        {
+          "request_id": 1,
+          "request_line_id": 2,
+          "line_order": 2,
+          "accepted_at": "2026-11-16 15:00:00.000",
+          "name": "Áo",
+          "category": "CLOTHING",
+          "quantity": 3,
+          "min_condition": "USABLE"
+        },
+        {
+          "request_id": 1,
+          "request_line_id": 3,
+          "line_order": 3,
+          "accepted_at": "2026-11-16 15:00:00.000",
+          "name": "Mì gói",
+          "category": "PACKAGED_FOOD",
+          "quantity": 10,
+          "min_condition": "USABLE"
+        },
+        {
+          "request_id": 1,
+          "request_line_id": 4,
+          "line_order": 4,
+          "accepted_at": "2026-11-16 15:00:00.000",
+          "name": "Nước uống",
+          "category": "BEVERAGE",
+          "quantity": 7,
+          "min_condition": "USABLE"
+        },
+        {
+          "request_id": 1,
+          "request_line_id": 5,
+          "line_order": 5,
+          "accepted_at": "2026-11-16 15:00:00.000",
+          "name": "Chăn",
+          "category": "OTHER",
+          "quantity": 4,
+          "min_condition": "USABLE"
+        }
+      ]
+    },
+    "expected_eligible_item_ids": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "expected_allocation_output": {
+      "lines": [
+        {
+          "item_id": 1,
+          "request_line_id": 1,
+          "allocated_quantity": 5
+        },
+        {
+          "item_id": 2,
+          "request_line_id": 2,
+          "allocated_quantity": 3
+        },
+        {
+          "item_id": 3,
+          "request_line_id": 3,
+          "allocated_quantity": 8
+        },
+        {
+          "item_id": 4,
+          "request_line_id": 4,
+          "allocated_quantity": 6
+        },
+        {
+          "item_id": 5,
+          "request_line_id": 5,
+          "allocated_quantity": 3
+        }
+      ]
+    }
+  }
+}
