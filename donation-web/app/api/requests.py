@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 
 from fastapi import APIRouter, HTTPException, Path
 
@@ -6,6 +7,21 @@ from app.common.contracts import RequestIn
 from app.db.database import get_db
 
 router = APIRouter(prefix="/api/requests", tags=["Requests"])
+
+
+@contextmanager
+def _read_snapshot():
+    """Một read transaction cho toàn bộ SELECT của một request GET.
+
+    Python (sqlite3, isolation_level mặc định) không tự mở transaction cho
+    SELECT, nên cần BEGIN tường minh. BEGIN phải đứng TRƯỚC câu đọc đầu tiên
+    để snapshot run và số lượng cấp luôn thuộc cùng một current run, kể cả
+    khi TV4 đổi current run giữa chừng. Không xóa dòng BEGIN này.
+    get_db() sẽ commit khi thoát. Giữ xử lý bên trong thật ngắn.
+    """
+    with get_db() as conn:
+        conn.execute("BEGIN")
+        yield conn
 
 
 def _current_snapshot_line_ids(conn):
@@ -110,8 +126,8 @@ def create_request(payload: RequestIn):
 
 @router.get("/")
 def get_requests():
-    """Lấy danh sách phiếu nhu cầu, mới nhất trước."""
-    with get_db() as conn:
+    """Lấy danh sách phiếu nhu cầu, mới nhất trước (đọc nhất quán theo một current run)."""
+    with _read_snapshot() as conn:
         snapshot_ids = _current_snapshot_line_ids(conn)
         forms = conn.execute(
             "SELECT * FROM request_forms ORDER BY id DESC"
@@ -123,7 +139,7 @@ def get_requests():
 @router.get("/{request_id}")
 def get_request(request_id: int = Path(gt=0)):
     """Lấy chi tiết một phiếu nhu cầu kèm trạng thái cấp phát theo current run."""
-    with get_db() as conn:
+    with _read_snapshot() as conn:
         form = conn.execute(
             "SELECT * FROM request_forms WHERE id = ?", (request_id,)
         ).fetchone()
