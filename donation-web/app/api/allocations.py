@@ -182,12 +182,12 @@ def run_allocation(payload: AllocationRunIn = AllocationRunIn()):
             run_detail = _build_run_detail(run_row, line_rows)
     except AllocationVerificationError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail=str(exc),
         ) from exc
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail=str(exc),
         ) from exc
 

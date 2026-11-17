@@ -1,4 +1,4 @@
-"""Unit tests for TV4 independent verifier (V01-V14)."""
+"""Unit tests for TV4 independent verifier (V01-V17, including FCFS priority checks)."""
 from datetime import date
 import json
 from pathlib import Path
@@ -88,8 +88,33 @@ def _sample_snapshot() -> AllocationInput:
     )
 
 
-def test_v01_empty_allocation_output_passes():
-    data = _sample_snapshot()
+def test_v01_empty_allocation_output_passes_when_no_compatible_supply():
+    data = AllocationInput(
+        items=[
+            InventoryLot(
+                item_id=3,
+                name="Mì gói",
+                category="PACKAGED_FOOD",
+                quantity=10,
+                condition="GOOD",
+                status="BLOCKED",
+                is_active=1,
+                expiry_date="2026-11-15",
+            )
+        ],
+        requests=[
+            DemandLine(
+                request_id=2,
+                request_line_id=3,
+                line_order=2,
+                accepted_at="2026-11-16 10:01:00.000",
+                name="Mì gói",
+                category="PACKAGED_FOOD",
+                quantity=2,
+                min_condition="USABLE",
+            )
+        ],
+    )
     result = AllocationOutput(lines=[])
     assert verify_allocation(data, result, as_of=AS_OF) is None
 
@@ -344,3 +369,115 @@ def test_v14_deterministic_engine_and_verifier_on_all_categories_fixture():
     actual = allocate_fcfs(data, as_of=day)
     assert actual == expected
     assert verify_allocation(data, actual, as_of=day) is None
+
+
+def test_v15_fcfs_priority_inversion_p1_before_p2_short_stock_rejected():
+    """Regression test: P1 arrives before P2, stock is insufficient (5 < 4 + 4).
+    Giving P2 more at the expense of P1 must be rejected by verify_allocation.
+    """
+    data = AllocationInput(
+        items=[
+            InventoryLot(
+                item_id=1,
+                name="Balo",
+                category="SCHOOL_SUPPLIES",
+                quantity=5,
+                condition="GOOD",
+                status="AVAILABLE",
+                is_active=1,
+            )
+        ],
+        requests=[
+            DemandLine(
+                request_id=1,
+                request_line_id=1,
+                line_order=1,
+                accepted_at="2026-11-16 10:00:00.000",
+                name="Balo",
+                category="SCHOOL_SUPPLIES",
+                quantity=4,
+                min_condition="USABLE",
+            ),
+            DemandLine(
+                request_id=2,
+                request_line_id=2,
+                line_order=1,
+                accepted_at="2026-11-16 10:05:00.000",
+                name="Balo",
+                category="SCHOOL_SUPPLIES",
+                quantity=4,
+                min_condition="USABLE",
+            ),
+        ],
+    )
+    wrong_fcfs = AllocationOutput(
+        lines=[
+            AllocationLineOut(item_id=1, request_line_id=1, allocated_quantity=1),
+            AllocationLineOut(item_id=1, request_line_id=2, allocated_quantity=4),
+        ]
+    )
+    with pytest.raises(AllocationVerificationError, match="FCFS priority violation"):
+        verify_allocation(data, wrong_fcfs, as_of=AS_OF)
+
+    correct_fcfs = AllocationOutput(
+        lines=[
+            AllocationLineOut(item_id=1, request_line_id=1, allocated_quantity=4),
+            AllocationLineOut(item_id=1, request_line_id=2, allocated_quantity=1),
+        ]
+    )
+    assert verify_allocation(data, correct_fcfs, as_of=AS_OF) is None
+
+
+def test_v16_unfulfilled_demand_when_compatible_stock_remains_rejected():
+    """Verifier must reject under-allocation when compatible supply is still available."""
+    data = _sample_snapshot()
+    under_allocated = AllocationOutput(
+        lines=[
+            AllocationLineOut(item_id=1, request_line_id=1, allocated_quantity=5),
+        ]
+    )
+    with pytest.raises(AllocationVerificationError, match="Unfulfilled demand"):
+        verify_allocation(data, under_allocated, as_of=AS_OF)
+
+
+def test_v17_wrong_lot_id_order_rejected():
+    """Verifier must reject skipping a lower compatible item_id in favor of a higher item_id."""
+    data = AllocationInput(
+        items=[
+            InventoryLot(
+                item_id=1,
+                name="Balo",
+                category="SCHOOL_SUPPLIES",
+                quantity=5,
+                condition="GOOD",
+                status="AVAILABLE",
+                is_active=1,
+            ),
+            InventoryLot(
+                item_id=2,
+                name="Balo",
+                category="SCHOOL_SUPPLIES",
+                quantity=5,
+                condition="GOOD",
+                status="AVAILABLE",
+                is_active=1,
+            ),
+        ],
+        requests=[
+            DemandLine(
+                request_id=1,
+                request_line_id=1,
+                line_order=1,
+                accepted_at="2026-11-16 10:00:00",
+                name="Balo",
+                category="SCHOOL_SUPPLIES",
+                quantity=3,
+                min_condition="GOOD",
+            )
+        ],
+    )
+    wrong_lot = AllocationOutput(
+        lines=[AllocationLineOut(item_id=2, request_line_id=1, allocated_quantity=3)]
+    )
+    with pytest.raises(AllocationVerificationError, match="Lot order violation"):
+        verify_allocation(data, wrong_lot, as_of=AS_OF)
