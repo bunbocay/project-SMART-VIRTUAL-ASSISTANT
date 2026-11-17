@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api.allocations import router as allocations_router
 from app.api.create import router as create_router
 from app.api.edit_delete import router as edit_delete_router
 
@@ -16,6 +17,7 @@ app = FastAPI(title="Hệ thống Quyên góp Đồ từ thiện")
 # Quản lý lô đồ: POST /api/items/, GET /api/items/, PATCH/DELETE /api/items/{id}
 app.include_router(create_router)
 app.include_router(edit_delete_router)
+app.include_router(allocations_router)
 
 
 @app.get("/", response_class=HTMLResponse)
