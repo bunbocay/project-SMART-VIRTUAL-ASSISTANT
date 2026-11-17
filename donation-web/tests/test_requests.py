@@ -160,3 +160,131 @@ def test_fulfillment_status_follows_current_run_snapshot(env):
     form2 = client.get("/api/requests/2").json()
     assert form2["fulfillment_status"] == "PENDING"
     assert all(line["fulfillment_status"] == "PENDING" for line in form2["lines"])
+
+
+def _snapshot():
+    return json.dumps({"as_of": "2026-11-17", "data": {"items": [], "requests": [
+        {"request_id": 1, "request_line_id": 1, "line_order": 1, "accepted_at": "2026-11-17 03:01:00.000",
+         "name": "Balo", "category": "SCHOOL_SUPPLIES", "quantity": 6, "min_condition": "GOOD"},
+        {"request_id": 1, "request_line_id": 2, "line_order": 2, "accepted_at": "2026-11-17 03:01:00.000",
+         "name": "Áo", "category": "CLOTHING", "quantity": 3, "min_condition": "USABLE"},
+    ]}})
+
+
+def _seed_two_runs(db_path, journal_mode="WAL"):
+    """Run 1 (current): Balo 4/6 PARTIAL, Áo 0/3 UNFULFILLED.
+    Run 2 (chưa current): Balo 6/6 và Áo 3/3, tức FULFILLED."""
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(f"PRAGMA journal_mode={journal_mode}")
+        conn.execute(
+            "INSERT INTO request_forms(id, recipient_name, organization) VALUES (1, 'Đại diện B', 'Mái ấm B')"
+        )
+        conn.execute(
+            "INSERT INTO request_lines(id, request_id, line_order, name, category, quantity, min_condition) VALUES "
+            "(1, 1, 1, 'Balo', 'SCHOOL_SUPPLIES', 6, 'GOOD'), (2, 1, 2, 'Áo', 'CLOTHING', 3, 'USABLE')"
+        )
+        conn.execute("INSERT INTO donation_forms(id, donor_name) VALUES (1, 'Donor test')")
+        conn.execute(
+            "INSERT INTO donation_lines(id, donation_id, line_order, name, category, quantity, condition) VALUES "
+            "(1, 1, 1, 'Balo', 'SCHOOL_SUPPLIES', 10, 'GOOD'), (2, 1, 2, 'Áo', 'CLOTHING', 10, 'USABLE')"
+        )
+        conn.execute(
+            "INSERT INTO items(id, name, category, quantity, condition, status, donation_line_id) VALUES "
+            "(1, 'Balo', 'SCHOOL_SUPPLIES', 10, 'GOOD', 'AVAILABLE', 1), "
+            "(2, 'Áo', 'CLOTHING', 10, 'USABLE', 'AVAILABLE', 2)"
+        )
+        conn.execute(
+            "INSERT INTO allocation_runs(id, algorithm, is_current, input_snapshot_json) VALUES "
+            "(1, 'FCFS', 1, ?), (2, 'FCFS', 0, ?)",
+            (_snapshot(), _snapshot()),
+        )
+        conn.execute(
+            "INSERT INTO allocation_lines(run_id, item_id, request_line_id, allocated_quantity) VALUES "
+            "(1, 1, 1, 4), (2, 1, 1, 6), (2, 2, 2, 3)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _switch_to_run_2(db_path, timeout):
+    """Giả lập TV4 đổi current run: run 1 -> 0, run 2 -> 1 trong một transaction."""
+    conn = sqlite3.connect(db_path, timeout=timeout)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("UPDATE allocation_runs SET is_current = 0 WHERE id = 1")
+        conn.execute("UPDATE allocation_runs SET is_current = 1 WHERE id = 2")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def switch_mid_read(env, monkeypatch):
+    """Đổi current run ngay sau khi API đọc snapshot, trước khi đọc số lượng cấp."""
+    _, db_path = env
+    original = requests_api._build_request
+    outcome = {"switched": False, "switch_error": None, "timeout": 5}
+
+    def switching(conn, form, snapshot_ids):
+        if not outcome["switched"]:
+            outcome["switched"] = True
+            try:
+                _switch_to_run_2(db_path, outcome["timeout"])
+            except sqlite3.OperationalError as exc:
+                outcome["switch_error"] = exc
+        return original(conn, form, snapshot_ids)
+
+    monkeypatch.setattr(requests_api, "_build_request", switching)
+    return outcome
+
+
+@pytest.mark.parametrize("url,pick", [
+    ("/api/requests/", lambda body: body["items"][0]),
+    ("/api/requests/1", lambda body: body),
+])
+def test_reads_stay_on_one_run_when_current_run_switches(env, switch_mid_read, url, pick):
+    """WAL: writer vẫn commit được, nhưng API phải trả trọn vẹn run cũ (không trộn trạng thái và số lượng)."""
+    client, db_path = env
+    _seed_two_runs(db_path, journal_mode="WAL")
+
+    form = pick(client.get(url).json())
+
+    assert switch_mid_read["switched"] is True
+    assert switch_mid_read["switch_error"] is None
+    assert form["fulfillment_status"] == "PARTIAL"
+    line1, line2 = form["lines"]
+    assert (line1["allocated_quantity"], line1["remaining_quantity"], line1["fulfillment_status"]) == (4, 2, "PARTIAL")
+    assert (line2["allocated_quantity"], line2["remaining_quantity"], line2["fulfillment_status"]) == (0, 3, "UNFULFILLED")
+
+    # Lần đọc sau đó mới thấy run 2.
+    after = client.get("/api/requests/1").json()
+    assert after["fulfillment_status"] == "FULFILLED"
+    assert [line["allocated_quantity"] for line in after["lines"]] == [6, 3]
+
+
+def test_open_read_transaction_blocks_concurrent_switch_in_rollback_journal(env, switch_mid_read):
+    """Journal mặc định (DELETE): writer không commit được khi read transaction còn giữ khóa; hết timeout thì báo locked."""
+    client, db_path = env
+    _seed_two_runs(db_path, journal_mode="DELETE")
+    switch_mid_read["timeout"] = 0.3
+
+    body = client.get("/api/requests/1").json()
+
+    assert switch_mid_read["switched"] is True
+    assert switch_mid_read["switch_error"] is not None
+    assert "locked" in str(switch_mid_read["switch_error"]).lower()
+    assert body["fulfillment_status"] == "PARTIAL"
+    assert [line["allocated_quantity"] for line in body["lines"]] == [4, 0]
+
+    # Sau khi read kết thúc, run 1 vẫn là current vì writer đã rollback.
+    conn = sqlite3.connect(db_path)
+    try:
+        current = conn.execute("SELECT id FROM allocation_runs WHERE is_current = 1").fetchone()[0]
+    finally:
+        conn.close()
+    assert current == 1
