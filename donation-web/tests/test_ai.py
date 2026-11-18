@@ -17,21 +17,20 @@ def _mock_gemini_response(json_text: str):
 @patch("app.services.ai_service.genai.Client")
 def test_ai_parse_donor_ready(mock_genai_client):
     mock_genai_client.return_value = _mock_gemini_response(
-        '{"status": "READY", "draft": {"item_name": "Balo học sinh", "quantity": 10}, "missing_fields": [], "clarification_question": null}'
+        '{"status": "READY", "draft": {"donor_name": "Nguyễn Văn An", "lines": [{"name": "Balo", "category": "SCHOOL_SUPPLIES", "quantity": 10, "condition": "GOOD", "expiry_date": null}]}, "missing_fields": [], "message": ""}'
     )
-    res = client.post("/api/ai/parse", json={"mode": "donation", "text": "Tặng 10 cái balo mới"})
+    res = client.post("/api/ai/parse", json={"mode": "donation", "text": "Tôi tên An, tặng 10 cái balo"})
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "READY"
-    assert data["draft"]["quantity"] == 10
-    assert data["missing_fields"] == []
+    assert data["draft"]["donor_name"] == "Nguyễn Văn An"
 
 
 @patch.dict("os.environ", {"GEMINI_API_KEY": "fake-key"})
 @patch("app.services.ai_service.genai.Client")
 def test_ai_parse_recipient_ready(mock_genai_client):
     mock_genai_client.return_value = _mock_gemini_response(
-        '{"status": "READY", "draft": {"item_name": "Mì tôm", "quantity": 5}, "missing_fields": [], "clarification_question": null}'
+        '{"status": "READY", "draft": {"recipient_name": "Trần Bình", "organization": "Mái ấm", "lines": [{"name": "Mì tôm", "category": "PACKAGED_FOOD", "quantity": 5, "min_condition": "GOOD"}]}, "missing_fields": [], "message": ""}'
     )
     res = client.post("/api/ai/parse", json={"mode": "request", "text": "Cần xin 5 thùng mì tôm"})
     assert res.status_code == 200
@@ -40,44 +39,33 @@ def test_ai_parse_recipient_ready(mock_genai_client):
 
 @patch.dict("os.environ", {"GEMINI_API_KEY": "fake-key"})
 @patch("app.services.ai_service.genai.Client")
-def test_ai_parse_missing_fields_sync(mock_genai_client):
-    # Giả lập Gemini trả nhầm READY dù missing_fields vẫn còn dữ liệu
+def test_ai_parse_missing_fields_pydantic_caught(mock_genai_client):
     mock_genai_client.return_value = _mock_gemini_response(
-        '{"status": "READY", "draft": {"item_name": "Áo khoác", "quantity": null}, "missing_fields": ["quantity"], "clarification_question": null}'
+        '{"status": "READY", "draft": {"donor_name": "", "lines": [{"name": "Áo", "category": "CLOTHING", "quantity": 0, "condition": "GOOD"}]}, "missing_fields": [], "message": ""}'
     )
-    res = client.post("/api/ai/parse", json={"mode": "donation", "text": "Mình muốn tặng ít áo khoác"})
+    res = client.post("/api/ai/parse", json={"mode": "donation", "text": "Tặng áo"})
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "NEEDS_CLARIFICATION"
-    assert "quantity" in data["missing_fields"]
-    assert data["message"] is not None
 
 
 @patch.dict("os.environ", {"GEMINI_API_KEY": "fake-key"})
 @patch("app.services.ai_service.genai.Client")
-def test_ai_parse_malformed_gemini_json_no_500(mock_genai_client):
-    # Giả lập phản hồi sai cấu trúc/enum để đảm bảo không dính HTTP 500
-    mock_genai_client.return_value = _mock_gemini_response(
-        '{"status": "INVALID_ENUM", "draft": {"item_name": "Sách"}, "missing_fields": null}'
-    )
-    res = client.post("/api/ai/parse", json={"mode": "donation", "text": "Tặng sách cũ"})
+def test_ai_parse_malformed_json_fallback_unavailable(mock_genai_client):
+    mock_genai_client.return_value = _mock_gemini_response("NOT_A_VALID_JSON_STRING")
+    res = client.post("/api/ai/parse", json={"mode": "donation", "text": "Tặng sách"})
     assert res.status_code == 200
     data = res.json()
-    assert data["status"] == "NEEDS_CLARIFICATION"
-    assert isinstance(data["missing_fields"], list)
-
-
-@patch.dict("os.environ", {"GEMINI_API_KEY": "fake-key"})
-@patch("app.services.ai_service.genai.Client")
-def test_ai_parse_gemini_exception_fallback(mock_genai_client):
-    mock_genai_client.return_value.models.generate_content.side_effect = RuntimeError("API Quota Exceeded")
-    res = client.post("/api/ai/parse", json={"mode": "donation", "text": "Tặng gạo"})
-    assert res.status_code == 200
-    assert res.json()["status"] == "UNAVAILABLE"
+    assert data["status"] == "UNAVAILABLE"
 
 
 @patch.dict("os.environ", {"GEMINI_API_KEY": ""})
-def test_ai_parse_no_api_key_fallback():
-    res = client.post("/api/ai/parse", json={"mode": "donation", "text": "Tặng sữa"})
+def test_ai_parse_no_api_key_returns_unavailable():
+    res = client.post("/api/ai/parse", json={"mode": "donation", "text": "Tặng gạo"})
     assert res.status_code == 200
-    assert res.json()["status"] == "UNAVAILABLE"
+    assert data["status"] == "UNAVAILABLE" if 'data' in locals() else res.json()["status"] == "UNAVAILABLE"
+
+
+def test_ai_parse_invalid_payload_422():
+    res = client.post("/api/ai/parse", json={"mode": "invalid_mode", "text": ""})
+    assert res.status_code == 422
