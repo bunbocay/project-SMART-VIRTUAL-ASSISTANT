@@ -4,3 +4,5 @@ pytest
 httpx
 pydantic>=2,<3
 tzdata
+google-genai
+python-dotenv
