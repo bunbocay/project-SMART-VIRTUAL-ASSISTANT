@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api.allocations import router as allocations_router
 from app.api.create import router as create_router
 from app.api.edit_delete import router as edit_delete_router
 from app.api.requests import router as requests_router
@@ -18,6 +19,7 @@ app = FastAPI(title="Hệ thống Quyên góp Đồ từ thiện")
 app.include_router(create_router)
 app.include_router(edit_delete_router)
 app.include_router(requests_router)
+app.include_router(allocations_router)
 
 
 @app.get("/", response_class=HTMLResponse)
