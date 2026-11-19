@@ -1,71 +1,162 @@
-from unittest.mock import MagicMock, patch
-from fastapi.testclient import TestClient
-from main import app
+import copy
+import pytest
 
-client = TestClient(app)
+from app.common.contracts import DonationIn, RequestIn
+from app.services.ai_service import _normalize_and_validate
+
+DON = {
+    "donor_name": "An",
+    "lines": [
+        {
+            "name": "Balo",
+            "category": "SCHOOL_SUPPLIES",
+            "quantity": 10,
+            "condition": "GOOD",
+            "expiry_date": None,
+        },
+        {
+            "name": "Áo",
+            "category": "CLOTHING",
+            "quantity": 5,
+            "condition": "USABLE",
+            "expiry_date": None,
+        },
+    ],
+}
+
+REQ = {
+    "recipient_name": "Bình",
+    "organization": "Mái ấm B",
+    "lines": [
+        {
+            "name": "Balo",
+            "category": "SCHOOL_SUPPLIES",
+            "quantity": 6,
+            "min_condition": "GOOD",
+        },
+        {
+            "name": "Áo",
+            "category": "CLOTHING",
+            "quantity": 7,
+            "min_condition": "USABLE",
+        },
+    ],
+}
 
 
-def _mock_gemini_response(json_text: str):
-    mock_client = MagicMock()
-    mock_response = MagicMock()
-    mock_response.text = json_text
-    mock_client.models.generate_content.return_value = mock_response
-    return mock_client
+def _raw(draft: dict) -> dict:
+    return {
+        "status": "READY",
+        "draft": copy.deepcopy(draft),
+        "missing_fields": [],
+        "message": "",
+    }
 
 
-@patch.dict("os.environ", {"GEMINI_API_KEY": "fake-key", "AI_MODEL": ""})
-@patch("app.services.ai_service.genai.Client")
-def test_ai_parse_donor_ready(mock_genai_client):
-    mock_genai_client.return_value = _mock_gemini_response(
-        '{"status": "READY", "draft": {"donor_name": "Nguyễn Văn An", "lines": [{"name": "Balo", "category": "SCHOOL_SUPPLIES", "quantity": 10, "condition": "GOOD", "expiry_date": null}]}, "missing_fields": [], "message": ""}'
+@pytest.mark.parametrize(
+    "mode,draft,model",
+    [("donation", DON, DonationIn), ("request", REQ, RequestIn)],
+)
+def test_multiple_lines_ready(mode, draft, model):
+    res = _normalize_and_validate(mode, _raw(draft))
+    assert res.status == "READY"
+    assert len(res.draft["lines"]) == 2
+    model.model_validate(res.draft)
+
+
+@pytest.mark.parametrize("bad_missing", [None, "name", {}, [1], [""]])
+def test_invalid_missing_fields_returns_unavailable(bad_missing):
+    payload = _raw(DON)
+    payload["missing_fields"] = bad_missing
+    assert _normalize_and_validate("donation", payload).status == "UNAVAILABLE"
+
+
+def test_absent_missing_fields_returns_unavailable():
+    payload = _raw(DON)
+    del payload["missing_fields"]
+    assert _normalize_and_validate("donation", payload).status == "UNAVAILABLE"
+
+
+def test_unavailable_envelope_stays_unavailable():
+    res = _normalize_and_validate(
+        "request",
+        {"status": "UNAVAILABLE", "draft": {}, "missing_fields": [], "message": ""},
     )
-    res = client.post("/api/ai/parse", json={"mode": "donation", "text": "Tôi tên An, tặng 10 cái balo"})
-    assert res.status_code == 200
-    data = res.json()
-    assert data["status"] == "READY"
-    assert data["draft"]["donor_name"] == "Nguyễn Văn An"
+    assert res.status == "UNAVAILABLE"
+    assert res.draft == {}
+    assert res.missing_fields == []
 
 
-@patch.dict("os.environ", {"GEMINI_API_KEY": "fake-key"})
-@patch("app.services.ai_service.genai.Client")
-def test_ai_parse_recipient_ready(mock_genai_client):
-    mock_genai_client.return_value = _mock_gemini_response(
-        '{"status": "READY", "draft": {"recipient_name": "Trần Bình", "organization": "Mái ấm", "lines": [{"name": "Mì tôm", "category": "PACKAGED_FOOD", "quantity": 5, "min_condition": "GOOD"}]}, "missing_fields": [], "message": ""}'
-    )
-    res = client.post("/api/ai/parse", json={"mode": "request", "text": "Cần xin 5 thùng mì tôm"})
-    assert res.status_code == 200
-    assert res.json()["status"] == "READY"
+def test_extra_server_fields_stripped_and_clarification():
+    payload = _raw(DON)
+    payload["draft"]["id"] = 3
+    payload["draft"]["lines"][1]["allocated_quantity"] = 2
+    res = _normalize_and_validate("donation", payload)
+    assert res.status == "NEEDS_CLARIFICATION"
+    assert "id" not in res.draft
+    assert "allocated_quantity" not in res.draft["lines"][1]
+    assert "lines.1.allocated_quantity" in res.missing_fields
 
 
-@patch.dict("os.environ", {"GEMINI_API_KEY": "fake-key"})
-@patch("app.services.ai_service.genai.Client")
-def test_ai_parse_missing_fields_pydantic_caught(mock_genai_client):
-    mock_genai_client.return_value = _mock_gemini_response(
-        '{"status": "READY", "draft": {"donor_name": "", "lines": [{"name": "Áo", "category": "CLOTHING", "quantity": 0, "condition": "GOOD"}]}, "missing_fields": [], "message": ""}'
-    )
-    res = client.post("/api/ai/parse", json={"mode": "donation", "text": "Tặng áo"})
-    assert res.status_code == 200
-    data = res.json()
-    assert data["status"] == "NEEDS_CLARIFICATION"
+@pytest.mark.parametrize("bad_qty", [0, -1, True, "5", 1.5])
+def test_invalid_quantity_types(bad_qty):
+    payload = _raw(DON)
+    payload["draft"]["lines"][1]["quantity"] = bad_qty
+    res = _normalize_and_validate("donation", payload)
+    assert res.status == "NEEDS_CLARIFICATION"
+    assert "lines.1.quantity" in res.missing_fields
 
 
-@patch.dict("os.environ", {"GEMINI_API_KEY": "fake-key"})
-@patch("app.services.ai_service.genai.Client")
-def test_ai_parse_malformed_json_fallback_unavailable(mock_genai_client):
-    mock_genai_client.return_value = _mock_gemini_response("NOT_A_VALID_JSON_STRING")
-    res = client.post("/api/ai/parse", json={"mode": "donation", "text": "Tặng sách"})
-    assert res.status_code == 200
-    data = res.json()
-    assert data["status"] == "UNAVAILABLE"
+@pytest.mark.parametrize("field", ["recipient_name", "organization"])
+def test_missing_request_parties(field):
+    payload = _raw(REQ)
+    del payload["draft"][field]
+    res = _normalize_and_validate("request", payload)
+    assert res.status == "NEEDS_CLARIFICATION"
+    assert field in res.missing_fields
 
 
-@patch.dict("os.environ", {"GEMINI_API_KEY": ""})
-def test_ai_parse_no_api_key_returns_unavailable():
-    res = client.post("/api/ai/parse", json={"mode": "donation", "text": "Tặng gạo"})
-    assert res.status_code == 200
-    assert data["status"] == "UNAVAILABLE" if 'data' in locals() else res.json()["status"] == "UNAVAILABLE"
+def test_missing_second_line_min_condition():
+    payload = _raw(REQ)
+    del payload["draft"]["lines"][1]["min_condition"]
+    res = _normalize_and_validate("request", payload)
+    assert res.status == "NEEDS_CLARIFICATION"
+    assert "lines.1.min_condition" in res.missing_fields
+    assert len(res.draft["lines"]) == 2
 
 
-def test_ai_parse_invalid_payload_422():
-    res = client.post("/api/ai/parse", json={"mode": "invalid_mode", "text": ""})
-    assert res.status_code == 422
+def test_optional_expiry_date_valid():
+    payload = _raw(DON)
+    payload["draft"]["lines"][0]["category"] = "PACKAGED_FOOD"
+    assert _normalize_and_validate("donation", payload).status == "READY"
+
+
+def test_invalid_expiry_date():
+    payload = _raw(DON)
+    payload["draft"]["lines"][0]["expiry_date"] = "2026-02-30"
+    res = _normalize_and_validate("donation", payload)
+    assert res.status == "NEEDS_CLARIFICATION"
+    assert "lines.0.expiry_date" in res.missing_fields
+
+
+def test_known_missing_field_forces_clarification():
+    payload = _raw(DON)
+    payload["missing_fields"] = ["lines.1.condition"]
+    res = _normalize_and_validate("donation", payload)
+    assert res.status == "NEEDS_CLARIFICATION"
+
+
+@pytest.mark.parametrize(
+    "key,val",
+    [
+        ("status", []),
+        ("status", "BAD"),
+        ("draft", []),
+        ("message", {}),
+        ("message", None),
+    ],
+)
+def test_malformed_envelope_returns_unavailable(key, val):
+    payload = _raw(DON)
+    payload[key] = val
+    assert _normalize_and_validate("donation", payload).status == "UNAVAILABLE"
