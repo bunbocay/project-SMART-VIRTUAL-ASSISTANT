@@ -8,6 +8,8 @@ from app.api.allocations import router as allocations_router
 from app.api.create import router as create_router
 from app.api.edit_delete import router as edit_delete_router
 from app.api.donations import router as donations_router
+from app.api.requests import router as requests_router
+
 # Đường dẫn tuyệt đối, không phụ thuộc vào thư mục chạy lệnh
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -17,7 +19,9 @@ app = FastAPI(title="Hệ thống Quyên góp Đồ từ thiện")
 # Quản lý lô đồ: POST /api/items/, GET /api/items/, PATCH/DELETE /api/items/{id}
 app.include_router(create_router)
 app.include_router(edit_delete_router)
+app.include_router(requests_router)
 app.include_router(allocations_router)
+app.include_router(donations_router)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -45,6 +49,6 @@ async def get_inventory():
 
 # Phục vụ HTML/CSS/JS (inventory.html, styles.css, main.js, inventory.js...).
 # Phải đặt CUỐI CÙNG để không che các route ở trên.
-app.include_router(donations_router)
+
 
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
