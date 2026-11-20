@@ -1,143 +1,132 @@
 <!DOCTYPE html>
 <html lang="vi">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Kho đồ - Quản lý lô đồ quyên góp</title>
-    <link rel="stylesheet" href="styles.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kho đồ ảo — F6U Donation Allocation Assistant</title>
+  <link rel="stylesheet" href="styles.css" />
 </head>
-<body>
-    <!-- Header -->
-    <header>
-        <div class="logo">🌱 Quyên Góp Từ Thiện</div>
-        <div class="nav-buttons">
-            <a href="/index.html" class="btn btn-outline" style="text-decoration: none;">Trang chủ</a>
-            <button class="btn btn-success" onclick="openCreateModal()">+ Thêm lô đồ</button>
+<body data-page="inventory">
+  <header id="app-header"></header>
+  <div class="app-body">
+    <aside id="app-sidebar"></aside>
+    <main class="main-content">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Kho đồ ảo</h1>
         </div>
-    </header>
+        <div class="btn-group">
+          <button type="button" class="btn" id="btn-reload-items">Tải lại</button>
+          <button type="button" class="btn btn-primary" id="btn-open-create-item">+ Thêm lô thủ công</button>
+        </div>
+      </div>
 
-    <!-- Main Content -->
-    <main>
-        <div id="alert-box"></div>
+      <div id="inventory-alert" class="alert hidden"></div>
 
-        <section class="inventory-container">
-            <div class="inventory-header">
-                <h2>Kho đồ (<span id="total-count">0</span> lô)</h2>
-                <button class="btn btn-outline" onclick="loadItems()">⟳ Làm mới</button>
-            </div>
+      <section class="card">
+        <div class="filter-bar">
+          <div class="form-group">
+            <label for="filter-search">Tìm theo tên món</label>
+            <input type="text" id="filter-search" placeholder="Nhập từ khóa..." />
+          </div>
+          <div class="form-group">
+            <label for="filter-category">Danh mục</label>
+            <select id="filter-category"></select>
+          </div>
+          <div class="form-group">
+            <label for="filter-condition">Tình trạng</label>
+            <select id="filter-condition"></select>
+          </div>
+          <div class="form-group">
+            <label for="filter-status">Trạng thái lô</label>
+            <select id="filter-status"></select>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-primary" id="btn-apply-filter">Lọc</button>
+            <button type="button" class="btn" id="btn-reset-filter">Đặt lại</button>
+          </div>
+        </div>
 
-            <div class="filter-bar">
-                <input id="search-input" type="text" placeholder="Tìm theo tên đồ..." oninput="loadItems()">
-
-                <select id="filter-category" onchange="loadItems()">
-                    <option value="">Tất cả loại</option>
-                    <option value="SCHOOL_SUPPLIES">Đồ dùng học tập</option>
-                    <option value="CLOTHING">Quần áo</option>
-                    <option value="PACKAGED_FOOD">Thực phẩm đóng gói</option>
-                    <option value="BEVERAGE">Thức uống</option>
-                    <option value="OTHER">Khác</option>
-                </select>
-
-                <select id="filter-condition" onchange="loadItems()">
-                    <option value="">Tất cả tình trạng</option>
-                    <option value="GOOD">Tốt</option>
-                    <option value="USABLE">Có thể sử dụng</option>
-                    <option value="NEEDS_REVIEW">Cần xem xét</option>
-                    <option value="UNUSABLE">Không thể sử dụng</option>
-                </select>
-
-                <select id="filter-status" onchange="loadItems()">
-                    <option value="">Tất cả trạng thái</option>
-                    <option value="AVAILABLE">Sẵn sàng</option>
-                    <option value="BLOCKED">Bị khóa</option>
-                </select>
-            </div>
-
-            <div style="overflow-x: auto;">
-                <table class="inventory-table">
-                    <thead>
-                        <tr>
-                            <th>ID</th>
-                            <th>Tên đồ</th>
-                            <th>Loại</th>
-                            <th>Số lượng</th>
-                            <th>Tình trạng</th>
-                            <th>Trạng thái</th>
-                            <th>Hạn dùng</th>
-                            <th>Thao tác</th>
-                        </tr>
-                    </thead>
-                    <tbody id="inventory-body"></tbody>
-                </table>
-            </div>
-        </section>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ID lô</th>
+                <th>Tên món</th>
+                <th>Danh mục</th>
+                <th>Tổng SL</th>
+                <th>Đang đề xuất</th>
+                <th>Khả dụng</th>
+                <th>Tình trạng</th>
+                <th>Trạng thái</th>
+                <th>Hạn dùng</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="inventory-tbody">
+              <tr>
+                <td colspan="10" class="empty-state">Chưa có dữ liệu lô đồ trong kho ảo.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </main>
+  </div>
 
-    <!-- Form Thêm / Sửa lô đồ -->
-    <div id="item-modal" class="modal">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h2 id="form-title">Thêm lô đồ</h2>
-                <button class="close-btn" onclick="closeItemModal()">&times;</button>
-            </div>
-
-            <div id="form-error" class="alert alert-error" style="display: none;"></div>
-
-            <form id="item-form" onsubmit="submitForm(event)">
-                <input type="hidden" id="item-id">
-
-                <div class="form-group">
-                    <label for="name">Tên đồ *</label>
-                    <input id="name" type="text" maxlength="100" required>
-                </div>
-
-                <div class="form-group">
-                    <label for="category">Loại *</label>
-                    <select id="category" required>
-                        <option value="SCHOOL_SUPPLIES">Đồ dùng học tập</option>
-                        <option value="CLOTHING">Quần áo</option>
-                        <option value="PACKAGED_FOOD">Thực phẩm đóng gói</option>
-                        <option value="BEVERAGE">Thức uống</option>
-                        <option value="OTHER">Khác</option>
-                    </select>
-                </div>
-
-                <div class="form-group">
-                    <label for="quantity">Số lượng *</label>
-                    <input id="quantity" type="number" min="0" step="1" required>
-                </div>
-
-                <div class="form-group">
-                    <label for="condition">Tình trạng *</label>
-                    <select id="condition" required>
-                        <option value="GOOD">Tốt</option>
-                        <option value="USABLE">Có thể sử dụng</option>
-                        <option value="NEEDS_REVIEW">Cần xem xét</option>
-                        <option value="UNUSABLE">Không thể sử dụng</option>
-                    </select>
-                </div>
-
-                <div class="form-group">
-                    <label for="status">Trạng thái *</label>
-                    <select id="status" required>
-                        <option value="AVAILABLE">Sẵn sàng</option>
-                        <option value="BLOCKED">Bị khóa</option>
-                    </select>
-                </div>
-
-                <div class="form-group">
-                    <label for="expiry_date">Hạn dùng (chỉ với thực phẩm, thức uống)</label>
-                    <input id="expiry_date" type="date">
-                </div>
-
-                <div class="form-buttons">
-                    <button type="button" class="btn btn-outline" onclick="closeItemModal()">Hủy</button>
-                    <button type="submit" class="btn btn-primary">Lưu</button>
-                </div>
-            </form>
+  <!-- Modal Thêm / Sửa lô thủ công -->
+  <div id="item-modal" class="modal-backdrop hidden">
+    <div class="modal-box" role="dialog" aria-modal="true">
+      <div class="card-header">
+        <h2 class="card-title" id="item-modal-title">Thêm lô đồ thủ công</h2>
+        <button type="button" class="btn btn-sm" id="btn-close-item-modal">Đóng</button>
+      </div>
+      <div id="item-form-alert" class="alert hidden"></div>
+      <form id="item-form" novalidate>
+        <input type="hidden" id="item-id-hidden" />
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="item-name">Tên món *</label>
+            <input type="text" id="item-name" name="name" maxlength="100" required />
+            <div class="field-error" data-err="name"></div>
+          </div>
+          <div class="form-group">
+            <label for="item-category">Danh mục *</label>
+            <select id="item-category" name="category" required></select>
+            <div class="field-error" data-err="category"></div>
+          </div>
+          <div class="form-group">
+            <label for="item-quantity">Số lượng (đơn vị) *</label>
+            <input type="number" id="item-quantity" name="quantity" min="0" max="1000000" step="1" required />
+            <div class="field-error" data-err="quantity"></div>
+          </div>
+          <div class="form-group">
+            <label for="item-condition">Tình trạng *</label>
+            <select id="item-condition" name="condition" required></select>
+            <div class="field-error" data-err="condition"></div>
+          </div>
+          <div class="form-group">
+            <label for="item-status">Trạng thái *</label>
+            <select id="item-status" name="status" required></select>
+            <div class="field-error" data-err="status"></div>
+          </div>
+          <div class="form-group">
+            <label for="item-expiry">Hạn dùng (nếu là thực phẩm/thức uống)</label>
+            <input type="date" id="item-expiry" name="expiry_date" />
+            <div class="field-error" data-err="expiry_date"></div>
+          </div>
         </div>
+        <div class="btn-group" style="justify-content:flex-end; margin-top:16px;">
+          <button type="button" class="btn" id="btn-cancel-item-modal">Hủy</button>
+          <button type="submit" class="btn btn-primary" id="btn-save-item">Lưu lô đồ</button>
+        </div>
+      </form>
     </div>
+  </div>
 
-    <script src="inventory.js"></script>
+  <script src="js/constants.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/api-client.js"></script>
+  <script src="inventory.js"></script>
 </body>
 </html>
