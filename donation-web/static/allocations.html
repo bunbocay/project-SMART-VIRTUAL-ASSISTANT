@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phân bổ FCFS — F6U Donation Allocation Assistant</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-page="allocations">
+  <header id="app-header"></header>
+  <div class="app-body">
+    <aside id="app-sidebar"></aside>
+    <main class="main-content">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Phân bổ FCFS — phương án đề xuất</h1>
+        </div>
+        <button type="button" class="btn" id="btn-reload-current">Tải lại</button>
+      </div>
+
+      <div id="alloc-alert" class="alert hidden"></div>
+
+
+      <section class="card card-soft" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <div>
+          <div class="muted">Thuật toán</div>
+          <div style="font-size:1.15rem; font-weight:700;">FCFS (First-Come, First-Served)</div>
+          <div class="muted" id="current-run-meta">Chưa có phương án hiện hành.</div>
+        </div>
+        <button type="button" class="btn btn-primary" id="btn-run-fcfs">Chạy phân bổ mới</button>
+      </section>
+
+      <section class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Tổng nhu cầu (đơn vị vật phẩm)</div>
+          <div class="kpi-value" id="tot-requested">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Đã đề xuất (đơn vị vật phẩm)</div>
+          <div class="kpi-value" id="tot-allocated">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Còn thiếu (đơn vị vật phẩm)</div>
+          <div class="kpi-value" id="tot-remaining">—</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Kết quả đề xuất theo dòng yêu cầu</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Phiếu / Dòng</th>
+                <th>Tên món</th>
+                <th>Danh mục</th>
+                <th>Yêu cầu</th>
+                <th>Đáp ứng đề xuất</th>
+                <th>Còn thiếu</th>
+                <th>Trạng thái</th>
+              </tr>
+            </thead>
+            <tbody id="alloc-lines-tbody">
+              <tr>
+                <td colspan="7" class="empty-state">Chưa có phương án phân bổ hiện hành.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <details id="alloc-fcfs-details">
+          <summary style="cursor:pointer; font-weight:600;">
+            Chi tiết ghép lô FCFS
+          </summary>
+          <div class="table-wrap" style="margin-top:12px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Mã lô đồ</th>
+                  <th>Mã dòng yêu cầu</th>
+                  <th>Số lượng đề xuất</th>
+                </tr>
+              </thead>
+              <tbody id="alloc-fcfs-lines-tbody">
+                <tr>
+                  <td colspan="3" class="empty-state">Chưa có phương án phân bổ hiện hành.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+    </main>
+  </div>
+
+  <script src="js/constants.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/api-client.js"></script>
+  <script src="js/allocations.js"></script>
+</body>
+</html>

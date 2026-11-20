@@ -1,256 +1,326 @@
-const API_URL = '/api/items/';
+(function () {
+  const C = window.APP_CONSTANTS;
+  const tbody = document.getElementById("inventory-tbody");
+  const alertBox = document.getElementById("inventory-alert");
+  const modal = document.getElementById("item-modal");
+  const form = document.getElementById("item-form");
+  const modalAlert = document.getElementById("item-form-alert");
+  const modalTitle = document.getElementById("item-modal-title");
+  const saveBtn = document.getElementById("btn-save-item");
 
-const CATEGORY_LABELS = {
-    SCHOOL_SUPPLIES: 'Đồ dùng học tập',
-    CLOTHING: 'Quần áo',
-    PACKAGED_FOOD: 'Thực phẩm đóng gói',
-    BEVERAGE: 'Thức uống',
-    OTHER: 'Khác'
-};
+  const MAX_ITEM_QUANTITY = 1000000;
+  const ELIGIBLE_CONDITIONS = ["GOOD", "USABLE"];
 
-const CONDITION_LABELS = {
-    GOOD: 'Tốt',
-    USABLE: 'Có thể sử dụng',
-    NEEDS_REVIEW: 'Cần xem xét',
-    UNUSABLE: 'Không thể sử dụng'
-};
+  let currentItems = [];
 
-const CONDITION_CLASSES = {
-    GOOD: 'condition-good',
-    USABLE: 'condition-usable',
-    NEEDS_REVIEW: 'condition-needs-review',
-    UNUSABLE: 'condition-unusable'
-};
+  function populateSelect(id, list, includeAllLabel) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.innerHTML =
+      (includeAllLabel ? `<option value="">${includeAllLabel}</option>` : "") +
+      list.map((o) => `<option value="${o.value}">${o.label}</option>`).join("");
+  }
 
-const STATUS_LABELS = {
-    AVAILABLE: 'Sẵn sàng',
-    BLOCKED: 'Bị khóa'
-};
+  function initDropdowns() {
+    populateSelect("filter-category", C.CATEGORIES, "Tất cả danh mục");
+    populateSelect("filter-condition", C.DONATION_CONDITIONS, "Tất cả tình trạng");
+    populateSelect("filter-status", C.ITEM_STATUSES, "Tất cả trạng thái");
+    populateSelect("item-category", C.CATEGORIES, "-- Chọn danh mục --");
+    populateSelect("item-condition", C.DONATION_CONDITIONS, "-- Chọn tình trạng --");
+    populateSelect("item-status", C.ITEM_STATUSES, "-- Chọn trạng thái --");
+  }
 
-document.addEventListener('DOMContentLoaded', loadItems);
+  function showAlert(msg, type = "danger") {
+    alertBox.className = `alert alert-${type}`;
+    alertBox.textContent = msg;
+  }
 
-function escapeHtml(value) {
-    return String(value ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-}
+  function clearAlert() {
+    alertBox.classList.add("hidden");
+  }
 
-function showAlert(message, type) {
-    const box = document.getElementById('alert-box');
-    box.innerHTML = '<div class="alert alert-' + type + '">' + escapeHtml(message) + '</div>';
-    setTimeout(() => { box.innerHTML = ''; }, 4000);
-}
+  function showModalAlert(msg, type = "danger") {
+    if (!modalAlert) return;
+    modalAlert.className = `alert alert-${type}`;
+    modalAlert.textContent = msg;
+  }
 
-function getErrorMessage(data) {
-    if (!data || data.detail === undefined) {
-        return 'Có lỗi xảy ra, vui lòng thử lại.';
+  function clearModalAlert() {
+    if (!modalAlert) return;
+    modalAlert.classList.add("hidden");
+    modalAlert.textContent = "";
+  }
+
+  function clearFieldErrors() {
+    form.querySelectorAll(".field-error").forEach((el) => {
+      el.textContent = "";
+    });
+  }
+
+  function setFieldError(field, message) {
+    const el = form.querySelector(`.field-error[data-err="${field}"]`);
+    if (el) el.textContent = message;
+  }
+
+  function applyServerValidationErrors(detail) {
+    if (!Array.isArray(detail)) return;
+    detail.forEach((entry) => {
+      if (!entry || !Array.isArray(entry.loc)) return;
+      const field = entry.loc[entry.loc.length - 1];
+      if (typeof field === "string") {
+        setFieldError(field, entry.msg || "Giá trị chưa hợp lệ.");
+      }
+    });
+  }
+
+  function getTodayIsoDate() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function renderStatusBadge(status) {
+    const meta = C.ITEM_STATUSES.find((s) => s.value === status);
+    const badgeClass = meta ? meta.badge : "badge-neutral";
+    return `<span class="badge ${badgeClass}">${UI.escapeHtml(status || "—")}</span>`;
+  }
+
+  function renderTable(items) {
+    if (!items || items.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-state">Chưa có dữ liệu lô đồ trong kho ảo.</td></tr>`;
+      return;
     }
-    if (typeof data.detail === 'string') {
-        return data.detail;
-    }
-    // Lỗi kiểm tra dữ liệu của FastAPI (422) trả về một danh sách
-    return data.detail.map(err => err.msg).join('; ');
-}
 
-// Danh sách lô đồ đang hiển thị (đã áp dụng bộ lọc), dùng khi sửa
-let currentItems = [];
+    tbody.innerHTML = items
+      .map(
+        (it) => `
+      <tr>
+        <td>#${UI.escapeHtml(it.id)}</td>
+        <td><strong>${UI.escapeHtml(it.name)}</strong></td>
+        <td>${UI.escapeHtml(C.labelOf(C.CATEGORIES, it.category))}</td>
+        <td>${it.quantity ?? "—"}</td>
+        <td>${it.reserved_quantity ?? 0}</td>
+        <td>${it.available_quantity ?? "—"}</td>
+        <td>${UI.escapeHtml(C.labelOf(C.DONATION_CONDITIONS, it.condition))}</td>
+        <td>${renderStatusBadge(it.status)}</td>
+        <td>${UI.escapeHtml(it.expiry_date || "—")}</td>
+        <td>
+          <div class="btn-group">
+            <button type="button" class="btn btn-sm" data-edit="${it.id}">Sửa</button>
+            <button type="button" class="btn btn-sm btn-danger" data-delete="${it.id}">Xóa</button>
+          </div>
+        </td>
+      </tr>`
+      )
+      .join("");
+  }
 
-// Ghép các ô tìm kiếm/lọc thành query string cho GET /api/items/
-function buildFilterQuery() {
-    const params = new URLSearchParams();
-    const search = document.getElementById('search-input').value.trim();
-    const category = document.getElementById('filter-category').value;
-    const condition = document.getElementById('filter-condition').value;
-    const status = document.getElementById('filter-status').value;
-
-    if (search) params.append('search', search);
-    if (category) params.append('category', category);
-    if (condition) params.append('condition', condition);
-    if (status) params.append('status', status);
-
-    const query = params.toString();
-    return query ? API_URL + '?' + query : API_URL;
-}
-
-// GET /api/items/ (có tìm kiếm/lọc) -> { items: [...], total: n }
-async function loadItems() {
+  async function loadItems() {
+    clearAlert();
     try {
-        const response = await fetch(buildFilterQuery());
-        const data = await response.json();
-
-        if (!response.ok) {
-            showAlert(getErrorMessage(data), 'error');
-            return;
-        }
-
-        currentItems = data.items;
-        renderTable(data.items);
-        document.getElementById('total-count').innerText = data.total;
-    } catch (error) {
-        showAlert('Không kết nối được tới máy chủ.', 'error');
+      const { data } = await ApiClient.listItems({
+        search: document.getElementById("filter-search").value.trim(),
+        category: document.getElementById("filter-category").value,
+        condition: document.getElementById("filter-condition").value,
+        status: document.getElementById("filter-status").value,
+      });
+      if (!data || !Array.isArray(data.items)) {
+        throw new Error("Không tải được danh sách lô đồ.");
+      }
+      currentItems = data.items;
+      renderTable(currentItems);
+    } catch (err) {
+      showAlert(err.message, "danger");
     }
-}
+  }
 
-function renderTable(items) {
-    const tbody = document.getElementById('inventory-body');
+  function openModal(item = null) {
+    form.reset();
+    clearFieldErrors();
+    clearModalAlert();
+    document.getElementById("item-id-hidden").value = item ? item.id : "";
+    modalTitle.textContent = item ? `Cập nhật lô #${item.id}` : "Thêm lô đồ thủ công";
+    if (item) {
+      document.getElementById("item-name").value = item.name || "";
+      document.getElementById("item-category").value = item.category || "";
+      document.getElementById("item-quantity").value = item.quantity ?? "";
+      document.getElementById("item-condition").value = item.condition || "";
+      // Giữ nguyên trạng thái hiện có của lô (không tự override BLOCKED hợp lệ lúc edit)
+      document.getElementById("item-status").value = item.status || "";
+      document.getElementById("item-expiry").value = item.expiry_date || "";
+    } else {
+      // Để người vận hành chọn trạng thái rõ ràng khi thêm lô thủ công
+      document.getElementById("item-status").value = "";
+    }
+    modal.classList.remove("hidden");
+  }
 
-    if (items.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; color: #757575;">Kho đang trống</td></tr>';
-        return;
+  function closeModal() {
+    modal.classList.add("hidden");
+  }
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearFieldErrors();
+    clearModalAlert();
+
+    const id = document.getElementById("item-id-hidden").value;
+    const name = document.getElementById("item-name").value.trim();
+    const category = document.getElementById("item-category").value;
+    const rawQuantity = document.getElementById("item-quantity").value.trim();
+    const quantity = rawQuantity === "" ? NaN : Number(rawQuantity);
+    const condition = document.getElementById("item-condition").value;
+    const status = document.getElementById("item-status").value;
+    const expiryDate = document.getElementById("item-expiry").value.trim();
+
+    let hasError = false;
+
+    if (!name) {
+      setFieldError("name", "Vui lòng nhập tên món.");
+      hasError = true;
+    }
+    if (!category) {
+      setFieldError("category", "Vui lòng chọn danh mục.");
+      hasError = true;
+    }
+    if (
+      rawQuantity === "" ||
+      !Number.isSafeInteger(quantity) ||
+      quantity < 0 ||
+      quantity > MAX_ITEM_QUANTITY
+    ) {
+      setFieldError(
+        "quantity",
+        `Vui lòng nhập số nguyên từ 0 đến ${MAX_ITEM_QUANTITY.toLocaleString("vi-VN")}.`
+      );
+      hasError = true;
+    }
+    if (!condition) {
+      setFieldError("condition", "Vui lòng chọn tình trạng.");
+      hasError = true;
+    }
+    if (!status || !C.ITEM_STATUSES.some((s) => s.value === status)) {
+      setFieldError("status", "Vui lòng chọn trạng thái hợp lệ (AVAILABLE hoặc BLOCKED).");
+      hasError = true;
     }
 
-    tbody.innerHTML = items.map(item => {
-        const statusClass = item.status === 'AVAILABLE' ? 'status-available' : 'status-blocked';
+    // Nếu thực phẩm/thức uống không đủ hạn hoặc tình trạng không phải GOOD/USABLE:
+    // yêu cầu trạng thái BLOCKED; không chặn lưu khi trạng thái là BLOCKED.
+    const isPerishable = C.PERISHABLE_CATEGORIES.includes(category);
+    const isConditionIneligible = Boolean(condition) && !ELIGIBLE_CONDITIONS.includes(condition);
+    const isPerishableInsufficientExpiry =
+      isPerishable && (!expiryDate || expiryDate <= getTodayIsoDate());
 
-        return '<tr>' +
-            '<td>' + item.id + '</td>' +
-            '<td>' + escapeHtml(item.name) + '</td>' +
-            '<td>' + escapeHtml(CATEGORY_LABELS[item.category] || item.category) + '</td>' +
-            '<td>' + item.quantity + '</td>' +
-            '<td class="' + (CONDITION_CLASSES[item.condition] || '') + '">' + escapeHtml(CONDITION_LABELS[item.condition] || item.condition) + '</td>' +
-            '<td><span class="status-badge ' + statusClass + '">' + escapeHtml(STATUS_LABELS[item.status] || item.status) + '</span></td>' +
-            '<td>' + escapeHtml(item.expiry_date || '—') + '</td>' +
-            '<td class="action-buttons">' +
-                '<button class="btn btn-outline" onclick="openEditModal(' + item.id + ')">Sửa</button>' +
-                '<button class="btn btn-danger" onclick="deleteItem(' + item.id + ')">Xóa</button>' +
-            '</td>' +
-            '</tr>';
-    }).join('');
-}
-
-function openCreateModal() {
-    document.getElementById('form-title').innerText = 'Thêm lô đồ';
-    document.getElementById('item-form').reset();
-    document.getElementById('item-id').value = '';
-    document.getElementById('form-error').style.display = 'none';
-    document.getElementById('item-modal').style.display = 'flex';
-}
-
-// Lấy lô đồ từ danh sách đang hiển thị rồi đổ vào form sửa
-async function openEditModal(id) {
-    try {
-        const item = currentItems.find(i => i.id === id);
-
-        if (!item) {
-            showAlert('Không tìm thấy lô đồ đang hoạt động', 'error');
-            loadItems();
-            return;
-        }
-
-        document.getElementById('form-title').innerText = 'Sửa lô đồ #' + item.id;
-        document.getElementById('item-id').value = item.id;
-        document.getElementById('name').value = item.name;
-        document.getElementById('category').value = item.category;
-        document.getElementById('quantity').value = item.quantity;
-        document.getElementById('condition').value = item.condition;
-        document.getElementById('status').value = item.status;
-        document.getElementById('expiry_date').value = item.expiry_date || '';
-        document.getElementById('form-error').style.display = 'none';
-        document.getElementById('item-modal').style.display = 'flex';
-    } catch (error) {
-        showAlert('Không kết nối được tới máy chủ.', 'error');
+    if (status === "AVAILABLE") {
+      if (isConditionIneligible) {
+        setFieldError(
+          "status",
+          'Tình trạng khác "Tốt" / "Dùng được" bắt buộc chọn trạng thái BLOCKED.'
+        );
+        hasError = true;
+      } else if (isPerishableInsufficientExpiry) {
+        setFieldError(
+          "status",
+          "Thực phẩm/thức uống chưa có hạn dùng hoặc không đủ hạn bắt buộc chọn trạng thái BLOCKED."
+        );
+        setFieldError(
+          "expiry_date",
+          "Cần hạn dùng sau ngày hiện tại nếu lưu ở trạng thái AVAILABLE."
+        );
+        hasError = true;
+      }
     }
-}
 
-function closeItemModal() {
-    document.getElementById('item-modal').style.display = 'none';
-}
+    if (hasError) return;
 
-function showFormError(message) {
-    const errorBox = document.getElementById('form-error');
-    errorBox.innerText = message;
-    errorBox.style.display = 'flex';
-}
-
-async function submitForm(event) {
-    event.preventDefault();
-
-    const id = document.getElementById('item-id').value;
-    const expiry = document.getElementById('expiry_date').value;
-
-    const body = {
-        name: document.getElementById('name').value.trim(),
-        category: document.getElementById('category').value,
-        quantity: parseInt(document.getElementById('quantity').value, 10),
-        condition: document.getElementById('condition').value,
-        status: document.getElementById('status').value,
-        expiry_date: expiry === '' ? null : expiry
+    const payload = {
+      name,
+      category,
+      quantity,
+      condition,
+      status: document.getElementById("item-status").value,
+      expiry_date: expiryDate || null,
     };
 
-    if (id === '') {
-        await createItem(body);
-    } else {
-        await updateItem(id, body);
-    }
-}
-
-// POST /api/items/ -> 201
-async function createItem(body) {
+    UI.setButtonLoading(saveBtn, true, "Đang lưu...");
     try {
-        const response = await fetch(API_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body)
-        });
-        const data = await response.json();
-
-        if (!response.ok) {
-            showFormError(getErrorMessage(data));
-            return;
+      if (id) {
+        await ApiClient.updateItem(id, payload);
+        UI.toast("Đã cập nhật lô đồ.", "success");
+      } else {
+        const res = await ApiClient.createItem(payload);
+        if (res.status === 201 || res.status === 200) {
+          UI.toast("Đã thêm lô đồ mới vào kho ảo.", "success");
         }
-
-        closeItemModal();
-        showAlert('Đã thêm lô đồ #' + data.id, 'success');
-        loadItems();
-    } catch (error) {
-        showFormError('Không kết nối được tới máy chủ.');
+      }
+      closeModal();
+      await loadItems();
+    } catch (err) {
+      // Giữ nguyên dữ liệu trong form/modal; không chỉnh sửa dữ liệu local
+      if (err.status === 422 && err.detail) {
+        applyServerValidationErrors(err.detail);
+      }
+      const msg =
+        err.status === 409
+          ? err.message || "Lô đồ đang thuộc phương án phân bổ hiện hành."
+          : err.message;
+      showModalAlert(msg, err.status === 409 ? "warning" : "danger");
+      showAlert(msg, err.status === 409 ? "warning" : "danger");
+      UI.toast(msg, "error");
+    } finally {
+      UI.setButtonLoading(saveBtn, false);
     }
-}
+  });
 
-// PATCH /api/items/{id} -> 200
-async function updateItem(id, body) {
-    try {
-        const response = await fetch(API_URL + id, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body)
-        });
-        const data = await response.json();
-
-        if (!response.ok) {
-            showFormError(getErrorMessage(data));
-            return;
-        }
-
-        closeItemModal();
-        showAlert('Đã cập nhật lô đồ #' + data.id, 'success');
-        loadItems();
-    } catch (error) {
-        showFormError('Không kết nối được tới máy chủ.');
+  tbody.addEventListener("click", (e) => {
+    const editId = e.target.dataset.edit;
+    const deleteId = e.target.dataset.delete;
+    if (editId) {
+      const found = currentItems.find((i) => String(i.id) === String(editId));
+      if (found) openModal(found);
     }
-}
-
-// DELETE /api/items/{id} -> 204 (xóa mềm)
-async function deleteItem(id) {
-    if (!confirm('Bạn có chắc muốn xóa lô đồ #' + id + '?')) {
-        return;
+    if (deleteId) {
+      UI.confirmDialog({
+        title: `Xóa mềm lô đồ #${deleteId}?`,
+        message: "Không thể xóa lô đang được sử dụng trong phương án phân bổ hiện hành.",
+        confirmLabel: "Xác nhận xóa",
+        onConfirm: async () => {
+          try {
+            const res = await ApiClient.deleteItem(deleteId); // HTTP 204: không parse JSON
+            if (res.status === 204) {
+              UI.toast(`Đã xóa mềm lô #${deleteId}.`, "success");
+              await loadItems();
+            }
+          } catch (err) {
+            const msg =
+              err.status === 409
+                ? err.message || "Lô đồ đang thuộc phương án phân bổ hiện hành."
+                : err.message;
+            showAlert(msg, err.status === 409 ? "warning" : "danger");
+            UI.toast(msg, "error");
+          }
+        },
+      });
     }
+  });
 
-    try {
-        const response = await fetch(API_URL + id, { method: 'DELETE' });
+  document.getElementById("btn-open-create-item").addEventListener("click", () => openModal(null));
+  document.getElementById("btn-close-item-modal").addEventListener("click", closeModal);
+  document.getElementById("btn-cancel-item-modal").addEventListener("click", closeModal);
+  document.getElementById("btn-apply-filter").addEventListener("click", loadItems);
+  document.getElementById("btn-reload-items").addEventListener("click", loadItems);
+  document.getElementById("btn-reset-filter").addEventListener("click", () => {
+    document.getElementById("filter-search").value = "";
+    document.getElementById("filter-category").value = "";
+    document.getElementById("filter-condition").value = "";
+    document.getElementById("filter-status").value = "";
+    loadItems();
+  });
 
-        if (response.status === 204) {
-            showAlert('Đã xóa lô đồ #' + id, 'success');
-            loadItems();
-            return;
-        }
-
-        const data = await response.json();
-        showAlert(getErrorMessage(data), 'error');
-    } catch (error) {
-        showAlert('Không kết nối được tới máy chủ.', 'error');
-    }
-}
+  document.addEventListener("DOMContentLoaded", () => {
+    initDropdowns();
+    loadItems();
+  });
+})();

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phiếu yêu cầu — F6U Donation Allocation Assistant</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-page="requests">
+  <header id="app-header"></header>
+  <div class="app-body">
+    <aside id="app-sidebar"></aside>
+    <main class="main-content">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Phiếu yêu cầu</h1>
+        </div>
+      </div>
+
+      <section class="card">
+        <div class="mode-switch" role="tablist">
+          <button type="button" class="mode-btn active" data-mode="manual">Nhập thủ công</button>
+          <button type="button" class="mode-btn" data-mode="ai">AI hỗ trợ nhập phiếu</button>
+        </div>
+
+        <div id="ai-panel" class="card card-soft hidden" style="margin-bottom:16px;">
+          <div class="form-group">
+            <label for="ai-input-text">Dán nội dung yêu cầu từ tổ chức / mái ấm (1–4000 ký tự)</label>
+            <textarea id="ai-input-text" maxlength="4000"
+              placeholder="VD: Mái ấm B cần 6 balo tốt và 3 áo dùng được..."></textarea>
+          </div>
+          <div class="btn-group" style="margin-top:10px; justify-content:flex-end; align-items:center;">
+            <button type="button" class="btn btn-primary" id="btn-ai-parse">Phân tích bằng AI</button>
+          </div>
+          <div id="ai-feedback" class="alert hidden" style="margin-top:12px; margin-bottom:0;"></div>
+        </div>
+
+        <form id="request-form" novalidate>
+          <div id="request-form-alert" class="alert hidden"></div>
+
+          <div class="form-grid">
+            <div class="form-group">
+              <label for="recipient-name">Tên người đại diện * (1–100 ký tự)</label>
+              <input type="text" id="recipient-name" name="recipient_name" maxlength="100" placeholder="VD: Đại diện B" />
+              <div class="field-error" data-err="recipient_name"></div>
+            </div>
+            <div class="form-group">
+              <label for="organization">Tên tổ chức / mái ấm * (1–150 ký tự)</label>
+              <input type="text" id="organization" name="organization" maxlength="150" placeholder="VD: Mái ấm B" />
+              <div class="field-error" data-err="organization"></div>
+            </div>
+          </div>
+
+          <div class="card-header" style="margin-top:8px;">
+            <h2 class="card-title">Danh sách dòng món yêu cầu</h2>
+            <button type="button" class="btn btn-sm" id="btn-add-request-line">+ Thêm dòng món</button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Tên món cần nhận *</th>
+                  <th>Danh mục *</th>
+                  <th>Số lượng yêu cầu *</th>
+                  <th>Tình trạng tối thiểu *</th>
+                  <th>Xóa</th>
+                </tr>
+              </thead>
+              <tbody id="request-lines-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="btn-group" style="justify-content:flex-end; align-items:center; margin-top:16px;">
+            <button type="submit" class="btn btn-primary" id="btn-submit-request">Kiểm tra &amp; xác nhận gửi phiếu</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Danh sách phiếu yêu cầu đã tiếp nhận</h2>
+          <button type="button" class="btn btn-sm" id="btn-reload-requests">Tải lại</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Mã phiếu</th>
+                <th>Người đại diện</th>
+                <th>Tổ chức / Mái ấm</th>
+                <th>Trạng thái đề xuất</th>
+                <th>Thời gian tiếp nhận</th>
+                <th>Chi tiết</th>
+              </tr>
+            </thead>
+            <tbody id="requests-list-tbody">
+              <tr><td colspan="6" class="empty-state">Chưa có phiếu yêu cầu nào.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="request-detail-card" class="card card-soft hidden">
+        <div class="card-header">
+          <h2 class="card-title" id="request-detail-title">Chi tiết phiếu yêu cầu</h2>
+          <button type="button" class="btn btn-sm" id="btn-close-request-detail">Đóng</button>
+        </div>
+        <div id="request-detail-body"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="js/constants.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/api-client.js"></script>
+  <script src="js/form-lines.js"></script>
+  <script src="js/requests.js"></script>
+</body>
+</html>
