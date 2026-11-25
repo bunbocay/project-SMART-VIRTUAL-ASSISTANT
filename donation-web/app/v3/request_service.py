@@ -189,7 +189,7 @@ def revise_request(conn: Connection, recipient_id: int, form_id: int, payload: R
 
 
 def prepare_submit(conn: Connection, recipient_id: int, form_id: int) -> RequestOut:
-    """Validate hard rules, hold quota atomically, and transition DRAFT -> PENDING_AI."""
+    """Validate hard rules, refresh pre-hold cost, hold quota atomically, and transition DRAFT -> PENDING_AI."""
     form = _get_owned_form(conn, recipient_id, form_id)
     if form['status'] != 'DRAFT':
         raise HTTPException(409, f"Only DRAFT requests can be submitted (current: {form['status']})")
@@ -198,8 +198,18 @@ def prepare_submit(conn: Connection, recipient_id: int, form_id: int) -> Request
         (form_id,),
     ).fetchall()
     _validate_lines_hard_rules(conn, lines)
-    hold_tokens(conn, form_id)
     now = utc_now()
+    for line in lines:
+        item_row = conn.execute(
+            'SELECT token_cost FROM item_types WHERE id=?',
+            (line['item_type_id'],),
+        ).fetchone()
+        if item_row is not None and item_row['token_cost'] != line['token_cost']:
+            conn.execute(
+                'UPDATE request_lines SET token_cost=?, updated_at=? WHERE id=?',
+                (item_row['token_cost'], now, line['id']),
+            )
+    hold_tokens(conn, form_id)
     conn.execute(
         "UPDATE request_forms SET status='PENDING_AI', updated_at=? WHERE id=?",
         (now, form_id),
@@ -295,6 +305,8 @@ def run_ai_outside_lock(form_out: RequestOut, ai_service: AIService | None) -> t
         )
     try:
         assessment = ai_service.assess_request(form_out)
+        if not isinstance(assessment, Assessment):
+            assessment = Assessment.model_validate(assessment)
         provider = getattr(ai_service, 'provider', 'groq')
         model = getattr(ai_service, 'model', 'configured')
         return assessment, provider, model
