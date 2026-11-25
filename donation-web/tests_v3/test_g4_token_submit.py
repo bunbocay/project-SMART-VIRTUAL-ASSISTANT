@@ -383,6 +383,10 @@ def test_p0_01_enter_queue_blocks_underheld_and_supports_ports_signature(client)
         admin_id = conn.execute("SELECT id FROM users WHERE role='ADMIN'").fetchone()['id']
         conn.execute("UPDATE request_forms SET status='NEEDS_REVIEW' WHERE id=?", (form_id,))
         conn.execute(
+            "INSERT INTO ai_assessments(request_id,revision,status,provider,model,result_json) VALUES(?, 1, 'NEEDS_REVIEW', 'test', 'test', '{}')",
+            (form_id,),
+        )
+        conn.execute(
             "INSERT INTO token_events(request_line_id,kind,amount,event_key,period) VALUES(?, 'HOLD', 1, 'underheld-1', '2026-11')",
             (line_id,),
         )
@@ -436,3 +440,106 @@ def test_family_cap_uses_held_plus_current_month_consumed(client):
 
     f2 = client.post('/api/v3/requests', headers=r1, json=bag_payload).json()
     assert client.post(f"/api/v3/requests/{f2['id']}/submit", headers=r1).status_code == 409
+
+
+def test_p0_03_ledger_idempotency_after_exhausting_quota_and_held(client):
+    from app.v3.token_service import hold_tokens
+
+    activate_test_policy(monthly_tokens=20)
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+
+    form_hold = client.post('/api/v3/requests', headers=r1, json=notebook_payload(20)).json()
+    with db.get_db(write=True) as conn:
+        hold_tokens(conn, form_hold['id'])
+        # Quota is now 0; retrying exact same HOLD must be an idempotent no-op
+        hold_tokens(conn, form_hold['id'])
+        events_after_hold = conn.execute('SELECT COUNT(*) FROM token_events').fetchone()[0]
+        assert events_after_hold == 1
+
+    tok = client.get('/api/v3/tokens', headers=r1).json()
+    assert (tok['held'], tok['used'], tok['available']) == (20, 0, 0)
+
+    # Settle full held on a separate line (cancel/release first to free quota)
+    with db.get_db(write=True) as conn:
+        release_tokens(conn, form_hold['lines'][0]['id'], 20, 'rel-full-20')
+        # Held is now 0; retrying exact same RELEASE must be an idempotent no-op
+        release_tokens(conn, form_hold['lines'][0]['id'], 20, 'rel-full-20')
+
+    form_consume = client.post('/api/v3/requests', headers=r1, json=notebook_payload(3)).json()
+    line_id = form_consume['lines'][0]['id']
+    with db.get_db(write=True) as conn:
+        hold_tokens(conn, form_consume['id'])
+        settle_tokens(conn, line_id, 3, 'consume-full-3')
+        # Held is now 0; retrying exact same CONSUME must be an idempotent no-op
+        settle_tokens(conn, line_id, 3, 'consume-full-3')
+        with pytest.raises(HTTPException) as exc:
+            settle_tokens(conn, line_id, 2, 'consume-full-3')
+        assert exc.value.status_code == 409
+
+    tok2 = client.get('/api/v3/tokens', headers=r1).json()
+    assert (tok2['held'], tok2['used'], tok2['available']) == (0, 3, 17)
+
+
+def test_p0_04_enter_queue_blocks_pending_ai_and_missing_assessment(client):
+    activate_test_policy(monthly_tokens=20)
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    admin_headers(client)
+
+    form = client.post('/api/v3/requests', headers=r1, json=notebook_payload(2)).json()
+    form_id = form['id']
+
+    with db.get_db(write=True) as conn:
+        admin_id = conn.execute("SELECT id FROM users WHERE role='ADMIN'").fetchone()['id']
+        conn.execute("UPDATE request_forms SET status='PENDING_AI' WHERE id=?", (form_id,))
+        with pytest.raises(HTTPException) as exc_pending:
+            enter_queue(
+                conn,
+                form_id,
+                ReviewIn(decision='APPROVED', revision=1, reason='Skip AI'),
+                admin_id=admin_id,
+            )
+        assert exc_pending.value.status_code == 409
+
+        conn.execute("UPDATE request_forms SET status='NEEDS_REVIEW' WHERE id=?", (form_id,))
+        with pytest.raises(HTTPException) as exc_no_ai:
+            enter_queue(
+                conn,
+                form_id,
+                ReviewIn(decision='APPROVED', revision=1, reason='No AI record'),
+                admin_id=admin_id,
+            )
+        assert exc_no_ai.value.status_code == 409
+
+        conn.execute(
+            "INSERT INTO ai_assessments(request_id,revision,status,provider,model,result_json) VALUES(?, 1, 'UNAVAILABLE', 'test', 'test', '{}')",
+            (form_id,),
+        )
+        with pytest.raises(HTTPException) as exc_no_review:
+            enter_queue(conn, form_id, ReviewIn(decision='REJECTED', revision=1, reason='Missing record'))
+        assert exc_no_review.value.status_code == 422
+
+
+def test_p0_02_finalize_revalidation_failure_routes_to_needs_review_and_saves_assessment(client):
+    from app.v3.request_service import prepare_submit
+
+    activate_test_policy(monthly_tokens=20)
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    form_id = client.post('/api/v3/requests', headers=r1, json=notebook_payload(2)).json()['id']
+
+    with db.get_db(write=True) as conn:
+        prepare_submit(conn, 1, form_id)
+        conn.execute("UPDATE item_types SET active=0 WHERE id='NOTEBOOK'")
+        out = finalize_ai_assessment(
+            conn,
+            form_id,
+            expected_revision=1,
+            assessment=Assessment(status='PASS', summary='Looks good'),
+        )
+        assert out.status == 'NEEDS_REVIEW'
+        ai_row = conn.execute('SELECT status FROM ai_assessments WHERE request_id=?', (form_id,)).fetchone()
+        assert ai_row is not None and ai_row['status'] == 'PASS'
+        rev_count = conn.execute(
+            'SELECT COUNT(*) FROM review_records WHERE request_id=?',
+            (form_id,),
+        ).fetchone()[0]
+        assert rev_count == 0
