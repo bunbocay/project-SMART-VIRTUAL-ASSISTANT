@@ -243,27 +243,35 @@ def finalize_ai_assessment(
     )
 
     if assessment.status == 'PASS' and not assessment.flags:
-        validate_request_ready_for_approval(conn, form_id)
         lines = conn.execute(
             'SELECT * FROM request_lines WHERE request_id=? ORDER BY line_order, id',
             (form_id,),
         ).fetchall()
-        _validate_lines_hard_rules(conn, lines)
-        conn.execute(
-            '''
-            INSERT INTO review_records(request_id, revision, source, decision, reason, created_at)
-            VALUES(?,?,'AUTO','APPROVED','AI PASS',?)
-            ''',
-            (form_id, expected_revision, now),
-        )
-        conn.execute(
-            'UPDATE request_lines SET approved_quantity=quantity, updated_at=? WHERE request_id=?',
-            (now, form_id),
-        )
-        conn.execute(
-            "UPDATE request_forms SET status='APPROVED', approved_at=?, updated_at=? WHERE id=?",
-            (now, now, form_id),
-        )
+        try:
+            validate_request_ready_for_approval(conn, form_id)
+            _validate_lines_hard_rules(conn, lines)
+        except HTTPException:
+            # Leave review_records(request_id, revision) free for Admin exception review
+            conn.execute(
+                "UPDATE request_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=?",
+                (now, form_id),
+            )
+        else:
+            conn.execute(
+                '''
+                INSERT INTO review_records(request_id, revision, source, decision, reason, created_at)
+                VALUES(?,?,'AUTO','APPROVED','AI PASS',?)
+                ''',
+                (form_id, expected_revision, now),
+            )
+            conn.execute(
+                'UPDATE request_lines SET approved_quantity=quantity, updated_at=? WHERE request_id=?',
+                (now, form_id),
+            )
+            conn.execute(
+                "UPDATE request_forms SET status='APPROVED', approved_at=?, updated_at=? WHERE id=?",
+                (now, now, form_id),
+            )
     else:
         conn.execute(
             "UPDATE request_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=?",
@@ -315,8 +323,17 @@ def enter_queue(
         raise HTTPException(404, 'Request form not found')
     if form['revision'] != decision.revision:
         raise HTTPException(409, f"Revision mismatch: current is {form['revision']}")
-    if form['status'] not in ('NEEDS_REVIEW', 'PENDING_AI'):
+    if form['status'] != 'NEEDS_REVIEW':
         raise HTTPException(409, f"Cannot review request in status {form['status']}")
+
+    latest_assessment = conn.execute(
+        'SELECT id, status FROM ai_assessments WHERE request_id=? AND revision=? ORDER BY id DESC LIMIT 1',
+        (request_id, decision.revision),
+    ).fetchone()
+    if latest_assessment is None:
+        raise HTTPException(409, 'AI assessment for current revision is required before admin review')
+    if latest_assessment['status'] == 'UNAVAILABLE' and not (decision.reason and decision.reason.strip()):
+        raise HTTPException(422, 'Reason is required when reviewing an UNAVAILABLE assessment')
 
     now = utc_now()
     if decision.decision == 'APPROVED':
@@ -326,25 +343,31 @@ def enter_queue(
             (request_id,),
         ).fetchall()
         _validate_lines_hard_rules(conn, lines)
-        if admin_id is not None:
-            conn.execute(
-                '''
-                INSERT INTO review_records(request_id, revision, admin_id, source, decision, reason, created_at)
-                VALUES(?,?,?,'ADMIN','APPROVED',?,?)
-                ''',
-                (request_id, decision.revision, admin_id, decision.reason, now),
-            )
-        else:
-            existing_review = conn.execute(
-                '''
-                SELECT 1 FROM review_records
-                WHERE request_id=? AND revision=? AND source='ADMIN' AND decision='APPROVED'
-                LIMIT 1
-                ''',
-                (request_id, decision.revision),
-            ).fetchone()
-            if existing_review is None:
-                raise HTTPException(422, 'ADMIN review_record or admin_id is required for approval')
+
+    if admin_id is not None:
+        admin = conn.execute('SELECT id, role, active FROM users WHERE id=?', (admin_id,)).fetchone()
+        if admin is None or admin['active'] != 1 or admin['role'] != 'ADMIN':
+            raise HTTPException(403, 'Active ADMIN user is required')
+        conn.execute(
+            '''
+            INSERT INTO review_records(request_id, revision, admin_id, source, decision, reason, created_at)
+            VALUES(?,?,?,'ADMIN',?,?,?)
+            ''',
+            (request_id, decision.revision, admin_id, decision.decision, decision.reason, now),
+        )
+    else:
+        existing_review = conn.execute(
+            '''
+            SELECT 1 FROM review_records
+            WHERE request_id=? AND revision=? AND source='ADMIN' AND decision=?
+            LIMIT 1
+            ''',
+            (request_id, decision.revision, decision.decision),
+        ).fetchone()
+        if existing_review is None:
+            raise HTTPException(422, f'ADMIN review_record or admin_id is required for {decision.decision}')
+
+    if decision.decision == 'APPROVED':
         conn.execute(
             'UPDATE request_lines SET approved_quantity=quantity, updated_at=? WHERE request_id=?',
             (now, request_id),
@@ -354,14 +377,6 @@ def enter_queue(
             (now, now, request_id),
         )
     elif decision.decision == 'REJECTED':
-        if admin_id is not None:
-            conn.execute(
-                '''
-                INSERT INTO review_records(request_id, revision, admin_id, source, decision, reason, created_at)
-                VALUES(?,?,?,'ADMIN','REJECTED',?,?)
-                ''',
-                (request_id, decision.revision, admin_id, decision.reason, now),
-            )
         conn.execute(
             "UPDATE request_forms SET status='REJECTED', updated_at=? WHERE id=?",
             (now, request_id),
@@ -377,6 +392,8 @@ def enter_queue(
         ).fetchall()
         for line in lines:
             if line['held'] > 0:
+                if line['held'] % line['token_cost'] != 0:
+                    raise HTTPException(409, 'Held token ledger not divisible by token_cost: reconciliation required')
                 qty_to_release = line['held'] // line['token_cost']
                 if qty_to_release > 0:
                     release_tokens(
@@ -386,14 +403,6 @@ def enter_queue(
                         f"release:reject:req:{request_id}:rev:{decision.revision}:line:{line['id']}",
                     )
     else:
-        if admin_id is not None:
-            conn.execute(
-                '''
-                INSERT INTO review_records(request_id, revision, admin_id, source, decision, reason, created_at)
-                VALUES(?,?,?,'ADMIN','NEEDS_REVIEW',?,?)
-                ''',
-                (request_id, decision.revision, admin_id, decision.reason, now),
-            )
         conn.execute(
             "UPDATE request_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=?",
             (now, request_id),
@@ -431,6 +440,8 @@ def cancel_request(conn: Connection, recipient_id: int, form_id: int) -> Request
         ).fetchall()
         for line in lines:
             if line['held'] > 0:
+                if line['held'] % line['token_cost'] != 0:
+                    raise HTTPException(409, 'Held token ledger not divisible by token_cost: reconciliation required')
                 qty_to_release = line['held'] // line['token_cost']
                 if qty_to_release > 0:
                     release_tokens(
