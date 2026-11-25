@@ -41,6 +41,63 @@ function populateSubtypes(itemSelect, subtypeSelect, selectedSubtype = '') {
   }
 }
 
+function renderAttributes(itemSelect, attrsContainer, initialReqs = {}) {
+  attrsContainer.innerHTML = '';
+  const item = catalogItems.find((x) => x.id === itemSelect.value);
+  const attrs = item?.attributes || {};
+  const keys = Object.keys(attrs);
+  if (!keys.length) {
+    const empty = document.createElement('span');
+    empty.className = 'muted';
+    empty.textContent = 'Không có thuộc tính bổ sung.';
+    attrsContainer.appendChild(empty);
+    return;
+  }
+  for (const key of keys) {
+    const spec = attrs[key];
+    const wrap = document.createElement('label');
+    wrap.className = 'muted';
+    wrap.style.display = 'inline-flex';
+    wrap.style.flexDirection = 'column';
+    wrap.style.gap = '.2rem';
+    wrap.textContent = key;
+
+    let control;
+    const currentVal = initialReqs[key];
+    if (spec.kind === 'enum') {
+      control = document.createElement('select');
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = '(Bất kỳ)';
+      control.appendChild(blank);
+      for (const v of spec.values || []) {
+        const opt = document.createElement('option');
+        opt.value = v;
+        opt.textContent = v;
+        if (currentVal === v) opt.selected = true;
+        control.appendChild(opt);
+      }
+    } else if (spec.kind === 'int') {
+      control = document.createElement('input');
+      control.type = 'number';
+      if (spec.min != null) control.min = String(spec.min);
+      if (spec.max != null) control.max = String(spec.max);
+      control.placeholder = `${spec.min ?? ''}..${spec.max ?? ''}`;
+      if (currentVal != null) control.value = String(currentVal);
+      control.style.width = '110px';
+    } else {
+      control = document.createElement('input');
+      control.type = 'text';
+      control.placeholder = 'Tùy chọn';
+      if (currentVal != null) control.value = String(currentVal);
+    }
+    control.dataset.attrKey = key;
+    control.dataset.attrKind = spec.kind;
+    wrap.appendChild(control);
+    attrsContainer.appendChild(wrap);
+  }
+}
+
 function addLineRow(line = null) {
   const container = document.getElementById('lines-container');
   const card = document.createElement('div');
@@ -56,11 +113,12 @@ function addLineRow(line = null) {
       <input class="quantity" type="number" min="1" max="100000" value="${line ? line.quantity : 1}" style="width:90px" title="Số lượng">
       <button type="button" class="secondary remove-line">Xóa</button>
     </div>
-    <input class="requirements" placeholder='Requirements JSON (tùy chọn), ví dụ: {"paper_size":"A5"}' value='${line ? escapeHtml(JSON.stringify(line.requirements || {})) : "{}"}'>
+    <div class="attrs-container row"></div>
   `;
   const itemSelect = card.querySelector('.item-type');
   const subtypeSelect = card.querySelector('.subtype');
   const condSelect = card.querySelector('.min-condition');
+  const attrsContainer = card.querySelector('.attrs-container');
   for (const item of catalogItems) {
     const opt = document.createElement('option');
     opt.value = item.id;
@@ -70,7 +128,11 @@ function addLineRow(line = null) {
   }
   if (line) condSelect.value = line.min_condition;
   populateSubtypes(itemSelect, subtypeSelect, line?.subtype || '');
-  itemSelect.addEventListener('change', () => populateSubtypes(itemSelect, subtypeSelect));
+  renderAttributes(itemSelect, attrsContainer, line?.requirements || {});
+  itemSelect.addEventListener('change', () => {
+    populateSubtypes(itemSelect, subtypeSelect);
+    renderAttributes(itemSelect, attrsContainer, {});
+  });
   card.querySelector('.remove-line').addEventListener('click', () => {
     if (container.children.length > 1) card.remove();
   });
@@ -90,8 +152,12 @@ function collectPayload() {
   const purpose = document.getElementById('purpose').value;
   const cards = [...document.querySelectorAll('#lines-container .line-card')];
   const lines = cards.map((card) => {
-    const reqText = card.querySelector('.requirements').value.trim() || '{}';
-    const requirements = JSON.parse(reqText);
+    const requirements = {};
+    for (const input of card.querySelectorAll('[data-attr-key]')) {
+      const raw = input.value.trim();
+      if (!raw) continue;
+      requirements[input.dataset.attrKey] = input.dataset.attrKind === 'int' ? Number(raw) : raw;
+    }
     const subtypeVal = card.querySelector('.subtype').value;
     return {
       item_type_id: card.querySelector('.item-type').value,
@@ -140,14 +206,13 @@ async function refreshRequests() {
         + `| duyệt: ${l.approved_quantity}, giữ: ${l.reserved_quantity}, nhận: ${l.received_quantity}, còn: ${l.remaining_quantity}</div>`
       )).join('');
       const actions = [];
-      if (f.status === 'DRAFT' || f.status === 'NEEDS_REVIEW') {
-        actions.push(`<button type="button" class="secondary edit-btn" data-id="${f.id}">Sửa</button>`);
-      }
       if (f.status === 'DRAFT') {
+        actions.push(`<button type="button" class="secondary edit-btn" data-id="${f.id}">Sửa</button>`);
         actions.push(`<button type="button" class="submit-btn" data-id="${f.id}">Gửi duyệt</button>`);
       }
       if (['DRAFT', 'PENDING_AI', 'NEEDS_REVIEW', 'APPROVED'].includes(f.status)) {
-        actions.push(`<button type="button" class="danger cancel-btn" data-id="${f.id}">Hủy</button>`);
+        const cancelLabel = f.status === 'NEEDS_REVIEW' ? 'Hủy & tạo mới' : 'Hủy';
+        actions.push(`<button type="button" class="danger cancel-btn" data-id="${f.id}">${cancelLabel}</button>`);
       }
       tr.innerHTML = `
         <td>#${f.id}<br><span class="muted">rev ${f.revision}</span></td>
@@ -164,20 +229,28 @@ async function refreshRequests() {
         document.getElementById('lines-container').innerHTML = '';
         for (const l of f.lines) addLineRow(l);
       });
-      tr.querySelector('.submit-btn')?.addEventListener('click', async () => {
+      tr.querySelector('.submit-btn')?.addEventListener('click', async (ev) => {
+        const btn = ev.currentTarget;
+        btn.disabled = true;
         try {
           await api(`/api/v3/requests/${f.id}/submit`, { method: 'POST' });
           await Promise.all([refreshRequests(), refreshTokens()]);
         } catch (err) {
           alert(err.message);
+        } finally {
+          btn.disabled = false;
         }
       });
-      tr.querySelector('.cancel-btn')?.addEventListener('click', async () => {
+      tr.querySelector('.cancel-btn')?.addEventListener('click', async (ev) => {
+        const btn = ev.currentTarget;
+        btn.disabled = true;
         try {
           await api(`/api/v3/requests/${f.id}/cancel`, { method: 'POST' });
           await Promise.all([refreshRequests(), refreshTokens()]);
         } catch (err) {
           alert(err.message);
+        } finally {
+          btn.disabled = false;
         }
       });
       tbody.appendChild(tr);
