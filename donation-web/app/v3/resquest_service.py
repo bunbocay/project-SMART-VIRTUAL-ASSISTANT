@@ -1,0 +1,499 @@
+"""G4 Request CRUD, Submit/AI flow, Exception Queue, Cancel, and Queue service."""
+import json
+from datetime import datetime, timezone
+from sqlite3 import Connection
+from fastapi import HTTPException
+from app.v3.catalog import validate_attributes
+from app.v3.contracts import (
+    Assessment,
+    Demand,
+    RequestIn,
+    RequestLineOut,
+    RequestOut,
+    ReviewIn,
+)
+from app.v3.ports import AIService
+from app.v3.token_service import (
+    hold_tokens,
+    release_tokens,
+    validate_request_ready_for_approval,
+)
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+
+
+def _build_line_out(row) -> RequestLineOut:
+    return RequestLineOut(
+        id=row['id'],
+        line_order=row['line_order'],
+        item_type_id=row['item_type_id'],
+        subtype=row['subtype'],
+        requirements=json.loads(row['requirements_json']),
+        quantity=row['quantity'],
+        min_condition=row['min_condition'],
+        approved_quantity=row['approved_quantity'],
+        token_cost=row['token_cost'],
+        reserved_quantity=row['reserved_quantity'],
+        received_quantity=row['received_quantity'],
+        remaining_quantity=row['remaining_quantity'],
+    )
+
+
+def _fetch_request_out(conn: Connection, form_row) -> RequestOut:
+    lines = conn.execute(
+        'SELECT * FROM v_request_quantities WHERE request_id=? ORDER BY line_order, id',
+        (form_row['id'],),
+    ).fetchall()
+    return RequestOut(
+        id=form_row['id'],
+        purpose=form_row['purpose'],
+        status=form_row['status'],
+        revision=form_row['revision'],
+        created_at=form_row['created_at'],
+        updated_at=form_row['updated_at'],
+        approved_at=form_row['approved_at'],
+        lines=[_build_line_out(row) for row in lines],
+    )
+
+
+def _get_owned_form(conn: Connection, recipient_id: int, form_id: int):
+    row = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
+    if row is None or row['recipient_id'] != recipient_id:
+        raise HTTPException(404, 'Request form not found')
+    return row
+
+
+def _validate_lines_hard_rules(conn: Connection, lines) -> None:
+    for line in lines:
+        item = conn.execute(
+            'SELECT id, active FROM item_types WHERE id=?',
+            (line['item_type_id'],),
+        ).fetchone()
+        if item is None or item['active'] != 1:
+            raise HTTPException(422, f"Item type {line['item_type_id']} is unavailable")
+        reqs = json.loads(line['requirements_json'])
+        try:
+            validate_attributes(line['item_type_id'], line['subtype'], reqs, supply=False)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+
+def _insert_lines(conn: Connection, request_id: int, payload: RequestIn, now: str) -> None:
+    for idx, line in enumerate(payload.lines, start=1):
+        item = conn.execute(
+            'SELECT id, token_cost, active FROM item_types WHERE id=?',
+            (line.item_type_id,),
+        ).fetchone()
+        if item is None or item['active'] != 1:
+            raise HTTPException(422, f'Item type {line.item_type_id} is unavailable')
+        conn.execute(
+            '''
+            INSERT INTO request_lines(
+                request_id, line_order, item_type_id, subtype, requirements_json,
+                min_condition, quantity, approved_quantity, cancelled_quantity,
+                token_cost, created_at, updated_at
+            ) VALUES(?,?,?,?,?,?,?,0,0,?,?,?)
+            ''',
+            (
+                request_id,
+                idx,
+                line.item_type_id,
+                line.subtype,
+                json.dumps(line.requirements, ensure_ascii=False),
+                line.min_condition,
+                line.quantity,
+                item['token_cost'],
+                now,
+                now,
+            ),
+        )
+
+
+def create_request(conn: Connection, recipient_id: int, payload: RequestIn) -> RequestOut:
+    purpose = payload.purpose.strip()
+    if not purpose:
+        raise HTTPException(422, 'Purpose is required')
+    now = utc_now()
+    request_id = conn.execute(
+        '''
+        INSERT INTO request_forms(recipient_id, purpose, status, revision, created_at, updated_at)
+        VALUES(?,?,'DRAFT',1,?,?)
+        ''',
+        (recipient_id, purpose, now, now),
+    ).lastrowid
+    _insert_lines(conn, request_id, payload, now)
+    form = conn.execute('SELECT * FROM request_forms WHERE id=?', (request_id,)).fetchone()
+    return _fetch_request_out(conn, form)
+
+
+def list_requests(conn: Connection, recipient_id: int) -> list[RequestOut]:
+    forms = conn.execute(
+        'SELECT * FROM request_forms WHERE recipient_id=? ORDER BY id DESC',
+        (recipient_id,),
+    ).fetchall()
+    return [_fetch_request_out(conn, form) for form in forms]
+
+
+def get_request(conn: Connection, recipient_id: int, form_id: int) -> RequestOut:
+    form = _get_owned_form(conn, recipient_id, form_id)
+    return _fetch_request_out(conn, form)
+
+
+def revise_request(conn: Connection, recipient_id: int, form_id: int, payload: RequestIn) -> RequestOut:
+    purpose = payload.purpose.strip()
+    if not purpose:
+        raise HTTPException(422, 'Purpose is required')
+    form = _get_owned_form(conn, recipient_id, form_id)
+    if form['status'] not in ('DRAFT', 'NEEDS_REVIEW'):
+        raise HTTPException(409, f"Cannot revise request in status {form['status']}")
+
+    old_lines = conn.execute(
+        'SELECT l.id, COALESCE(h.held, 0) AS held FROM request_lines l LEFT JOIN v_token_held h ON h.request_line_id = l.id WHERE l.request_id=?',
+        (form_id,),
+    ).fetchall()
+    has_events = conn.execute(
+        '''
+        SELECT 1 FROM token_events e
+        JOIN request_lines l ON l.id = e.request_line_id
+        WHERE l.request_id = ?
+        LIMIT 1
+        ''',
+        (form_id,),
+    ).fetchone()
+    if has_events is not None:
+        # Release any held tokens on old lines before replacing?
+        # token_events has FK to request_lines, so we cannot DELETE old lines if token_events reference them.
+        # Until revision-line preservation is needed, fail closed if ledger entries exist.
+        held_total = sum(r['held'] for r in old_lines)
+        raise HTTPException(
+            409,
+            f'Cannot replace lines with existing token ledger entries (held={held_total}); cancel and create a new request',
+        )
+
+    now = utc_now()
+    next_revision = form['revision'] + 1 if form['status'] == 'NEEDS_REVIEW' else form['revision']
+    conn.execute(
+        '''
+        UPDATE request_forms
+        SET purpose=?, status='DRAFT', revision=?, updated_at=?
+        WHERE id=?
+        ''',
+        (purpose, next_revision, now, form_id),
+    )
+    conn.execute('DELETE FROM request_lines WHERE request_id=?', (form_id,))
+    _insert_lines(conn, form_id, payload, now)
+    updated = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
+    return _fetch_request_out(conn, updated)
+
+
+def prepare_submit(conn: Connection, recipient_id: int, form_id: int) -> RequestOut:
+    """Validate hard rules, hold quota atomically, and transition DRAFT -> PENDING_AI."""
+    form = _get_owned_form(conn, recipient_id, form_id)
+    if form['status'] != 'DRAFT':
+        raise HTTPException(409, f"Only DRAFT requests can be submitted (current: {form['status']})")
+    lines = conn.execute(
+        'SELECT * FROM request_lines WHERE request_id=? ORDER BY line_order, id',
+        (form_id,),
+    ).fetchall()
+    _validate_lines_hard_rules(conn, lines)
+    hold_tokens(conn, form_id)
+    now = utc_now()
+    conn.execute(
+        "UPDATE request_forms SET status='PENDING_AI', updated_at=? WHERE id=?",
+        (now, form_id),
+    )
+    updated = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
+    return _fetch_request_out(conn, updated)
+
+
+def finalize_ai_assessment(
+    conn: Connection,
+    form_id: int,
+    expected_revision: int,
+    assessment: Assessment,
+    *,
+    provider: str = 'groq',
+    model: str = 'unknown',
+) -> RequestOut:
+    """Record AI assessment and auto-approve PASS (no flags) or route to NEEDS_REVIEW."""
+    form = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
+    if form is None:
+        raise HTTPException(404, 'Request form not found')
+    # Ignore stale or late AI responses if the form moved or revision changed.
+    if form['status'] != 'PENDING_AI' or form['revision'] != expected_revision:
+        return _fetch_request_out(conn, form)
+
+    now = utc_now()
+    conn.execute(
+        '''
+        INSERT INTO ai_assessments(request_id, revision, status, provider, model, result_json, created_at)
+        VALUES(?,?,?,?,?,?,?)
+        ''',
+        (
+            form_id,
+            expected_revision,
+            assessment.status,
+            provider,
+            model,
+            assessment.model_dump_json(),
+            now,
+        ),
+    )
+
+    if assessment.status == 'PASS' and not assessment.flags:
+        validate_request_ready_for_approval(conn, form_id)
+        lines = conn.execute(
+            'SELECT * FROM request_lines WHERE request_id=? ORDER BY line_order, id',
+            (form_id,),
+        ).fetchall()
+        _validate_lines_hard_rules(conn, lines)
+        conn.execute(
+            '''
+            INSERT INTO review_records(request_id, revision, source, decision, reason, created_at)
+            VALUES(?,?,'AUTO','APPROVED','AI PASS',?)
+            ''',
+            (form_id, expected_revision, now),
+        )
+        conn.execute(
+            'UPDATE request_lines SET approved_quantity=quantity, updated_at=? WHERE request_id=?',
+            (now, form_id),
+        )
+        conn.execute(
+            "UPDATE request_forms SET status='APPROVED', approved_at=?, updated_at=? WHERE id=?",
+            (now, now, form_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE request_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=?",
+            (now, form_id),
+        )
+
+    updated = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
+    return _fetch_request_out(conn, updated)
+
+
+def run_ai_outside_lock(form_out: RequestOut, ai_service: AIService | None) -> tuple[Assessment, str, str]:
+    if ai_service is None:
+        return (
+            Assessment(
+                status='UNAVAILABLE',
+                summary='AI assessment service is not configured',
+                flags=['ai_unavailable'],
+            ),
+            'none',
+            'unconfigured',
+        )
+    try:
+        assessment = ai_service.assess_request(form_out)
+        provider = getattr(ai_service, 'provider', 'groq')
+        model = getattr(ai_service, 'model', 'configured')
+        return assessment, provider, model
+    except Exception:
+        return (
+            Assessment(
+                status='UNAVAILABLE',
+                summary='AI assessment failed or timed out',
+                flags=['ai_unavailable'],
+            ),
+            getattr(ai_service, 'provider', 'groq'),
+            getattr(ai_service, 'model', 'error'),
+        )
+
+
+def enter_queue(
+    conn: Connection,
+    request_id: int,
+    decision: ReviewIn,
+    *,
+    admin_id: int | None = None,
+) -> RequestOut:
+    """G6 Admin exception review entry point on shared connection."""
+    form = conn.execute('SELECT * FROM request_forms WHERE id=?', (request_id,)).fetchone()
+    if form is None:
+        raise HTTPException(404, 'Request form not found')
+    if form['revision'] != decision.revision:
+        raise HTTPException(409, f"Revision mismatch: current is {form['revision']}")
+    if form['status'] not in ('NEEDS_REVIEW', 'PENDING_AI'):
+        raise HTTPException(409, f"Cannot review request in status {form['status']}")
+
+    now = utc_now()
+    if decision.decision == 'APPROVED':
+        validate_request_ready_for_approval(conn, request_id)
+        lines = conn.execute(
+            'SELECT * FROM request_lines WHERE request_id=? ORDER BY line_order, id',
+            (request_id,),
+        ).fetchall()
+        _validate_lines_hard_rules(conn, lines)
+        if admin_id is not None:
+            conn.execute(
+                '''
+                INSERT INTO review_records(request_id, revision, admin_id, source, decision, reason, created_at)
+                VALUES(?,?,?,'ADMIN','APPROVED',?,?)
+                ''',
+                (request_id, decision.revision, admin_id, decision.reason, now),
+            )
+        else:
+            existing_review = conn.execute(
+                '''
+                SELECT 1 FROM review_records
+                WHERE request_id=? AND revision=? AND source='ADMIN' AND decision='APPROVED'
+                LIMIT 1
+                ''',
+                (request_id, decision.revision),
+            ).fetchone()
+            if existing_review is None:
+                raise HTTPException(422, 'ADMIN review_record or admin_id is required for approval')
+        conn.execute(
+            'UPDATE request_lines SET approved_quantity=quantity, updated_at=? WHERE request_id=?',
+            (now, request_id),
+        )
+        conn.execute(
+            "UPDATE request_forms SET status='APPROVED', approved_at=?, updated_at=? WHERE id=?",
+            (now, now, request_id),
+        )
+    elif decision.decision == 'REJECTED':
+        if admin_id is not None:
+            conn.execute(
+                '''
+                INSERT INTO review_records(request_id, revision, admin_id, source, decision, reason, created_at)
+                VALUES(?,?,?,'ADMIN','REJECTED',?,?)
+                ''',
+                (request_id, decision.revision, admin_id, decision.reason, now),
+            )
+        conn.execute(
+            "UPDATE request_forms SET status='REJECTED', updated_at=? WHERE id=?",
+            (now, request_id),
+        )
+        lines = conn.execute(
+            '''
+            SELECT l.id, l.quantity, l.token_cost, COALESCE(h.held, 0) AS held
+            FROM request_lines l
+            LEFT JOIN v_token_held h ON h.request_line_id = l.id
+            WHERE l.request_id = ?
+            ''',
+            (request_id,),
+        ).fetchall()
+        for line in lines:
+            if line['held'] > 0:
+                qty_to_release = line['held'] // line['token_cost']
+                if qty_to_release > 0:
+                    release_tokens(
+                        conn,
+                        line['id'],
+                        qty_to_release,
+                        f"release:reject:req:{request_id}:rev:{decision.revision}:line:{line['id']}",
+                    )
+    else:
+        if admin_id is not None:
+            conn.execute(
+                '''
+                INSERT INTO review_records(request_id, revision, admin_id, source, decision, reason, created_at)
+                VALUES(?,?,?,'ADMIN','NEEDS_REVIEW',?,?)
+                ''',
+                (request_id, decision.revision, admin_id, decision.reason, now),
+            )
+        conn.execute(
+            "UPDATE request_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=?",
+            (now, request_id),
+        )
+
+    updated = conn.execute('SELECT * FROM request_forms WHERE id=?', (request_id,)).fetchone()
+    return _fetch_request_out(conn, updated)
+
+
+def cancel_request(conn: Connection, recipient_id: int, form_id: int) -> RequestOut:
+    form = _get_owned_form(conn, recipient_id, form_id)
+    status = form['status']
+    if status in ('REJECTED', 'CANCELLED', 'CLOSED'):
+        raise HTTPException(409, f'Request is already {status}')
+
+    now = utc_now()
+    if status == 'DRAFT':
+        conn.execute(
+            "UPDATE request_forms SET status='CANCELLED', updated_at=? WHERE id=?",
+            (now, form_id),
+        )
+    elif status in ('PENDING_AI', 'NEEDS_REVIEW'):
+        conn.execute(
+            "UPDATE request_forms SET status='CANCELLED', updated_at=? WHERE id=?",
+            (now, form_id),
+        )
+        lines = conn.execute(
+            '''
+            SELECT l.id, l.token_cost, COALESCE(h.held, 0) AS held
+            FROM request_lines l
+            LEFT JOIN v_token_held h ON h.request_line_id = l.id
+            WHERE l.request_id = ?
+            ''',
+            (form_id,),
+        ).fetchall()
+        for line in lines:
+            if line['held'] > 0:
+                qty_to_release = line['held'] // line['token_cost']
+                if qty_to_release > 0:
+                    release_tokens(
+                        conn,
+                        line['id'],
+                        qty_to_release,
+                        f"release:cancel:req:{form_id}:rev:{form['revision']}:line:{line['id']}",
+                    )
+    elif status == 'APPROVED':
+        lines = conn.execute(
+            'SELECT * FROM v_request_quantities WHERE request_id=? ORDER BY line_order, id',
+            (form_id,),
+        ).fetchall()
+        has_open_commitments = any(line['reserved_quantity'] > 0 for line in lines)
+        for line in lines:
+            rem = line['remaining_quantity']
+            if rem > 0:
+                conn.execute(
+                    'UPDATE request_lines SET cancelled_quantity=cancelled_quantity+?, updated_at=? WHERE id=?',
+                    (rem, now, line['id']),
+                )
+                release_tokens(
+                    conn,
+                    line['id'],
+                    rem,
+                    f"release:cancel:req:{form_id}:rev:{form['revision']}:line:{line['id']}",
+                )
+        if not has_open_commitments:
+            conn.execute(
+                "UPDATE request_forms SET status='CANCELLED', updated_at=? WHERE id=?",
+                (now, form_id),
+            )
+        else:
+            conn.execute(
+                'UPDATE request_forms SET updated_at=? WHERE id=?',
+                (now, form_id),
+            )
+
+    updated = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
+    return _fetch_request_out(conn, updated)
+
+
+def list_queue(conn: Connection) -> list[Demand]:
+    if conn.execute('SELECT 1 FROM v_request_quantities WHERE remaining_quantity < 0 LIMIT 1').fetchone():
+        raise RuntimeError('Negative remaining_quantity in request queue')
+    rows = conn.execute(
+        '''
+        SELECT * FROM v_request_quantities
+        WHERE remaining_quantity > 0
+        ORDER BY approved_at, request_id, line_order, id
+        '''
+    ).fetchall()
+    return [
+        Demand(
+            request_id=row['request_id'],
+            request_line_id=row['id'],
+            line_order=row['line_order'],
+            approved_at=row['approved_at'],
+            item_type_id=row['item_type_id'],
+            subtype=row['subtype'],
+            requirements=json.loads(row['requirements_json']),
+            min_condition=row['min_condition'],
+            quantity=row['remaining_quantity'],
+        )
+        for row in rows
+    ]
