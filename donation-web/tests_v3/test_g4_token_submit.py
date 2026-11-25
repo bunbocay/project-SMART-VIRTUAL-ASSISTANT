@@ -1,0 +1,438 @@
+import json
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from app.v3 import database as db
+from app.v3.auth import create_admin
+from app.v3.contracts import Assessment, ReviewIn
+from app.v3.request_service import enter_queue, finalize_ai_assessment
+from app.v3.routers.requests import get_ai_service
+from app.v3.token_service import release_tokens, settle_tokens
+from main import app
+
+
+@pytest.fixture(autouse=True)
+def local_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'DB_PATH', tmp_path / 'v3_g4_tokens.db')
+
+
+@pytest.fixture
+def client():
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+
+
+def register_and_login(client: TestClient, username: str, role: str) -> dict[str, str]:
+    payload = {
+        'username': username,
+        'display_name': username,
+        'password': 'local-test-pass-123',
+        'role': role,
+    }
+    assert client.post('/api/v3/auth/register', json=payload).status_code == 201
+    res = client.post(
+        '/api/v3/auth/login',
+        json={'username': username, 'password': payload['password']},
+    )
+    assert res.status_code == 200
+    return {'Authorization': 'Bearer ' + res.json()['access_token']}
+
+
+def admin_headers(client: TestClient, username: str = 'g4admin') -> dict[str, str]:
+    create_admin(username, 'G4 Admin', 'local-test-pass-123')
+    res = client.post(
+        '/api/v3/auth/login',
+        json={'username': username, 'password': 'local-test-pass-123'},
+    )
+    assert res.status_code == 200
+    return {'Authorization': 'Bearer ' + res.json()['access_token']}
+
+
+def activate_test_policy(monthly_tokens: int = 20, family_caps: dict | None = None) -> None:
+    with db.get_db(write=True) as conn:
+        conn.execute(
+            "UPDATE settings SET value_json=? WHERE key='policy_status'",
+            (json.dumps('ACTIVE'),),
+        )
+        conn.execute(
+            "UPDATE settings SET value_json=? WHERE key='monthly_tokens'",
+            (json.dumps(monthly_tokens),),
+        )
+        if family_caps is not None:
+            conn.execute(
+                "UPDATE settings SET value_json=? WHERE key='family_caps'",
+                (json.dumps(family_caps),),
+            )
+
+
+class StubAI:
+    def __init__(self, status: str = 'PASS', flags: list[str] | None = None, fail: bool = False):
+        self.status = status
+        self.flags = flags or []
+        self.fail = fail
+        self.provider = 'test-ai'
+        self.model = 'stub-v1'
+
+    def assess_request(self, form):
+        if self.fail:
+            raise RuntimeError('AI timeout')
+        return Assessment(status=self.status, summary='stubbed', flags=self.flags)
+
+
+def notebook_payload(qty: int = 3) -> dict:
+    return {
+        'purpose': 'Need notebooks',
+        'lines': [
+            {
+                'item_type_id': 'NOTEBOOK',
+                'subtype': None,
+                'requirements': {},
+                'quantity': qty,
+                'min_condition': 'USABLE',
+            }
+        ],
+    }
+
+
+def test_draft_policy_fails_closed(client):
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    form_id = client.post('/api/v3/requests', headers=r1, json=notebook_payload(2)).json()['id']
+
+    assert client.get('/api/v3/tokens', headers=r1).status_code == 409
+    assert client.post(f'/api/v3/requests/{form_id}/submit', headers=r1).status_code == 409
+
+    with db.get_db() as conn:
+        assert conn.execute('SELECT COUNT(*) FROM token_events').fetchone()[0] == 0
+        assert conn.execute('SELECT status FROM request_forms WHERE id=?', (form_id,)).fetchone()[0] == 'DRAFT'
+
+
+def test_submit_ai_pass_auto_approves_and_queues(client):
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    admin = admin_headers(client)
+    form_id = client.post('/api/v3/requests', headers=r1, json=notebook_payload(5)).json()['id']
+
+    sub = client.post(f'/api/v3/requests/{form_id}/submit', headers=r1)
+    assert sub.status_code == 200
+    body = sub.json()
+    assert body['status'] == 'APPROVED'
+    assert body['approved_at'] is not None
+    assert body['lines'][0]['approved_quantity'] == 5
+    assert body['lines'][0]['remaining_quantity'] == 5
+
+    tok = client.get('/api/v3/tokens', headers=r1).json()
+    assert tok['allowance'] == 20
+    assert tok['held'] == 5
+    assert tok['used'] == 0
+    assert tok['available'] == 15
+
+    queue = client.get('/api/v3/queue', headers=admin).json()
+    assert len(queue) == 1
+    assert queue[0]['request_id'] == form_id
+    assert queue[0]['quantity'] == 5
+
+
+def test_submit_ai_unavailable_or_flags_routes_to_needs_review_and_admin_exception(client):
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(fail=True)
+
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    admin = admin_headers(client)
+    form_id = client.post('/api/v3/requests', headers=r1, json=notebook_payload(4)).json()['id']
+
+    sub = client.post(f'/api/v3/requests/{form_id}/submit', headers=r1)
+    assert sub.status_code == 200
+    assert sub.json()['status'] == 'NEEDS_REVIEW'
+    assert client.get('/api/v3/queue', headers=admin).json() == []
+
+    with db.get_db(write=True) as conn:
+        admin_id = conn.execute("SELECT id FROM users WHERE role='ADMIN'").fetchone()['id']
+        out = enter_queue(
+            conn,
+            form_id,
+            ReviewIn(decision='APPROVED', revision=1, reason='Verified manually'),
+            admin_id=admin_id,
+        )
+    assert out.status == 'APPROVED'
+    assert len(client.get('/api/v3/queue', headers=admin).json()) == 1
+
+
+def test_insufficient_quota_and_family_cap_block_without_partial_hold(client):
+    activate_test_policy(monthly_tokens=10, family_caps={'BAG': 1})
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    too_expensive = client.post('/api/v3/requests', headers=r1, json=notebook_payload(11)).json()['id']
+    assert client.post(f'/api/v3/requests/{too_expensive}/submit', headers=r1).status_code == 409
+
+    cap_exceeded = client.post(
+        '/api/v3/requests',
+        headers=r1,
+        json={
+            'purpose': 'Need bags',
+            'lines': [
+                {
+                    'item_type_id': 'BACKPACK',
+                    'subtype': 'SCHOOL',
+                    'requirements': {},
+                    'quantity': 2,
+                    'min_condition': 'USABLE',
+                }
+            ],
+        },
+    ).json()['id']
+    assert client.post(f'/api/v3/requests/{cap_exceeded}/submit', headers=r1).status_code == 409
+
+    with db.get_db() as conn:
+        assert conn.execute('SELECT COUNT(*) FROM token_events').fetchone()[0] == 0
+
+
+def test_stale_ai_result_is_ignored(client):
+    activate_test_policy(monthly_tokens=20)
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    form_id = client.post('/api/v3/requests', headers=r1, json=notebook_payload(2)).json()['id']
+
+    with db.get_db(write=True) as conn:
+        out = finalize_ai_assessment(
+            conn,
+            form_id,
+            expected_revision=1,
+            assessment=Assessment(status='PASS', summary='late'),
+        )
+    assert out.status == 'DRAFT'
+
+
+def test_settle_release_idempotency_and_cancel(client):
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    form = client.post('/api/v3/requests', headers=r1, json=notebook_payload(5)).json()
+    form_id = form['id']
+    line_id = form['lines'][0]['id']
+    assert client.post(f'/api/v3/requests/{form_id}/submit', headers=r1).status_code == 200
+
+    with db.get_db(write=True) as conn:
+        settle_tokens(conn, line_id, 2, 'handover-1')
+        settle_tokens(conn, line_id, 2, 'handover-1')  # idempotent retry
+        with pytest.raises(HTTPException) as exc:
+            settle_tokens(conn, line_id, 1, 'handover-1')  # conflicting payload
+        assert exc.value.status_code == 409
+
+        release_tokens(conn, line_id, 1, 'release-1')
+        with pytest.raises(HTTPException) as exc2:
+            release_tokens(conn, line_id, 5, 'release-too-much')
+        assert exc2.value.status_code == 409
+
+    tok = client.get('/api/v3/tokens', headers=r1).json()
+    assert tok['held'] == 2
+    assert tok['used'] == 2
+    assert tok['available'] == 16
+
+    # Held is now 2 while remaining_quantity is 5 -> cancel must fail closed (409) without clamping
+    assert client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1).status_code == 409
+
+    # Clean APPROVED form with full hold cancels cleanly and releases all held tokens
+    form2 = client.post('/api/v3/requests', headers=r1, json=notebook_payload(3)).json()
+    form2_id = form2['id']
+    assert client.post(f'/api/v3/requests/{form2_id}/submit', headers=r1).status_code == 200
+    cancelled = client.post(f'/api/v3/requests/{form2_id}/cancel', headers=r1)
+    assert cancelled.status_code == 200
+    assert cancelled.json()['status'] == 'CANCELLED'
+    assert cancelled.json()['lines'][0]['remaining_quantity'] == 0
+
+    tok_after = client.get('/api/v3/tokens', headers=r1).json()
+    assert tok_after['held'] == 2
+    assert tok_after['used'] == 2
+    assert tok_after['available'] == 16
+
+
+def test_month_rollover_hold_and_consume(client):
+    from datetime import datetime, timezone
+    from app.v3.token_service import get_token_balance, record_token_event
+
+    activate_test_policy(monthly_tokens=20)
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    form = client.post('/api/v3/requests', headers=r1, json=notebook_payload(5)).json()
+    line_id = form['lines'][0]['id']
+
+    with db.get_db(write=True) as conn:
+        recipient_id = conn.execute("SELECT id FROM users WHERE username='rec1'").fetchone()['id']
+        record_token_event(conn, line_id, 'HOLD', 5, 'hold-nov', period='2026-11')
+        nov = get_token_balance(conn, recipient_id, period='2026-11')
+        assert (nov.held, nov.used, nov.available) == (5, 0, 15)
+
+        record_token_event(conn, line_id, 'CONSUME', 3, 'consume-dec', period='2026-12')
+        nov_after = get_token_balance(conn, recipient_id, period='2026-11')
+        dec = get_token_balance(conn, recipient_id, period='2026-12')
+        assert (nov_after.held, nov_after.used, nov_after.available) == (2, 0, 18)
+        assert (dec.held, dec.used, dec.available) == (2, 3, 15)
+
+
+def test_cancel_approved_preserves_open_commitment(client):
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    donor = register_and_login(client, 'donor1', 'DONOR')
+    assert donor  # donor user created
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    admin_headers(client)
+
+    form = client.post('/api/v3/requests', headers=r1, json=notebook_payload(5)).json()
+    form_id = form['id']
+    line_id = form['lines'][0]['id']
+    assert client.post(f'/api/v3/requests/{form_id}/submit', headers=r1).status_code == 200
+
+    with db.get_db(write=True) as conn:
+        donor_id = conn.execute("SELECT id FROM users WHERE username='donor1'").fetchone()['id']
+        admin_id = conn.execute("SELECT id FROM users WHERE role='ADMIN'").fetchone()['id']
+        don_id = conn.execute("INSERT INTO donation_forms(donor_id) VALUES(?)", (donor_id,)).lastrowid
+        don_line_id = conn.execute(
+            "INSERT INTO donation_lines(donation_id,line_order,item_type_id,subtype,attributes_json,condition,quantity,approved_quantity) VALUES(?,1,'NOTEBOOK','GRID','{}','GOOD',2,2)",
+            (don_id,),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO review_records(donation_id,revision,admin_id,source,decision) VALUES(?,1,?,'ADMIN','APPROVED')",
+            (don_id, admin_id),
+        )
+        conn.execute(
+            "UPDATE donation_forms SET status='APPROVED', approved_at='2026-11-25T10:00:00.000Z' WHERE id=?",
+            (don_id,),
+        )
+        lot_id = conn.execute(
+            "INSERT INTO inventory_lots(donation_line_id,item_type_id,subtype,attributes_json,condition,approved_quantity) VALUES(?,'NOTEBOOK','GRID','{}','GOOD',2)",
+            (don_line_id,),
+        ).lastrowid
+        run_id = conn.execute("INSERT INTO allocation_runs(algorithm,snapshot_json,triggered_by) VALUES('A','{}','MANUAL')").lastrowid
+        alloc_line_id = conn.execute(
+            'INSERT INTO allocation_lines(run_id,lot_id,request_line_id,quantity) VALUES(?,?,?,2)',
+            (run_id, lot_id, line_id),
+        ).lastrowid
+        conn.execute(
+            "UPDATE allocation_runs SET status='APPROVED', approved_by=?, approved_at='2026-11-25T10:05:00.000Z' WHERE id=?",
+            (admin_id, run_id),
+        )
+        conn.execute('INSERT INTO commitments(allocation_line_id,quantity) VALUES(?,2)', (alloc_line_id,))
+
+    res = client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1)
+    assert res.status_code == 200
+    body = res.json()
+    assert body['status'] == 'APPROVED'
+    assert body['lines'][0]['reserved_quantity'] == 2
+    assert body['lines'][0]['remaining_quantity'] == 0
+
+    tok = client.get('/api/v3/tokens', headers=r1).json()
+    assert tok['held'] == 2
+    assert tok['available'] == 18
+
+
+def test_admin_enter_queue_revalidates_hard_rules(client):
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='NEEDS_REVIEW', flags=['clarify'])
+
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    admin_headers(client)
+    form_id = client.post('/api/v3/requests', headers=r1, json=notebook_payload(2)).json()['id']
+    assert client.post(f'/api/v3/requests/{form_id}/submit', headers=r1).json()['status'] == 'NEEDS_REVIEW'
+
+    with db.get_db(write=True) as conn:
+        admin_id = conn.execute("SELECT id FROM users WHERE role='ADMIN'").fetchone()['id']
+        conn.execute("UPDATE item_types SET active=0 WHERE id='NOTEBOOK'")
+        with pytest.raises(HTTPException) as exc:
+            enter_queue(
+                conn,
+                form_id,
+                ReviewIn(decision='APPROVED', revision=1, reason='Override'),
+                admin_id=admin_id,
+            )
+        assert exc.value.status_code == 422
+
+
+def test_concurrent_submit_respects_quota(client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    activate_test_policy(monthly_tokens=5)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    f1 = client.post('/api/v3/requests', headers=r1, json=notebook_payload(4)).json()['id']
+    f2 = client.post('/api/v3/requests', headers=r1, json=notebook_payload(4)).json()['id']
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda fid: client.post(f'/api/v3/requests/{fid}/submit', headers=r1).status_code, [f1, f2]))
+
+    assert sorted(results) == [200, 409]
+    tok = client.get('/api/v3/tokens', headers=r1).json()
+    assert tok['held'] == 4
+    assert tok['available'] == 1
+
+
+def test_p0_01_enter_queue_blocks_underheld_and_supports_ports_signature(client):
+    activate_test_policy(monthly_tokens=100)
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    admin_headers(client)
+
+    form = client.post('/api/v3/requests', headers=r1, json=notebook_payload(30)).json()
+    form_id = form['id']
+    line_id = form['lines'][0]['id']
+
+    with db.get_db(write=True) as conn:
+        admin_id = conn.execute("SELECT id FROM users WHERE role='ADMIN'").fetchone()['id']
+        conn.execute("UPDATE request_forms SET status='NEEDS_REVIEW' WHERE id=?", (form_id,))
+        conn.execute(
+            "INSERT INTO token_events(request_line_id,kind,amount,event_key,period) VALUES(?, 'HOLD', 1, 'underheld-1', '2026-11')",
+            (line_id,),
+        )
+        with pytest.raises(HTTPException) as exc:
+            enter_queue(
+                conn,
+                form_id,
+                ReviewIn(decision='APPROVED', revision=1, reason='Should fail'),
+                admin_id=admin_id,
+            )
+        assert exc.value.status_code == 409
+
+        # Fix hold to exact 30, write review_record first (G6 style), then call enter_queue without admin_id
+        conn.execute(
+            "INSERT INTO token_events(request_line_id,kind,amount,event_key,period) VALUES(?, 'HOLD', 29, 'exact-hold-29', '2026-11')",
+            (line_id,),
+        )
+        conn.execute(
+            "INSERT INTO review_records(request_id,revision,admin_id,source,decision,reason) VALUES(?, 1, ?, 'ADMIN', 'APPROVED', 'G6 pre-review')",
+            (form_id, admin_id),
+        )
+        out = enter_queue(conn, form_id, ReviewIn(decision='APPROVED', revision=1, reason='G6 pre-review'))
+        assert out.status == 'APPROVED'
+
+
+def test_family_cap_uses_held_plus_current_month_consumed(client):
+    from app.v3.token_service import local_period, record_token_event
+
+    activate_test_policy(monthly_tokens=20, family_caps={'BAG': 1})
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    bag_payload = {
+        'purpose': 'Need a bag',
+        'lines': [
+            {
+                'item_type_id': 'BACKPACK',
+                'subtype': 'SCHOOL',
+                'requirements': {},
+                'quantity': 1,
+                'min_condition': 'USABLE',
+            }
+        ],
+    }
+    f1 = client.post('/api/v3/requests', headers=r1, json=bag_payload).json()
+    assert client.post(f"/api/v3/requests/{f1['id']}/submit", headers=r1).status_code == 200
+
+    # Consume f1 in the current month -> family cap BAG=1 is still reached for this month
+    with db.get_db(write=True) as conn:
+        record_token_event(conn, f1['lines'][0]['id'], 'CONSUME', 6, 'consume-bag-1', period=local_period())
+
+    f2 = client.post('/api/v3/requests', headers=r1, json=bag_payload).json()
+    assert client.post(f"/api/v3/requests/{f2['id']}/submit", headers=r1).status_code == 409
