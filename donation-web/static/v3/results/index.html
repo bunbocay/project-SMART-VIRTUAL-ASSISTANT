@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>F6U V3 — Kết Quả Phân Bổ &amp; Giao Nhận Trực Tuyến</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #f5f7f6; color: #16241e; }
+    header { background: #0f5132; color: #fff; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; }
+    header a { color: #d1fae5; text-decoration: none; margin-left: 16px; font-size: 14px; }
+    main { max-width: 1080px; margin: 20px auto; padding: 0 16px 40px; }
+    .card { background: #fff; border: 1px solid #dbe4df; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input, button { font: inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid #c5d1cb; }
+    button { background: #0f5132; color: #fff; border: none; cursor: pointer; font-weight: 600; }
+    button.secondary { background: #475569; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #e2e8f0; }
+    .badge.ok { background: #dcfce7; color: #166534; }
+    .badge.warn { background: #fef3c7; color: #92400e; }
+    .badge.err { background: #fee2e2; color: #991b1b; }
+    .banner { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; display: none; }
+    .banner.show { display: block; }
+    .banner.err { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+    .banner.ok { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e5ece8; }
+    .notice { font-size: 13px; color: #475569; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <strong>F6U V3 | Kết Quả Phân Bổ &amp; Xác Nhận Trực Tuyến</strong>
+      <a href="../index.html">Trang chủ V3</a>
+      <a href="../admin/index.html">Cổng Admin</a>
+    </div>
+    <span id="whoami" class="badge">Chưa đăng nhập</span>
+  </header>
+
+  <main>
+    <div id="banner" class="banner" role="status"></div>
+
+    <section class="card">
+      <div class="row">
+        <input id="login-user" type="text" placeholder="Username (Donor / Recipient / Admin)" autocomplete="username" />
+        <input id="login-pass" type="password" placeholder="Mật khẩu" autocomplete="current-password" />
+        <button id="btn-login" type="button">Đăng nhập</button>
+        <button id="btn-refresh" type="button" class="secondary">Tải lại kết quả</button>
+      </div>
+      <p class="notice">
+        Hệ thống chỉ hiển thị các cam kết thuộc quyền sở hữu của bạn và không chia sẻ thông tin định danh/liên hệ của đối phương. Trạng thái phản ánh xác nhận trực tuyến trên hệ thống (không thay thế biên bản kiểm đếm vật lý).
+      </p>
+    </section>
+
+    <section id="results-container" class="card"></section>
+  </main>
+
+  <script src="./results.js"></script>
+</body>
+</html>

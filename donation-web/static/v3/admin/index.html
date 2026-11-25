@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>F6U V3 — Cổng Điều Hành Admin (G6)</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #f5f7f6; color: #16241e; }
+    header { background: #0f5132; color: #fff; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; }
+    header a { color: #d1fae5; text-decoration: none; margin-left: 16px; font-size: 14px; }
+    main { max-width: 1120px; margin: 20px auto; padding: 0 16px 40px; }
+    .card { background: #fff; border: 1px solid #dbe4df; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input, select, textarea, button { font: inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid #c5d1cb; }
+    button { background: #0f5132; color: #fff; border: none; cursor: pointer; font-weight: 600; }
+    button.secondary { background: #475569; }
+    button.danger { background: #b91c1c; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+    .tabs button.active { background: #064e3b; outline: 2px solid #34d399; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #e2e8f0; }
+    .badge.ok { background: #dcfce7; color: #166534; }
+    .badge.warn { background: #fef3c7; color: #92400e; }
+    .badge.err { background: #fee2e2; color: #991b1b; }
+    .banner { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; display: none; }
+    .banner.show { display: block; }
+    .banner.err { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+    .banner.ok { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e5ece8; vertical-align: top; }
+    .notice { font-size: 13px; color: #475569; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <strong>F6U V3 | Cổng Quản Trị &amp; Kiểm Định (G6)</strong>
+      <a href="../index.html">Trang chủ V3</a>
+      <a href="../results/index.html">Theo dõi Kết quả &amp; Giao nhận</a>
+    </div>
+    <span id="whoami" class="badge">Chưa đăng nhập</span>
+  </header>
+
+  <main>
+    <div id="banner" class="banner" role="status"></div>
+
+    <section class="card">
+      <div class="row">
+        <input id="login-user" type="text" placeholder="Admin username" autocomplete="username" />
+        <input id="login-pass" type="password" placeholder="Mật khẩu" autocomplete="current-password" />
+        <button id="btn-login" type="button">Đăng nhập Admin</button>
+        <button id="btn-logout" type="button" class="secondary">Đăng xuất</button>
+      </div>
+      <p class="notice">Mọi quyết định duyệt phiếu, duyệt phương án phân bổ và hủy cam kết đều ghi nhận kiểm định trực tuyến kèm nhật ký audit.</p>
+    </section>
+
+    <nav class="tabs" aria-label="Chức năng Admin">
+      <button type="button" data-tab="donations" class="active">1. Duyệt phiếu Donor</button>
+      <button type="button" data-tab="requests">2. Duyệt ngoại lệ Recipient</button>
+      <button type="button" data-tab="runs">3. Quyết định Run phân bổ</button>
+      <button type="button" data-tab="commitments">4. Quản lý Commitments</button>
+    </nav>
+
+    <section id="panel-donations" class="card"></section>
+    <section id="panel-requests" class="card" hidden></section>
+    <section id="panel-runs" class="card" hidden></section>
+    <section id="panel-commitments" class="card" hidden></section>
+  </main>
+
+  <script src="./admin.js"></script>
+</body>
+</html>
