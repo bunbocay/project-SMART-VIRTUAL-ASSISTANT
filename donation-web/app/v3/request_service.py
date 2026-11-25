@@ -1,7 +1,7 @@
 """G4 Request CRUD, Submit/AI flow, Exception Queue, Cancel, and Queue service."""
 import json
 from datetime import datetime, timezone
-from sqlite3 import Connection
+from sqlite3 import Connection 
 from fastapi import HTTPException
 from app.v3.catalog import validate_attributes
 from app.v3.contracts import (
