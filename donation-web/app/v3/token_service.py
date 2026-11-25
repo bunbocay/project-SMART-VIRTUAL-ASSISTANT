@@ -4,10 +4,11 @@ from datetime import datetime, timezone
 from sqlite3 import Connection
 from zoneinfo import ZoneInfo
 from fastapi import HTTPException
-from app.v3.catalog import BY_ID
+from app.v3.catalog import BY_ID, CATALOG
 from app.v3.contracts import TokenOut
 
 VN_TZ = ZoneInfo('Asia/Ho_Chi_Minh')
+VALID_FAMILIES = {item.get('family', item['id']) for item in CATALOG}
 
 
 def local_period(now_utc: datetime | None = None) -> str:
@@ -17,19 +18,31 @@ def local_period(now_utc: datetime | None = None) -> str:
 
 def load_active_policy(conn: Connection) -> dict:
     rows = {
-        r['key']: json.loads(r['value_json'])
+        r['key']: r['value_json']
         for r in conn.execute(
             "SELECT key, value_json FROM settings WHERE key IN ('policy_status','monthly_tokens','family_caps')"
         ).fetchall()
     }
-    if rows.get('policy_status') != 'ACTIVE':
+    if 'policy_status' not in rows or 'monthly_tokens' not in rows or 'family_caps' not in rows:
+        raise HTTPException(409, 'Incomplete token policy configuration')
+    try:
+        status = json.loads(rows['policy_status'])
+        monthly = json.loads(rows['monthly_tokens'])
+        caps = json.loads(rows['family_caps'])
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise HTTPException(409, 'Malformed token policy JSON configuration') from exc
+
+    if status != 'ACTIVE':
         raise HTTPException(409, 'Token policy is DRAFT and not yet active')
-    monthly = rows.get('monthly_tokens')
-    caps = rows.get('family_caps') or {}
     if type(monthly) is not int or monthly < 0:
         raise HTTPException(409, 'Invalid monthly_tokens policy configuration')
     if not isinstance(caps, dict):
         raise HTTPException(409, 'Invalid family_caps policy configuration')
+    for fam, cap in caps.items():
+        if fam not in VALID_FAMILIES:
+            raise HTTPException(409, f'Unknown family in family_caps: {fam}')
+        if type(cap) is not int or cap < 0:
+            raise HTTPException(409, f'Invalid family_caps limit for {fam}')
     return {'monthly_tokens': monthly, 'family_caps': caps}
 
 
@@ -65,6 +78,31 @@ def get_token_balance(conn: Connection, recipient_id: int, period: str | None = 
     )
 
 
+def _lookup_existing_event(
+    conn: Connection,
+    event_key: str,
+    request_line_id: int,
+    kind: str,
+    amount: int,
+    period: str | None = None,
+) -> bool:
+    existing = conn.execute(
+        'SELECT request_line_id, kind, amount, period FROM token_events WHERE event_key=?',
+        (event_key,),
+    ).fetchone()
+    if existing is None:
+        return False
+    period_matches = period is None or existing['period'] == period
+    if (
+        existing['request_line_id'] == request_line_id
+        and existing['kind'] == kind
+        and existing['amount'] == amount
+        and period_matches
+    ):
+        return True
+    raise HTTPException(409, f'Conflicting token event_key: {event_key}')
+
+
 def record_token_event(
     conn: Connection,
     request_line_id: int,
@@ -75,20 +113,9 @@ def record_token_event(
 ) -> None:
     if type(amount) is not int or amount <= 0:
         raise HTTPException(422, 'Token event amount must be a positive integer')
+    if _lookup_existing_event(conn, event_key, request_line_id, kind, amount, period):
+        return
     target_period = period or local_period()
-    existing = conn.execute(
-        'SELECT request_line_id, kind, amount, period FROM token_events WHERE event_key=?',
-        (event_key,),
-    ).fetchone()
-    if existing is not None:
-        if (
-            existing['request_line_id'] == request_line_id
-            and existing['kind'] == kind
-            and existing['amount'] == amount
-            and existing['period'] == target_period
-        ):
-            return
-        raise HTTPException(409, f'Conflicting token event_key: {event_key}')
     conn.execute(
         '''
         INSERT INTO token_events(request_line_id, kind, amount, event_key, period)
@@ -105,9 +132,11 @@ def _check_family_caps(
     family_caps: dict,
     *,
     include_lines: bool = True,
+    period: str | None = None,
 ) -> None:
     if not family_caps:
         return
+    target_period = period or local_period()
     counts: dict[str, int] = {}
     held_rows = conn.execute(
         '''
@@ -120,9 +149,12 @@ def _check_family_caps(
     ).fetchall()
     for row in held_rows:
         item = BY_ID.get(row['item_type_id'])
-        if item:
-            fam = item.get('family', row['item_type_id'])
-            counts[fam] = counts.get(fam, 0) + (row['held'] // row['token_cost'])
+        if item is None:
+            raise HTTPException(409, f"Unknown item_type_id in held ledger: {row['item_type_id']}")
+        if row['held'] % row['token_cost'] != 0:
+            raise HTTPException(409, 'Held token ledger not divisible by token_cost: reconciliation required')
+        fam = item.get('family', row['item_type_id'])
+        counts[fam] = counts.get(fam, 0) + (row['held'] // row['token_cost'])
 
     consumed_rows = conn.execute(
         '''
@@ -133,20 +165,25 @@ def _check_family_caps(
         WHERE f.recipient_id = ? AND e.kind = 'CONSUME' AND e.period = ?
         GROUP BY l.id
         ''',
-        (recipient_id, local_period()),
+        (recipient_id, target_period),
     ).fetchall()
     for row in consumed_rows:
-        item = BY_ID.get(row['item_type_id'])
-        if item and row['consumed'] > 0:
+        if row['consumed'] > 0:
+            item = BY_ID.get(row['item_type_id'])
+            if item is None:
+                raise HTTPException(409, f"Unknown item_type_id in consumed ledger: {row['item_type_id']}")
+            if row['consumed'] % row['token_cost'] != 0:
+                raise HTTPException(409, 'Consumed token ledger not divisible by token_cost: reconciliation required')
             fam = item.get('family', row['item_type_id'])
             counts[fam] = counts.get(fam, 0) + (row['consumed'] // row['token_cost'])
 
     if include_lines:
         for line in lines:
             item = BY_ID.get(line['item_type_id'])
-            if item:
-                fam = item.get('family', line['item_type_id'])
-                counts[fam] = counts.get(fam, 0) + line['quantity']
+            if item is None:
+                raise HTTPException(422, f"Unknown item_type_id: {line['item_type_id']}")
+            fam = item.get('family', line['item_type_id'])
+            counts[fam] = counts.get(fam, 0) + line['quantity']
 
     for fam, cap in family_caps.items():
         if counts.get(fam, 0) > cap:
@@ -194,18 +231,29 @@ def hold_tokens(conn: Connection, request_id: int) -> None:
     if not lines:
         raise HTTPException(422, 'Request form has no lines')
 
+    expected = [
+        (line['id'], line['token_cost'] * line['quantity'], f"hold:req:{request_id}:rev:{form['revision']}:line:{line['id']}")
+        for line in lines
+    ]
+    existing_count = 0
+    for line_id, amount, event_key in expected:
+        if _lookup_existing_event(conn, event_key, line_id, 'HOLD', amount):
+            existing_count += 1
+    if existing_count == len(expected):
+        return
+    if existing_count > 0:
+        raise HTTPException(409, 'Partial HOLD ledger state: reconciliation required')
+
+    period = local_period()
     policy = load_active_policy(conn)
-    _check_family_caps(conn, form['recipient_id'], lines, policy['family_caps'])
-    balance = get_token_balance(conn, form['recipient_id'])
-    required = sum(line['token_cost'] * line['quantity'] for line in lines)
+    _check_family_caps(conn, form['recipient_id'], lines, policy['family_caps'], period=period)
+    balance = get_token_balance(conn, form['recipient_id'], period=period)
+    required = sum(amount for _, amount, _ in expected)
     if required > balance.available:
         raise HTTPException(409, f'Insufficient tokens: need {required}, available {balance.available}')
 
-    period = local_period()
-    for line in lines:
-        amount = line['token_cost'] * line['quantity']
-        event_key = f"hold:req:{request_id}:rev:{form['revision']}:line:{line['id']}"
-        record_token_event(conn, line['id'], 'HOLD', amount, event_key, period)
+    for line_id, amount, event_key in expected:
+        record_token_event(conn, line_id, 'HOLD', amount, event_key, period)
 
 
 def settle_tokens(conn: Connection, request_line_id: int, received: int, event_key: str) -> None:
@@ -215,6 +263,8 @@ def settle_tokens(conn: Connection, request_line_id: int, received: int, event_k
     if line is None:
         raise HTTPException(404, 'Request line not found')
     amount = received * line['token_cost']
+    if _lookup_existing_event(conn, event_key, request_line_id, 'CONSUME', amount):
+        return
     held = conn.execute(
         'SELECT held FROM v_token_held WHERE request_line_id=?',
         (request_line_id,),
@@ -231,6 +281,8 @@ def release_tokens(conn: Connection, request_line_id: int, quantity: int, event_
     if line is None:
         raise HTTPException(404, 'Request line not found')
     amount = quantity * line['token_cost']
+    if _lookup_existing_event(conn, event_key, request_line_id, 'RELEASE', amount):
+        return
     held = conn.execute(
         'SELECT held FROM v_token_held WHERE request_line_id=?',
         (request_line_id,),
