@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>F6U • Recipient Requests &amp; Tokens</title>
+  <link rel="stylesheet" href="/static/v3/styles.css">
+  <style>
+    .row { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; }
+    .stack { display: grid; gap: .75rem; }
+    input, select, textarea, button { font: inherit; padding: .45rem .65rem; border: 1px solid #c5d1dc; border-radius: 6px; }
+    button { background: #17627a; color: #fff; border-color: #17627a; cursor: pointer; }
+    button.secondary { background: #fff; color: #14283a; border-color: #c5d1dc; }
+    button.danger { background: #a83232; border-color: #a83232; }
+    table { width: 100%; border-collapse: collapse; margin-top: .75rem; font-size: .92rem; }
+    th, td { border-bottom: 1px solid #dce4eb; text-align: left; padding: .5rem; vertical-align: top; }
+    .badge { display: inline-block; padding: .15rem .45rem; border-radius: 999px; background: #e8f1f5; font-size: .8rem; font-weight: 600; }
+    .muted { color: #526577; font-size: .9rem; }
+    .line-card { border: 1px solid #dce4eb; border-radius: 8px; padding: .75rem; background: #fafcfe; }
+  </style>
+</head>
+<body>
+<main>
+  <p class="eyebrow">F6U V3 • G4 RECIPIENT</p>
+  <h1>Phiếu nhu cầu &amp; Token</h1>
+  <p><a href="/">← Trang chủ V3</a> · <a href="/static/v3/queue.html">Admin Queue</a></p>
+
+  <section id="auth-section">
+    <h2>Đăng nhập Recipient</h2>
+    <div id="auth-status" class="muted">Chưa đăng nhập.</div>
+    <form id="login-form" class="row" style="margin-top:.75rem">
+      <input id="username" placeholder="Username" required>
+      <input id="password" type="password" placeholder="Password" required>
+      <button type="submit">Đăng nhập</button>
+      <button type="button" id="logout-btn" class="secondary" hidden>Đăng xuất</button>
+    </form>
+  </section>
+
+  <section>
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Số dư Token</h2>
+      <button type="button" id="refresh-tokens" class="secondary">Làm mới</button>
+    </div>
+    <p id="token-info" class="muted">Đăng nhập để xem số dư token.</p>
+  </section>
+
+  <section>
+    <h2 id="form-title">Tạo phiếu nhu cầu (DRAFT)</h2>
+    <form id="request-form" class="stack">
+      <input type="hidden" id="editing-form-id">
+      <label>
+        Mục đích sử dụng (Purpose)<br>
+        <textarea id="purpose" rows="2" style="width:100%" required placeholder="Ví dụ: Cần vở và balo cho học kỳ mới"></textarea>
+      </label>
+      <div id="lines-container" class="stack"></div>
+      <div class="row">
+        <button type="button" id="add-line-btn" class="secondary">+ Thêm dòng</button>
+        <button type="submit" id="save-draft-btn">Lưu DRAFT</button>
+        <button type="button" id="cancel-edit-btn" class="secondary" hidden>Hủy chỉnh sửa</button>
+      </div>
+      <p id="form-msg" class="muted"></p>
+    </form>
+  </section>
+
+  <section>
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Danh sách phiếu của tôi</h2>
+      <button type="button" id="refresh-requests" class="secondary">Làm mới</button>
+    </div>
+    <div id="requests-container" class="muted" style="margin-top:.75rem">Chưa có dữ liệu.</div>
+  </section>
+</main>
+<script src="/static/v3/recipient.js" defer></script>
+</body>
+</html>

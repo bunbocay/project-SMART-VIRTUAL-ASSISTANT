@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>F6U • Admin Request Queue</title>
+  <link rel="stylesheet" href="/static/v3/styles.css">
+  <style>
+    .row { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; }
+    input, button { font: inherit; padding: .45rem .65rem; border: 1px solid #c5d1dc; border-radius: 6px; }
+    button { background: #17627a; color: #fff; border-color: #17627a; cursor: pointer; }
+    button.secondary { background: #fff; color: #14283a; border-color: #c5d1dc; }
+    table { width: 100%; border-collapse: collapse; margin-top: .75rem; font-size: .92rem; }
+    th, td { border-bottom: 1px solid #dce4eb; text-align: left; padding: .5rem; }
+    .muted { color: #526577; font-size: .9rem; }
+  </style>
+</head>
+<body>
+<main>
+  <p class="eyebrow">F6U V3 • G4 ADMIN QUEUE</p>
+  <h1>Hàng đợi nhu cầu (Request Queue)</h1>
+  <p><a href="/">← Trang chủ V3</a> · <a href="/static/v3/recipient.html">Recipient UI</a></p>
+
+  <section>
+    <h2>Đăng nhập Admin</h2>
+    <div id="auth-status" class="muted">Chưa đăng nhập.</div>
+    <form id="login-form" class="row" style="margin-top:.75rem">
+      <input id="username" placeholder="Admin username" required>
+      <input id="password" type="password" placeholder="Password" required>
+      <button type="submit">Đăng nhập</button>
+      <button type="button" id="logout-btn" class="secondary" hidden>Đăng xuất</button>
+    </form>
+  </section>
+
+  <section>
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Nhu cầu đang chờ phân bổ (APPROVED &amp; remaining &gt; 0)</h2>
+      <button type="button" id="refresh-queue" class="secondary">Làm mới</button>
+    </div>
+    <div id="queue-container" class="muted" style="margin-top:.75rem">Đăng nhập Admin để xem hàng đợi.</div>
+  </section>
+</main>
+<script src="/static/v3/queue.js" defer></script>
+</body>
+</html>
