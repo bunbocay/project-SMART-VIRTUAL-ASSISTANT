@@ -543,3 +543,44 @@ def test_p0_02_finalize_revalidation_failure_routes_to_needs_review_and_saves_as
             (form_id,),
         ).fetchone()[0]
         assert rev_count == 0
+
+
+def test_pre_hold_cost_refresh_and_post_hold_immutable(client):
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    draft = client.post('/api/v3/requests', headers=r1, json=notebook_payload(2)).json()
+    assert draft['lines'][0]['token_cost'] == 1
+
+    with db.get_db(write=True) as conn:
+        conn.execute("UPDATE item_types SET token_cost=3 WHERE id='NOTEBOOK'")
+
+    sub = client.post(f"/api/v3/requests/{draft['id']}/submit", headers=r1)
+    assert sub.status_code == 200
+    assert sub.json()['lines'][0]['token_cost'] == 3
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 6
+
+    # After HOLD, catalog cost drift must not alter the held snapshot
+    with db.get_db(write=True) as conn:
+        conn.execute("UPDATE item_types SET token_cost=5 WHERE id='NOTEBOOK'")
+    detail = client.get(f"/api/v3/requests/{draft['id']}", headers=r1).json()
+    assert detail['lines'][0]['token_cost'] == 3
+
+
+def test_malformed_ai_response_falls_back_to_needs_review(client):
+    class BadAI:
+        provider = 'test-ai'
+        model = 'bad-v1'
+
+        def assess_request(self, form):
+            return {'status': 'UNKNOWN_STATUS'}
+
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: BadAI()
+
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    form_id = client.post('/api/v3/requests', headers=r1, json=notebook_payload(2)).json()['id']
+    sub = client.post(f'/api/v3/requests/{form_id}/submit', headers=r1)
+    assert sub.status_code == 200
+    assert sub.json()['status'] == 'NEEDS_REVIEW'
