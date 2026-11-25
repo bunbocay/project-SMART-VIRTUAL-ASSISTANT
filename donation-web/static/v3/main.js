@@ -1,0 +1,1 @@
+fetch('/api/v3/health').then(r=>{if(!r.ok)throw Error(r.status);return r.json()}).then(x=>{document.getElementById('health').textContent=`Backend: ${x.status} · Schema: ${x.schema_version}`}).catch(()=>{document.getElementById('health').textContent='Không kết nối được backend.'});

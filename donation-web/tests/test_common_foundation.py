@@ -6,7 +6,7 @@ from pydantic import ValidationError
 from fastapi.testclient import TestClient
 from app.db import database as db
 from app.common.contracts import DonationIn, RequestIn, AllocationInput, normalize_name, derive_item_status
-from main import app
+from legacy_main import app
 
 
 @pytest.fixture

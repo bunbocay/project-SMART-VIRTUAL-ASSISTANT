@@ -5,8 +5,6 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from groq import Groq
-from google.genai import types
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
@@ -119,7 +117,7 @@ def _normalize_and_validate(mode: Literal["donation", "request"], raw_data: Any)
 
 
 async def parse_natural_text(mode: Literal["donation", "request"], text: str) -> AIParseOut:
-    api_key = (os.getenv("GROQ_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
+    api_key = (os.getenv("GROQ_API_KEY") or "").strip()
     if not api_key:
         return _fallback_unavailable(mode)
 
@@ -127,6 +125,7 @@ async def parse_natural_text(mode: Literal["donation", "request"], text: str) ->
     prompt = f"Mode: {mode}\nVăn bản đầu vào: {text}"
 
     try:
+        from groq import Groq
         client = Groq(api_key=api_key, timeout=15.0)
         response = await run_in_threadpool(
             client.chat.completions.create,

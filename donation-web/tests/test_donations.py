@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 import app.api.donations as donations_module
 from app.common.contracts import InventoryLot, is_allocatable_lot, vietnam_today
 from app.db import database as db
-from main import app
+from legacy_main import app
 
 TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$")
 
