@@ -1,17 +1,30 @@
 (() => {
   const TOKEN_KEY = "f6u_v3_token";
   let currentUser = null;
+  const stableEventKeys = new Map();
+
+  function getStableEventKey(actionId) {
+    if (!stableEventKeys.has(actionId)) {
+      const rand = Math.random().toString(36).slice(2, 8);
+      stableEventKeys.set(actionId, `${actionId}-${Date.now()}-${rand}`);
+    }
+    return stableEventKeys.get(actionId);
+  }
+
+  function clearStableEventKey(actionId) {
+    stableEventKeys.delete(actionId);
+  }
 
   function getToken() {
-    return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || "";
+    return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || "";
   }
 
   function setToken(token) {
     if (token) {
-      localStorage.setItem(TOKEN_KEY, token);
+      sessionStorage.setItem(TOKEN_KEY, token);
     } else {
-      localStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY);
     }
   }
 
@@ -55,7 +68,9 @@
       body = null;
     }
     if (!res.ok) {
-      const detail = body && body.detail ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail)) : `HTTP ${res.status}`;
+      const detail = body && body.detail
+        ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail))
+        : `HTTP ${res.status}`;
       const err = new Error(detail);
       err.status = res.status;
       throw err;
@@ -64,13 +79,25 @@
   }
 
   function deriveCommitmentState(r) {
-    if (r.received_quantity === r.quantity) return { label: "RECEIVED", cls: "ok" };
-    if (r.cancelled_quantity === r.quantity) return { label: "CANCELLED", cls: "err" };
-    if ((r.received_quantity > 0 || r.cancelled_quantity > 0) && r.reserved_quantity > 0) {
-      return { label: "PARTIAL", cls: "warn" };
+    if (r.received_quantity === r.quantity) {
+      return { label: "RECEIVED (Đã nhận đủ)", cls: "ok" };
     }
-    if (r.ready_at && r.reserved_quantity > 0) return { label: "READY_FOR_PICKUP", cls: "ok" };
-    return { label: "MATCHED", cls: "warn" };
+    if (r.cancelled_quantity === r.quantity) {
+      return { label: "CANCELLED (Đã hủy toàn bộ)", cls: "err" };
+    }
+    if (r.reserved_quantity === 0 && r.received_quantity + r.cancelled_quantity === r.quantity) {
+      return { label: "MIXED_CLOSED (Nhận một phần, hủy phần còn lại)", cls: "info" };
+    }
+    if ((r.received_quantity > 0 || r.cancelled_quantity > 0) && r.reserved_quantity > 0) {
+      return { label: "PARTIAL (Đang giao nhận một phần)", cls: "warn" };
+    }
+    if (r.ready_at && r.reserved_quantity > 0) {
+      return { label: "READY_FOR_PICKUP (Sẵn sàng giao nhận)", cls: "ok" };
+    }
+    if (r.reserved_quantity > 0) {
+      return { label: "MATCHED (Đã ghép phân bổ)", cls: "warn" };
+    }
+    return { label: "INVALID_STATE (Dữ liệu không nhất quán)", cls: "err" };
   }
 
   async function refreshWhoAmI() {
@@ -85,7 +112,7 @@
       currentUser = await api("/auth/me");
       badge.textContent = `${currentUser.display_name} (${currentUser.role})`;
       badge.className = currentUser.role === "ADMIN" ? "badge ok" : "badge err";
-    } catch (err) {
+    } catch (_) {
       currentUser = null;
       setToken("");
       badge.textContent = "Phiên hết hạn";
@@ -113,11 +140,12 @@
         const box = el("div", { className: "card" });
         box.appendChild(
           el("div", { className: "row" }, [
-            el("strong", { text: `Phiếu #${form.id} (rev ${form.revision})` }),
+            el("strong", { text: `Phiếu #${form.id} (revision ${form.revision})` }),
             el("span", { className: "badge warn", text: form.status }),
           ])
         );
 
+        const wrap = el("div", { className: "table-wrap" });
         const tbl = el("table");
         tbl.appendChild(
           el("thead", {}, [
@@ -125,47 +153,82 @@
               el("th", { text: "Dòng" }),
               el("th", { text: "Vật phẩm / Subtype" }),
               el("th", { text: "Thuộc tính & Hạn dùng" }),
-              el("th", { text: "Tình trạng" }),
-              el("th", { text: "SL gốc" }),
-              el("th", { text: "SL duyệt tạo lô" }),
-              el("th", { text: "Ảnh rev hiện tại" }),
+              el("th", { text: "Khai báo" }),
+              el("th", { text: "Phân bổ lô duyệt (có thể tách nhiều lô)" }),
+              el("th", { text: "Ảnh rev" }),
             ]),
           ])
         );
 
         const tbody = el("tbody");
-        const qtyInputs = new Map();
+        const lineLotGroups = new Map();
 
         form.lines.forEach((line) => {
-          const defaultQty = line.condition === "UNUSABLE" ? 0 : line.quantity;
-          const qtyInput = el("input", {
-            type: "number",
-            min: "0",
-            max: String(line.quantity),
-            value: String(defaultQty),
-          });
-          if (line.condition === "UNUSABLE") qtyInput.disabled = true;
-          qtyInputs.set(line.id, { line, qtyInput });
+          const lotsContainer = el("div");
+          const rowsList = [];
+          lineLotGroups.set(line.id, { line, rowsList });
+
+          function addLotRow(defaultQty, defaultCond) {
+            const qtyInput = el("input", {
+              type: "number",
+              min: "0",
+              max: String(line.quantity),
+              value: String(defaultQty),
+              style: "width: 90px;",
+              "aria-label": `Số lượng lô dòng ${line.id}`,
+            });
+            const condSelect = el("select", { "aria-label": `Tình trạng lô dòng ${line.id}` }, [
+              el("option", { value: "GOOD", text: "GOOD" }),
+              el("option", { value: "USABLE", text: "USABLE" }),
+            ]);
+            condSelect.value = defaultCond === "USABLE" ? "USABLE" : "GOOD";
+
+            const rowDiv = el("div", { className: "lot-split-row" }, [qtyInput, condSelect]);
+            if (rowsList.length > 0) {
+              const btnDel = el("button", { type: "button", className: "secondary", text: "Xóa lô" });
+              btnDel.addEventListener("click", () => {
+                const idx = rowsList.indexOf(entry);
+                if (idx >= 0) rowsList.splice(idx, 1);
+                rowDiv.remove();
+              });
+              rowDiv.appendChild(btnDel);
+            }
+            if (line.condition === "UNUSABLE") {
+              qtyInput.disabled = true;
+              condSelect.disabled = true;
+            }
+            const entry = { qtyInput, condSelect };
+            rowsList.push(entry);
+            lotsContainer.appendChild(rowDiv);
+          }
+
+          addLotRow(line.condition === "UNUSABLE" ? 0 : line.quantity, line.condition);
+
+          if (line.condition !== "UNUSABLE") {
+            const btnSplit = el("button", { type: "button", className: "secondary", text: "+ Tách thêm lô" });
+            btnSplit.addEventListener("click", () => addLotRow(0, line.condition));
+            lotsContainer.appendChild(btnSplit);
+          }
 
           tbody.appendChild(
             el("tr", {}, [
               el("td", { text: `#${line.id}` }),
               el("td", { text: `${line.item_type_id} (${line.subtype})` }),
               el("td", { text: `${JSON.stringify(line.attributes)}${line.expiry_date ? ` | HSD: ${line.expiry_date}` : ""}` }),
-              el("td", { text: line.condition }),
-              el("td", { text: String(line.quantity) }),
-              el("td", {}, [qtyInput]),
+              el("td", { text: `${line.quantity} (${line.condition})` }),
+              el("td", {}, [lotsContainer]),
               el("td", { text: `${line.image_ids.length} ảnh` }),
             ])
           );
         });
         tbl.appendChild(tbody);
-        box.appendChild(tbl);
+        wrap.appendChild(tbl);
+        box.appendChild(wrap);
 
         const reasonInput = el("input", {
           type: "text",
           placeholder: "Lý do đánh giá / ghi chú kiểm định...",
-          style: "min-width: 320px;",
+          style: "min-width: 340px;",
         });
 
         const btnApprove = el("button", { type: "button", text: "Duyệt & Tạo lô kho" });
@@ -176,21 +239,35 @@
           clearBanner();
           const lots = [];
           if (decision === "APPROVED") {
-            qtyInputs.forEach(({ line, qtyInput }) => {
-              const q = Number.parseInt(qtyInput.value, 10) || 0;
-              if (q > 0) {
-                lots.push({
-                  donation_line_id: line.id,
-                  item_type_id: line.item_type_id,
-                  subtype: line.subtype,
-                  attributes: line.attributes,
-                  quantity: q,
-                  condition: line.condition,
-                  expiry_date: line.expiry_date,
-                });
+            for (const { line, rowsList } of lineLotGroups.values()) {
+              let lineSum = 0;
+              for (const { qtyInput, condSelect } of rowsList) {
+                const q = Number.parseInt(qtyInput.value, 10) || 0;
+                if (q > 0) {
+                  lineSum += q;
+                  lots.push({
+                    donation_line_id: line.id,
+                    item_type_id: line.item_type_id,
+                    subtype: line.subtype,
+                    attributes: line.attributes,
+                    quantity: q,
+                    condition: condSelect.value,
+                    expiry_date: line.expiry_date,
+                  });
+                }
               }
-            });
+              if (lineSum > line.quantity) {
+                showBanner("err", `Dòng #${line.id}: tổng số lượng các lô (${lineSum}) vượt quá khai báo (${line.quantity}).`);
+                return;
+              }
+            }
           }
+          if (!window.confirm(`Xác nhận chuyển phiếu Donor #${form.id} sang trạng thái ${decision}?`)) {
+            return;
+          }
+          btnApprove.disabled = true;
+          btnNeeds.disabled = true;
+          btnReject.disabled = true;
           try {
             await api(`/admin/reviews/donations/${form.id}`, {
               method: "POST",
@@ -205,6 +282,9 @@
             await renderDonationsPanel();
           } catch (err) {
             showBanner("err", `Lỗi duyệt Donor #${form.id}: ${err.message}`);
+            btnApprove.disabled = false;
+            btnNeeds.disabled = false;
+            btnReject.disabled = false;
           }
         }
 
@@ -213,7 +293,7 @@
         btnReject.addEventListener("click", () => submitDecision("REJECTED"));
 
         box.appendChild(
-          el("div", { className: "row", style: "margin-top: 10px;" }, [reasonInput, btnApprove, btnNeeds, btnReject])
+          el("div", { className: "row", style: "margin-top: 12px;" }, [reasonInput, btnApprove, btnNeeds, btnReject])
         );
         panel.appendChild(box);
       });
@@ -241,7 +321,7 @@
         const box = el("div", { className: "card" });
         box.appendChild(
           el("div", { className: "row" }, [
-            el("strong", { text: `Yêu cầu #${form.id} (rev ${form.revision})` }),
+            el("strong", { text: `Yêu cầu #${form.id} (revision ${form.revision})` }),
             el("span", { className: "badge warn", text: form.status }),
             el("span", { text: `Mục đích: ${form.purpose}` }),
           ])
@@ -260,13 +340,18 @@
         const reasonInput = el("input", {
           type: "text",
           placeholder: "Lý do duyệt ngoại lệ hoặc từ chối...",
-          style: "min-width: 320px;",
+          style: "min-width: 340px;",
         });
         const btnApprove = el("button", { type: "button", text: "Duyệt vào hàng chờ" });
         const btnReject = el("button", { type: "button", className: "danger", text: "Từ chối & Nhả token" });
 
         async function submitReq(decision) {
           clearBanner();
+          if (!window.confirm(`Xác nhận chuyển yêu cầu #${form.id} sang ${decision}?`)) {
+            return;
+          }
+          btnApprove.disabled = true;
+          btnReject.disabled = true;
           try {
             await api(`/admin/reviews/requests/${form.id}`, {
               method: "POST",
@@ -280,6 +365,8 @@
             await renderRequestsPanel();
           } catch (err) {
             showBanner("err", `Lỗi xử lý yêu cầu #${form.id}: ${err.message}`);
+            btnApprove.disabled = false;
+            btnReject.disabled = false;
           }
         }
 
@@ -314,6 +401,11 @@
         showBanner("err", "Vui lòng nhập Run ID hợp lệ.");
         return;
       }
+      if (!window.confirm(`Xác nhận ${decision} phương án phân bổ Run #${rid}?`)) {
+        return;
+      }
+      btnApp.disabled = true;
+      btnRej.disabled = true;
       try {
         const out = await api(`/admin/allocation/runs/${rid}/decision`, {
           method: "POST",
@@ -323,6 +415,8 @@
         await renderRunsPanel();
       } catch (err) {
         showBanner("err", `Quyết định Run #${rid} thất bại: ${err.message}`);
+        btnApp.disabled = false;
+        btnRej.disabled = false;
       }
     }
 
@@ -332,7 +426,8 @@
 
     try {
       const runs = await api("/allocation/runs");
-      const tbl = el("table", { style: "margin-top: 12px;" });
+      const wrap = el("div", { className: "table-wrap", style: "margin-top: 12px;" });
+      const tbl = el("table");
       tbl.appendChild(
         el("thead", {}, [
           el("tr", {}, [
@@ -357,7 +452,8 @@
         );
       });
       tbl.appendChild(tbody);
-      panel.appendChild(tbl);
+      wrap.appendChild(tbl);
+      panel.appendChild(wrap);
     } catch (err) {
       panel.appendChild(
         el("p", {
@@ -384,6 +480,7 @@
         panel.appendChild(el("p", { className: "notice", text: "Chưa có commitment nào được chốt." }));
         return;
       }
+      const wrap = el("div", { className: "table-wrap" });
       const tbl = el("table");
       tbl.appendChild(
         el("thead", {}, [
@@ -391,7 +488,7 @@
             el("th", { text: "Commitment" }),
             el("th", { text: "Run / Lô / Dòng YC" }),
             el("th", { text: "Vật phẩm" }),
-            el("th", { text: "Số lượng (Chốt / Nhận / Hủy / Còn giữ)" }),
+            el("th", { text: "SL (Chốt / Nhận / Hủy / Còn giữ)" }),
             el("th", { text: "Trạng thái giao nhận" }),
             el("th", { text: "Hủy phần chưa giao" }),
           ]),
@@ -402,33 +499,53 @@
         const st = deriveCommitmentState(r);
         const actionCell = el("td");
         if (r.reserved_quantity > 0) {
+          const modeSelect = el("select", { "aria-label": "Nguyên nhân hủy" }, [
+            el("option", { value: "REALLOCATE", text: "Phân bổ lại (giữ nguồn & nhu cầu)" }),
+            el("option", { value: "SUPPLY_WITHDRAWN", text: "Donor rút hàng (trừ nguồn cung)" }),
+            el("option", { value: "DEMAND_WITHDRAWN", text: "Recipient hủy nhu cầu (nhả token)" }),
+            el("option", { value: "BOTH_WITHDRAWN", text: "Hủy cả nguồn & nhu cầu" }),
+          ]);
           const qtyIn = el("input", {
             type: "number",
             min: "1",
             max: String(r.reserved_quantity),
             value: String(r.reserved_quantity),
-            style: "width: 72px;",
+            style: "width: 78px;",
           });
-          const reasonIn = el("input", { type: "text", placeholder: "Lý do hủy...", style: "width: 150px;" });
+          const reasonIn = el("input", { type: "text", placeholder: "Lý do hủy...", style: "width: 160px;" });
           const btnCancel = el("button", { type: "button", className: "danger", text: "Hủy" });
+
+          const resetKey = () => clearStableEventKey(`admin-cancel-${r.commitment_id}`);
+          modeSelect.addEventListener("change", resetKey);
+          qtyIn.addEventListener("input", resetKey);
+          reasonIn.addEventListener("input", resetKey);
+
           btnCancel.addEventListener("click", async () => {
             clearBanner();
             const q = Number.parseInt(qtyIn.value, 10) || 0;
-            const eventKey = `admin-cancel-${r.commitment_id}-${Date.now()}`;
+            const mode = modeSelect.value;
+            if (!window.confirm(`Xác nhận hủy ${q} đơn vị trên commitment #${r.commitment_id} (mode: ${mode})?`)) {
+              return;
+            }
+            const actionId = `admin-cancel-${r.commitment_id}`;
+            const eventKey = getStableEventKey(actionId);
+            btnCancel.disabled = true;
             try {
-              await api(`/admin/commitments/${r.commitment_id}/cancel`, {
+              await api(`/admin/commitments/${r.commitment_id}/cancel?mode=${encodeURIComponent(mode)}`, {
                 method: "POST",
                 body: JSON.stringify({ event_key: eventKey, quantity: q, reason: reasonIn.value }),
               });
-              showBanner("ok", `Đã hủy ${q} đơn vị trên commitment #${r.commitment_id}.`);
+              clearStableEventKey(actionId);
+              showBanner("ok", `Đã hủy ${q} đơn vị trên commitment #${r.commitment_id} (${mode}).`);
               await renderCommitmentsPanel();
             } catch (err) {
               showBanner("err", `Lỗi hủy commitment #${r.commitment_id}: ${err.message}`);
+              btnCancel.disabled = false;
             }
           });
-          actionCell.appendChild(el("div", { className: "row" }, [qtyIn, reasonIn, btnCancel]));
+          actionCell.appendChild(el("div", { className: "row" }, [modeSelect, qtyIn, reasonIn, btnCancel]));
         } else {
-          actionCell.textContent = "Đã đóng";
+          actionCell.textContent = "Đã kết thúc";
         }
 
         tbody.appendChild(
@@ -443,7 +560,8 @@
         );
       });
       tbl.appendChild(tbody);
-      panel.appendChild(tbl);
+      wrap.appendChild(tbl);
+      panel.appendChild(wrap);
     } catch (err) {
       panel.appendChild(el("p", { className: "notice", text: `Lỗi tải commitments: ${err.message}` }));
     }
@@ -489,9 +607,10 @@
     try {
       if (getToken()) await api("/auth/logout", { method: "POST" });
     } catch (_) {
-      // Ignore logout network error
+      // Ignore network error on logout
     }
     setToken("");
+    stableEventKeys.clear();
     await refreshWhoAmI();
     switchTab("donations");
   });

@@ -5,6 +5,7 @@ allocation engine to validate itself. Conforms to ``app.v3.ports.Verifier``.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Mapping
@@ -34,6 +35,7 @@ class IndependentMetrics:
     unmet_demand: int
     utilization: float
     fulfillment_rate: float
+    compatible_pairs: int
 
 
 def parse_vn_date(iso_timestamp: str) -> date:
@@ -90,7 +92,6 @@ def check_supply_safety(
             f"Lot {supply.lot_id} has non-allocatable condition {supply.condition!r}",
         )
 
-    # Mandatory safety flags from catalog definitions (sealed for food/drink/hygiene, complete_pair for footwear/socks)
     if "sealed" in item["required"] and supply.attributes.get("sealed") != "YES":
         raise VerificationError(
             "UNSEALED_SUPPLY",
@@ -130,11 +131,7 @@ def check_pair_compatibility(
     min_expiry_days: int = 0,
     attribute_operators: Mapping[str, str] | None = None,
 ) -> None:
-    """Hard compatibility gate between one Supply lot and one Demand line.
-
-    Raises VerificationError on any incompatibility. ``None`` (unknown) on a
-    supply attribute NEVER satisfies a required demand attribute.
-    """
+    """Hard compatibility gate between one Supply lot and one Demand line."""
     check_supply_safety(supply, as_of_vn_date, min_expiry_days=min_expiry_days)
 
     try:
@@ -194,7 +191,41 @@ def check_pair_compatibility(
             )
 
 
-def compute_independent_metrics(snapshot: Snapshot, proposal: Proposal) -> IndependentMetrics:
+def count_compatible_pairs(
+    snapshot: Snapshot,
+    as_of_vn_date: date,
+    *,
+    min_expiry_days: int = 0,
+    attribute_operators: Mapping[str, str] | None = None,
+) -> int:
+    """Count feasible (supply, demand) pairs in snapshot."""
+    count = 0
+    for supply in snapshot.items:
+        if supply.quantity <= 0:
+            continue
+        for demand in snapshot.requests:
+            if demand.quantity <= 0:
+                continue
+            try:
+                check_pair_compatibility(
+                    supply,
+                    demand,
+                    as_of_vn_date,
+                    min_expiry_days=min_expiry_days,
+                    attribute_operators=attribute_operators,
+                )
+                count += 1
+            except VerificationError:
+                continue
+    return count
+
+
+def compute_independent_metrics(
+    snapshot: Snapshot,
+    proposal: Proposal,
+    *,
+    compatible_pairs: int = 0,
+) -> IndependentMetrics:
     """Compute core feasibility/fulfillment metrics independently of engine output."""
     total_supply = sum(item.quantity for item in snapshot.items)
     total_demand = sum(req.quantity for req in snapshot.requests)
@@ -218,6 +249,7 @@ def compute_independent_metrics(snapshot: Snapshot, proposal: Proposal) -> Indep
         unmet_demand=unmet_demand,
         utilization=utilization,
         fulfillment_rate=fulfillment_rate,
+        compatible_pairs=compatible_pairs,
     )
 
 
@@ -245,31 +277,52 @@ class AllocationVerifier:
         proposal: Proposal,
         config: Mapping[str, Any] | None = None,
     ) -> IndependentMetrics:
-        """Full independent verification including run config and metric sanity."""
+        """Full independent verification including run config, policy checks, and metric sanity."""
         as_of_vn_date = parse_vn_date(snapshot.as_of)
 
         effective_min_expiry = self.min_expiry_days
         effective_ops = dict(self.attribute_operators)
+        policy_version: str | None = None
 
         if config is not None:
+            if not isinstance(config, Mapping):
+                raise VerificationError("INVALID_CONFIG", "Run config must be a JSON object")
             cfg_algo = config.get("algorithm")
             if cfg_algo is not None and cfg_algo != proposal.algorithm:
                 raise VerificationError(
                     "ALGORITHM_MISMATCH",
                     f"Proposal algorithm {proposal.algorithm!r} != config algorithm {cfg_algo!r}",
                 )
-            alpha = config.get("alpha")
-            if alpha is not None:
-                if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not (0.0 <= float(alpha) <= 1.0):
+            if "alpha" in config and config["alpha"] is not None:
+                alpha = config["alpha"]
+                if isinstance(alpha, bool) or not isinstance(alpha, (int, float)):
+                    raise VerificationError("INVALID_ALPHA", f"Config alpha must be numeric: {alpha!r}")
+                alpha_f = float(alpha)
+                if not math.isfinite(alpha_f) or not (0.0 <= alpha_f <= 1.0):
                     raise VerificationError("INVALID_ALPHA", f"Config alpha out of [0, 1]: {alpha!r}")
-            cfg_expiry = config.get("min_expiry_days")
-            if cfg_expiry is not None:
+            if "min_expiry_days" in config and config["min_expiry_days"] is not None:
+                cfg_expiry = config["min_expiry_days"]
                 if type(cfg_expiry) is not int or cfg_expiry < 0:
                     raise VerificationError("INVALID_CONFIG", f"Invalid min_expiry_days: {cfg_expiry!r}")
-                effective_min_expiry = cfg_expiry
-            cfg_ops = config.get("attribute_operators")
-            if isinstance(cfg_ops, Mapping):
+                effective_min_expiry = max(effective_min_expiry, cfg_expiry)
+            if "policy_version" in config and config["policy_version"] is not None:
+                pv = config["policy_version"]
+                if not isinstance(pv, str) or not pv.strip():
+                    raise VerificationError("INVALID_CONFIG", "policy_version must be a non-empty string")
+                policy_version = pv.strip()
+            if "attribute_operators" in config and config["attribute_operators"] is not None:
+                cfg_ops = config["attribute_operators"]
+                if not isinstance(cfg_ops, Mapping):
+                    raise VerificationError("INVALID_CONFIG", "attribute_operators must be an object")
                 effective_ops.update(cfg_ops)
+
+        # Validate all reported metric values are finite numbers
+        for m_key, m_val in proposal.metrics.items():
+            if isinstance(m_val, bool) or not isinstance(m_val, (int, float)) or not math.isfinite(float(m_val)):
+                raise VerificationError(
+                    "INVALID_METRIC_VALUE",
+                    f"Metric {m_key!r} has non-finite or non-numeric value {m_val!r}",
+                )
 
         supply_by_id: dict[int, Supply] = {}
         for s in snapshot.items:
@@ -346,7 +399,23 @@ class AllocationVerifier:
                     f"Request line {req_line_id} allocated {total} > remaining {cap}",
                 )
 
-        metrics = compute_independent_metrics(snapshot, proposal)
+        compatible_pairs = count_compatible_pairs(
+            snapshot,
+            as_of_vn_date,
+            min_expiry_days=effective_min_expiry,
+            attribute_operators=effective_ops,
+        )
+
+        # Policy work-conserving check when policy_version is explicitly configured:
+        # An empty proposal is valid if and only if no compatible supply-demand pair exists.
+        if policy_version is not None and not proposal.lines and compatible_pairs > 0:
+            raise VerificationError(
+                "POLICY_WORK_CONSERVING_VIOLATION",
+                f"Empty proposal rejected under policy_version={policy_version!r} because "
+                f"{compatible_pairs} compatible supply-demand pair(s) exist",
+            )
+
+        metrics = compute_independent_metrics(snapshot, proposal, compatible_pairs=compatible_pairs)
         self._check_metrics_tampering(proposal.metrics, metrics)
         return metrics
 

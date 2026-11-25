@@ -25,6 +25,10 @@ def test_fresh_and_existing_db_initialization_and_reconciliation(tmp_path, monke
     assert rep_fresh.schema_version == 3
     assert rep_fresh.issues == []
 
+    # Activate test token policy in this isolated test DB
+    with get_db(write=True) as conn:
+        conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
+
     # 2. Populate realistic end-to-end records
     create_admin("admin_rec", "Admin Rec", "AdminPass123!")
     client = TestClient(app)
@@ -104,6 +108,7 @@ def test_fresh_and_existing_db_initialization_and_reconciliation(tmp_path, monke
             (now, now, rf_id),
         )
 
+    # Read snapshot outside the write transaction to avoid nested SQLite write locks
     snap = read_snapshot().model_dump()
     with get_db(write=True) as conn:
         run_id = int(
@@ -166,7 +171,6 @@ def test_reconciliation_detects_broken_foreign_keys_and_missing_commitments(tmp_
     monkeypatch.setattr(db_mod, "DB_PATH", db_file)
     db_mod.initialize()
 
-    # Bypass FK pragma on a raw connection to simulate corrupted data
     raw = sqlite3.connect(db_file)
     raw.execute("PRAGMA foreign_keys = OFF")
     raw.execute(

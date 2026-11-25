@@ -1,16 +1,30 @@
 (() => {
   const TOKEN_KEY = "f6u_v3_token";
   let currentUser = null;
+  const stableEventKeys = new Map();
+
+  function getStableEventKey(actionId) {
+    if (!stableEventKeys.has(actionId)) {
+      const rand = Math.random().toString(36).slice(2, 8);
+      stableEventKeys.set(actionId, `${actionId}-${Date.now()}-${rand}`);
+    }
+    return stableEventKeys.get(actionId);
+  }
+
+  function clearStableEventKey(actionId) {
+    stableEventKeys.delete(actionId);
+  }
 
   function getToken() {
-    return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || "";
+    return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || "";
   }
 
   function setToken(token) {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else {
-      localStorage.removeItem(TOKEN_KEY);
+    if (token) {
+      sessionStorage.setItem(TOKEN_KEY, token);
+    } else {
       sessionStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY);
     }
   }
 
@@ -53,20 +67,34 @@
       body = null;
     }
     if (!res.ok) {
-      const detail = body && body.detail ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail)) : `HTTP ${res.status}`;
+      const detail = body && body.detail
+        ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail))
+        : `HTTP ${res.status}`;
       throw new Error(detail);
     }
     return body;
   }
 
   function deriveStatus(r) {
-    if (r.received_quantity === r.quantity) return { text: "RECEIVED (Đã nhận đủ online)", cls: "ok" };
-    if (r.cancelled_quantity === r.quantity) return { text: "CANCELLED (Đã hủy)", cls: "err" };
-    if ((r.received_quantity > 0 || r.cancelled_quantity > 0) && r.reserved_quantity > 0) {
-      return { text: "PARTIAL (Giao nhận một phần)", cls: "warn" };
+    if (r.received_quantity === r.quantity) {
+      return { text: "RECEIVED (Đã nhận đủ online)", cls: "ok" };
     }
-    if (r.ready_at && r.reserved_quantity > 0) return { text: "READY_FOR_PICKUP (Sẵn sàng nhận)", cls: "ok" };
-    return { text: "MATCHED (Đã ghép phân bổ)", cls: "warn" };
+    if (r.cancelled_quantity === r.quantity) {
+      return { text: "CANCELLED (Đã hủy toàn bộ)", cls: "err" };
+    }
+    if (r.reserved_quantity === 0 && r.received_quantity + r.cancelled_quantity === r.quantity) {
+      return { text: "MIXED_CLOSED (Đã kết thúc — nhận một phần, hủy phần còn lại)", cls: "info" };
+    }
+    if ((r.received_quantity > 0 || r.cancelled_quantity > 0) && r.reserved_quantity > 0) {
+      return { text: "PARTIAL (Giao nhận một phần — còn giữ)", cls: "warn" };
+    }
+    if (r.ready_at && r.reserved_quantity > 0) {
+      return { text: "READY_FOR_PICKUP (Sẵn sàng giao nhận)", cls: "ok" };
+    }
+    if (r.reserved_quantity > 0) {
+      return { text: "MATCHED (Đã ghép phân bổ)", cls: "warn" };
+    }
+    return { text: "INVALID_STATE (Dữ liệu không nhất quán)", cls: "err" };
   }
 
   async function refreshUser() {
@@ -104,6 +132,7 @@
         return;
       }
 
+      const wrap = el("div", { className: "table-wrap" });
       const tbl = el("table");
       tbl.appendChild(
         el("thead", {}, [
@@ -126,23 +155,33 @@
         const actionCell = el("td");
 
         if (currentUser.role === "DONOR" && !r.ready_at && r.reserved_quantity > 0) {
-          const noteInput = el("input", { type: "text", placeholder: "Ghi chú chuẩn bị...", style: "width: 150px;" });
+          const noteInput = el("input", { type: "text", placeholder: "Ghi chú chuẩn bị...", style: "width: 160px;" });
           const btnReady = el("button", { type: "button", text: `Báo sẵn sàng (${r.reserved_quantity})` });
+          const actionId = `donor-ready-${r.commitment_id}`;
+          noteInput.addEventListener("input", () => clearStableEventKey(actionId));
+
           btnReady.addEventListener("click", async () => {
             clearBanner();
+            if (!window.confirm(`Xác nhận trực tuyến đã chuẩn bị sẵn sàng ${r.reserved_quantity} ${r.item_type_id} cho cam kết #${r.commitment_id}?`)) {
+              return;
+            }
+            const eventKey = getStableEventKey(actionId);
+            btnReady.disabled = true;
             try {
               await api(`/commitments/${r.commitment_id}/ready`, {
                 method: "POST",
                 body: JSON.stringify({
-                  event_key: `donor-ready-${r.commitment_id}-${Date.now()}`,
+                  event_key: eventKey,
                   quantity: r.reserved_quantity,
                   reason: noteInput.value,
                 }),
               });
+              clearStableEventKey(actionId);
               showBanner("ok", `Đã báo sẵn sàng cho cam kết #${r.commitment_id}.`);
               await renderResults();
             } catch (err) {
               showBanner("err", `Lỗi xác nhận sẵn sàng: ${err.message}`);
+              btnReady.disabled = false;
             }
           });
           actionCell.appendChild(el("div", { className: "row" }, [noteInput, btnReady]));
@@ -152,26 +191,37 @@
             min: "1",
             max: String(r.reserved_quantity),
             value: String(r.reserved_quantity),
-            style: "width: 72px;",
+            style: "width: 78px;",
           });
-          const noteInput = el("input", { type: "text", placeholder: "Ghi chú nhận...", style: "width: 140px;" });
+          const noteInput = el("input", { type: "text", placeholder: "Ghi chú nhận...", style: "width: 150px;" });
           const btnRecv = el("button", { type: "button", text: "Xác nhận đã nhận" });
+          const actionId = `recip-recv-${r.commitment_id}`;
+          qtyInput.addEventListener("input", () => clearStableEventKey(actionId));
+          noteInput.addEventListener("input", () => clearStableEventKey(actionId));
+
           btnRecv.addEventListener("click", async () => {
             clearBanner();
             const q = Number.parseInt(qtyInput.value, 10) || 0;
+            if (!window.confirm(`Xác nhận trực tuyến đã nhận ${q} ${r.item_type_id} trên cam kết #${r.commitment_id}?`)) {
+              return;
+            }
+            const eventKey = getStableEventKey(actionId);
+            btnRecv.disabled = true;
             try {
               await api(`/commitments/${r.commitment_id}/receive`, {
                 method: "POST",
                 body: JSON.stringify({
-                  event_key: `recip-recv-${r.commitment_id}-${Date.now()}`,
+                  event_key: eventKey,
                   quantity: q,
                   reason: noteInput.value,
                 }),
               });
+              clearStableEventKey(actionId);
               showBanner("ok", `Đã xác nhận nhận ${q} đơn vị trên cam kết #${r.commitment_id}.`);
               await renderResults();
             } catch (err) {
               showBanner("err", `Lỗi xác nhận nhận hàng: ${err.message}`);
+              btnRecv.disabled = false;
             }
           });
           actionCell.appendChild(el("div", { className: "row" }, [qtyInput, noteInput, btnRecv]));
@@ -194,7 +244,8 @@
       });
 
       tbl.appendChild(tbody);
-      container.appendChild(tbl);
+      wrap.appendChild(tbl);
+      container.appendChild(wrap);
     } catch (err) {
       container.appendChild(el("p", { className: "notice", text: `Không tải được kết quả: ${err.message}` }));
     }

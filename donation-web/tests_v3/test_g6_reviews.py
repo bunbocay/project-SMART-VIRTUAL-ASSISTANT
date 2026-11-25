@@ -19,7 +19,6 @@ def isolated_env(tmp_path, monkeypatch):
     create_admin("admin_g6", "Admin G6", "AdminPass123!")
     client = TestClient(app)
 
-    # Register Donor & Recipient via real API
     r_d = client.post(
         "/api/v3/auth/register",
         json={"username": "donor_g6", "display_name": "Donor G6", "password": "DonorPass123!", "role": "DONOR"},
@@ -115,6 +114,7 @@ def _seed_request(
     revision: int = 1,
     lines: list[dict],
     hold_tokens: bool = True,
+    assessment_status: str | None = "NEEDS_REVIEW",
 ) -> tuple[int, list[int]]:
     with get_db(write=True) as conn:
         form_id = int(
@@ -149,6 +149,17 @@ def _seed_request(
                     "VALUES(?, 'HOLD', ?, ?, '2026-11')",
                     (lid, line["quantity"] * line.get("token_cost", 1), f"seed-hold:{form_id}:{lid}"),
                 )
+        if assessment_status is not None:
+            conn.execute(
+                "INSERT INTO ai_assessments(request_id, revision, status, provider, model, result_json) "
+                "VALUES(?, ?, ?, 'mock', 'test-v1', ?)",
+                (
+                    form_id,
+                    revision,
+                    assessment_status,
+                    json.dumps({"summary": "Exception review required", "flags": ["MANUAL_CHECK"]}),
+                ),
+            )
     return form_id, line_ids
 
 
@@ -175,13 +186,11 @@ def test_donor_partial_approval_split_lots_and_duplicate_blocked(isolated_env):
         ],
     )
 
-    # Queue lists the pending form with current-revision image_ids
     q = c.get("/api/v3/admin/reviews/donations", headers=isolated_env["admin_hdr"])
     assert q.status_code == 200
     assert [f["id"] for f in q.json()] == [form_id]
     assert len(q.json()[0]["lines"][0]["image_ids"]) == 1
 
-    # Approve 4 out of 5 split into two distinct lots (2 GOOD + 2 USABLE)
     payload = {
         "decision": "APPROVED",
         "revision": 1,
@@ -227,7 +236,6 @@ def test_donor_partial_approval_split_lots_and_duplicate_blocked(isolated_env):
         ).fetchall()
         assert len(audits) == 1
 
-    # Duplicate approval must fail with 409 and create no extra lots
     dup = c.post(f"/api/v3/admin/reviews/donations/{form_id}", json=payload, headers=isolated_env["admin_hdr"])
     assert dup.status_code == 409
 
@@ -238,7 +246,6 @@ def test_donor_reject_and_needs_review_create_no_lots(isolated_env):
         isolated_env["donor_id"],
         lines=[{"item_type_id": "ERASER", "subtype": "GENERAL", "condition": "GOOD", "quantity": 3}],
     )
-    # Missing reason -> 422
     bad = c.post(
         f"/api/v3/admin/reviews/donations/{form_id}",
         json={"decision": "REJECTED", "revision": 1, "reason": "   ", "lots": []},
@@ -246,7 +253,6 @@ def test_donor_reject_and_needs_review_create_no_lots(isolated_env):
     )
     assert bad.status_code == 422
 
-    # Valid rejection -> 200, 0 lots
     ok = c.post(
         f"/api/v3/admin/reviews/donations/{form_id}",
         json={"decision": "REJECTED", "revision": 1, "reason": "Blurry photo", "lots": []},
@@ -260,7 +266,6 @@ def test_donor_reject_and_needs_review_create_no_lots(isolated_env):
 
 def test_donor_blocks_stale_revision_missing_image_unusable_and_expired(isolated_env):
     c = isolated_env["client"]
-    # 1. Missing current-revision image
     f_no_img, [l_no_img] = _seed_donation(
         isolated_env["donor_id"],
         lines=[{"item_type_id": "ERASER", "subtype": "GENERAL", "condition": "GOOD", "quantity": 2}],
@@ -289,7 +294,6 @@ def test_donor_blocks_stale_revision_missing_image_unusable_and_expired(isolated
     assert r1.status_code == 422
     assert "CURRENT_REVISION_IMAGE_REQUIRED" in r1.json()["detail"]
 
-    # 2. Stale revision mismatch
     r_stale = c.post(
         f"/api/v3/admin/reviews/donations/{f_no_img}",
         json={"decision": "REJECTED", "revision": 2, "reason": "old"},
@@ -297,7 +301,6 @@ def test_donor_blocks_stale_revision_missing_image_unusable_and_expired(isolated
     )
     assert r_stale.status_code == 409
 
-    # 3. UNUSABLE source line + expired perishable blocked
     f_bad, [l_unusable, l_food] = _seed_donation(
         isolated_env["donor_id"],
         lines=[
@@ -367,7 +370,6 @@ def test_donor_approval_rolls_back_atomically_on_second_lot_failure(isolated_env
 
     class FailingSecondLotInventory(LocalInventoryPortAdapter):
         def create_approved_lots(self, conn, donation_id, payload):
-            # Insert the first lot on the shared conn, then crash before the second
             first = payload.lots[0]
             now = utc()
             conn.execute(
@@ -418,7 +420,6 @@ def test_donor_approval_rolls_back_atomically_on_second_lot_failure(isolated_env
     with pytest.raises(RuntimeError, match="Simulated crash"):
         svc.review_donation(form_id, payload, admin_id=isolated_env["admin_id"])
 
-    # Everything must be rolled back completely
     with get_db() as conn:
         assert conn.execute("SELECT status FROM donation_forms WHERE id = ?", (form_id,)).fetchone()["status"] == "PENDING_REVIEW"
         assert conn.execute("SELECT approved_quantity FROM donation_lines WHERE id = ?", (line_id,)).fetchone()["approved_quantity"] == 0
@@ -442,7 +443,7 @@ def test_recipient_exception_approval_blocks_draft_policy_and_missing_hold(isola
         headers=isolated_env["admin_hdr"],
     )
     assert blocked.status_code == 409
-    assert "POLICY_DRAFT_BLOCKED" in blocked.json()["detail"]
+    assert "POLICY_NOT_ACTIVE" in blocked.json()["detail"]
 
     # Activate test policy
     with get_db(write=True) as conn:
@@ -460,7 +461,7 @@ def test_recipient_exception_approval_blocks_draft_policy_and_missing_hold(isola
         headers=isolated_env["admin_hdr"],
     )
     assert no_hold_res.status_code == 409
-    assert "TOKEN_HOLD_MISSING" in no_hold_res.json()["detail"]
+    assert "INSUFFICIENT_TOKEN_HOLD" in no_hold_res.json()["detail"]
 
     # Valid exception approval enters queue with remaining_quantity == quantity
     ok = c.post(
@@ -501,7 +502,6 @@ def test_recipient_exception_rejection_releases_held_tokens(isolated_env):
         ).fetchall()
         assert [(e["kind"], int(e["amount"])) for e in events] == [("HOLD", 4), ("RELEASE", 4)]
 
-    # Cannot review again once rejected
     again = c.post(
         f"/api/v3/admin/reviews/requests/{req_id}",
         json={"decision": "REJECTED", "revision": 1, "reason": "retry"},
