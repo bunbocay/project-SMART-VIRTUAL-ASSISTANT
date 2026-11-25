@@ -82,7 +82,7 @@ def test_admin_snapshot(client):
     token=client.post('/api/v3/auth/login',json={'username':'localadmin','password':'local-test-pass-123'}).json()['access_token']
     h={'Authorization':'Bearer '+token}
     assert client.get('/api/v3/allocation/snapshot',headers=h).json()['items']==[]
-    assert client.post('/api/v3/allocation/runs',headers=h,json={'algorithm':'B'}).status_code==501
+    assert client.post('/api/v3/allocation/runs',headers=h,json={'algorithm':'B'}).status_code==409
 
 NOW='2026-11-25T00:00:00.000Z'
 def seed(c):
