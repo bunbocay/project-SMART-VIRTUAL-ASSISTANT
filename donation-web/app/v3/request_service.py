@@ -1,7 +1,8 @@
 """G4 Request CRUD, Submit/AI flow, Exception Queue, Cancel, and Queue service."""
 import json
-from datetime import datetime, timezone
-from sqlite3 import Connection 
+import os
+from datetime import datetime, timedelta, timezone
+from sqlite3 import Connection
 from fastapi import HTTPException
 from app.v3.catalog import validate_attributes
 from app.v3.contracts import (
@@ -16,12 +17,44 @@ from app.v3.ports import AIService
 from app.v3.token_service import (
     hold_tokens,
     release_tokens,
+    settle_tokens,
     validate_request_ready_for_approval,
 )
+
+AI_SUBMIT_TIMEOUT_SECONDS = int(os.getenv('AI_SUBMIT_TIMEOUT_SECONDS', '120'))
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+
+
+def _parse_utc(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace('Z', '+00:00'))
+
+
+def _next_attempt_timestamp(previous_ts: str | None = None) -> str:
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    if previous_ts is not None and now == previous_ts:
+        now = (now_dt + timedelta(microseconds=1)).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    return now
+
+
+def _record_audit(
+    conn: Connection,
+    actor_id: int | None,
+    entity_type: str,
+    entity_id: int,
+    event: str,
+    detail: dict,
+) -> None:
+    conn.execute(
+        '''
+        INSERT INTO audit_events(actor_id, entity_type, entity_id, event, detail_json)
+        VALUES(?,?,?,?,?)
+        ''',
+        (actor_id, entity_type, entity_id, event, json.dumps(detail, ensure_ascii=False)),
+    )
 
 
 def _build_line_out(row) -> RequestLineOut:
@@ -188,32 +221,78 @@ def revise_request(conn: Connection, recipient_id: int, form_id: int, payload: R
     return _fetch_request_out(conn, updated)
 
 
-def prepare_submit(conn: Connection, recipient_id: int, form_id: int) -> RequestOut:
-    """Validate hard rules, refresh pre-hold cost, hold quota atomically, and transition DRAFT -> PENDING_AI."""
+def prepare_submit(
+    conn: Connection,
+    recipient_id: int,
+    form_id: int,
+    *,
+    timeout_seconds: int | None = None,
+) -> RequestOut:
+    """Validate hard rules, hold quota atomically, and transition DRAFT -> PENDING_AI (or recover stale PENDING_AI)."""
     form = _get_owned_form(conn, recipient_id, form_id)
-    if form['status'] != 'DRAFT':
-        raise HTTPException(409, f"Only DRAFT requests can be submitted (current: {form['status']})")
     lines = conn.execute(
         'SELECT * FROM request_lines WHERE request_id=? ORDER BY line_order, id',
         (form_id,),
     ).fetchall()
-    _validate_lines_hard_rules(conn, lines)
-    now = utc_now()
-    for line in lines:
-        item_row = conn.execute(
-            'SELECT token_cost FROM item_types WHERE id=?',
-            (line['item_type_id'],),
-        ).fetchone()
-        if item_row is not None and item_row['token_cost'] != line['token_cost']:
-            conn.execute(
-                'UPDATE request_lines SET token_cost=?, updated_at=? WHERE id=?',
-                (item_row['token_cost'], now, line['id']),
-            )
-    hold_tokens(conn, form_id)
-    conn.execute(
-        "UPDATE request_forms SET status='PENDING_AI', updated_at=? WHERE id=?",
-        (now, form_id),
-    )
+    timeout = AI_SUBMIT_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+
+    if form['status'] == 'DRAFT':
+        _validate_lines_hard_rules(conn, lines)
+        now = _next_attempt_timestamp(form['updated_at'])
+        for line in lines:
+            item_row = conn.execute(
+                'SELECT token_cost FROM item_types WHERE id=?',
+                (line['item_type_id'],),
+            ).fetchone()
+            if item_row is not None and item_row['token_cost'] != line['token_cost']:
+                conn.execute(
+                    'UPDATE request_lines SET token_cost=?, updated_at=? WHERE id=?',
+                    (item_row['token_cost'], now, line['id']),
+                )
+        hold_tokens(conn, form_id)
+        cur = conn.execute(
+            "UPDATE request_forms SET status='PENDING_AI', updated_at=? WHERE id=? AND status='DRAFT' AND revision=?",
+            (now, form_id, form['revision']),
+        )
+        if cur.rowcount != 1:
+            raise HTTPException(409, 'Request state changed concurrently during submit')
+        _record_audit(
+            conn,
+            recipient_id,
+            'request_form',
+            form_id,
+            'REQUEST_SUBMITTED',
+            {'revision': form['revision'], 'attempt_at': now},
+        )
+    elif form['status'] == 'PENDING_AI':
+        elapsed = (datetime.now(timezone.utc) - _parse_utc(form['updated_at'])).total_seconds()
+        if elapsed < timeout:
+            raise HTTPException(409, f"Only DRAFT requests can be submitted (current: {form['status']})")
+        _validate_lines_hard_rules(conn, lines)
+        # Do not mutate token_cost on stale retry: HOLD already locked cost on this revision.
+        hold_tokens(conn, form_id)
+        now = _next_attempt_timestamp(form['updated_at'])
+        cur = conn.execute(
+            "UPDATE request_forms SET updated_at=? WHERE id=? AND status='PENDING_AI' AND revision=? AND updated_at=?",
+            (now, form_id, form['revision'], form['updated_at']),
+        )
+        if cur.rowcount != 1:
+            raise HTTPException(409, 'Request state changed concurrently during stale recovery')
+        _record_audit(
+            conn,
+            recipient_id,
+            'request_form',
+            form_id,
+            'SUBMIT_RETRY_STALE',
+            {
+                'revision': form['revision'],
+                'previous_attempt_at': form['updated_at'],
+                'attempt_at': now,
+            },
+        )
+    else:
+        raise HTTPException(409, f"Only DRAFT requests can be submitted (current: {form['status']})")
+
     updated = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
     return _fetch_request_out(conn, updated)
 
@@ -226,16 +305,20 @@ def finalize_ai_assessment(
     *,
     provider: str = 'groq',
     model: str = 'unknown',
+    expected_attempt_at: str | None = None,
 ) -> RequestOut:
     """Record AI assessment and auto-approve PASS (no flags) or route to NEEDS_REVIEW."""
     form = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
     if form is None:
         raise HTTPException(404, 'Request form not found')
-    # Ignore stale or late AI responses if the form moved or revision changed.
+    # Ignore stale or late AI responses if the form moved, revision changed, or attempt was superseded.
     if form['status'] != 'PENDING_AI' or form['revision'] != expected_revision:
         return _fetch_request_out(conn, form)
+    if expected_attempt_at is not None and form['updated_at'] != expected_attempt_at:
+        return _fetch_request_out(conn, form)
 
-    now = utc_now()
+    attempt_at = form['updated_at']
+    now = _next_attempt_timestamp(attempt_at)
     conn.execute(
         '''
         INSERT INTO ai_assessments(request_id, revision, status, provider, model, result_json, created_at)
@@ -262,10 +345,19 @@ def finalize_ai_assessment(
             _validate_lines_hard_rules(conn, lines)
         except HTTPException:
             # Leave review_records(request_id, revision) free for Admin exception review
-            conn.execute(
-                "UPDATE request_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=?",
-                (now, form_id),
+            cur = conn.execute(
+                "UPDATE request_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=? AND status='PENDING_AI' AND revision=? AND updated_at=?",
+                (now, form_id, expected_revision, attempt_at),
             )
+            if cur.rowcount == 1:
+                _record_audit(
+                    conn,
+                    None,
+                    'request_form',
+                    form_id,
+                    'REQUEST_NEEDS_REVIEW',
+                    {'revision': expected_revision, 'reason': 'hard_revalidation_failed'},
+                )
         else:
             conn.execute(
                 '''
@@ -274,20 +366,100 @@ def finalize_ai_assessment(
                 ''',
                 (form_id, expected_revision, now),
             )
+            cur = conn.execute(
+                "UPDATE request_forms SET status='APPROVED', approved_at=?, updated_at=? WHERE id=? AND status='PENDING_AI' AND revision=? AND updated_at=?",
+                (now, now, form_id, expected_revision, attempt_at),
+            )
+            if cur.rowcount != 1:
+                raise HTTPException(409, 'Request state changed concurrently during finalize')
             conn.execute(
                 'UPDATE request_lines SET approved_quantity=quantity, updated_at=? WHERE request_id=?',
                 (now, form_id),
             )
-            conn.execute(
-                "UPDATE request_forms SET status='APPROVED', approved_at=?, updated_at=? WHERE id=?",
-                (now, now, form_id),
+            _record_audit(
+                conn,
+                None,
+                'request_form',
+                form_id,
+                'REQUEST_AUTO_APPROVED',
+                {'revision': expected_revision, 'provider': provider, 'model': model},
             )
     else:
-        conn.execute(
-            "UPDATE request_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=?",
-            (now, form_id),
+        cur = conn.execute(
+            "UPDATE request_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=? AND status='PENDING_AI' AND revision=? AND updated_at=?",
+            (now, form_id, expected_revision, attempt_at),
         )
+        if cur.rowcount == 1:
+            _record_audit(
+                conn,
+                None,
+                'request_form',
+                form_id,
+                'REQUEST_NEEDS_REVIEW',
+                {'revision': expected_revision, 'ai_status': assessment.status},
+            )
 
+    updated = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
+    return _fetch_request_out(conn, updated)
+
+
+def recover_failed_submit(
+    conn: Connection,
+    form_id: int,
+    expected_revision: int,
+    expected_attempt_at: str,
+    *,
+    reason: str = 'AI processing failed unexpectedly',
+) -> RequestOut:
+    """Recover a PENDING_AI form into NEEDS_REVIEW if finalize failed unexpectedly."""
+    form = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
+    if form is None:
+        raise HTTPException(404, 'Request form not found')
+    if (
+        form['status'] != 'PENDING_AI'
+        or form['revision'] != expected_revision
+        or form['updated_at'] != expected_attempt_at
+    ):
+        return _fetch_request_out(conn, form)
+
+    now = _next_attempt_timestamp(expected_attempt_at)
+    assessment = Assessment(
+        status='UNAVAILABLE',
+        summary=reason,
+        flags=['submit_recovery'],
+    )
+    conn.execute(
+        '''
+        INSERT INTO ai_assessments(request_id, revision, status, provider, model, result_json, created_at)
+        VALUES(?,?,?,?,?,?,?)
+        ''',
+        (
+            form_id,
+            expected_revision,
+            assessment.status,
+            'system',
+            'recovery',
+            assessment.model_dump_json(),
+            now,
+        ),
+    )
+    cur = conn.execute(
+        "UPDATE request_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=? AND status='PENDING_AI' AND revision=? AND updated_at=?",
+        (now, form_id, expected_revision, expected_attempt_at),
+    )
+    if cur.rowcount == 1:
+        _record_audit(
+            conn,
+            None,
+            'request_form',
+            form_id,
+            'SUBMIT_RECOVERY',
+            {
+                'revision': expected_revision,
+                'attempt_at': expected_attempt_at,
+                'reason': reason,
+            },
+        )
     updated = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
     return _fetch_request_out(conn, updated)
 
@@ -421,6 +593,15 @@ def enter_queue(
         )
 
     updated = conn.execute('SELECT * FROM request_forms WHERE id=?', (request_id,)).fetchone()
+    if admin_id is not None:
+        _record_audit(
+            conn,
+            admin_id,
+            'request_form',
+            request_id,
+            'REQUEST_ADMIN_REVIEWED',
+            {'revision': decision.revision, 'decision': decision.decision},
+        )
     return _fetch_request_out(conn, updated)
 
 
@@ -493,6 +674,18 @@ def cancel_request(conn: Connection, recipient_id: int, form_id: int) -> Request
             )
 
     updated = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
+    _record_audit(
+        conn,
+        recipient_id,
+        'request_form',
+        form_id,
+        'REQUEST_CANCELLED',
+        {
+            'revision': form['revision'],
+            'previous_status': status,
+            'final_status': updated['status'],
+        },
+    )
     return _fetch_request_out(conn, updated)
 
 
@@ -520,3 +713,32 @@ def list_queue(conn: Connection) -> list[Demand]:
         )
         for row in rows
     ]
+
+
+class G4RequestService:
+    """Real RequestService port implementation for cross-module (G6) integration."""
+
+    def hold_tokens(self, conn: Connection, request_id: int) -> None:
+        hold_tokens(conn, request_id)
+
+    def enter_queue(
+        self,
+        conn: Connection,
+        request_id: int,
+        decision: ReviewIn,
+        *,
+        admin_id: int | None = None,
+    ) -> RequestOut:
+        return enter_queue(conn, request_id, decision, admin_id=admin_id)
+
+    def settle_tokens(self, conn: Connection, request_line_id: int, received: int, event_key: str) -> None:
+        settle_tokens(conn, request_line_id, received, event_key)
+
+    def release_tokens(self, conn: Connection, request_line_id: int, quantity: int, event_key: str) -> None:
+        release_tokens(conn, request_line_id, quantity, event_key)
+
+    def validate_for_manual_approval(self, conn: Connection, request_id: int) -> None:
+        validate_request_ready_for_approval(conn, request_id)
+
+
+request_service = G4RequestService()
