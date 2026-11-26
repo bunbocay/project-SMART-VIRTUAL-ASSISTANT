@@ -211,6 +211,26 @@ def validate_request_ready_for_approval(conn: Connection, request_id: int) -> No
     policy = load_active_policy(conn)
     get_token_balance(conn, form['recipient_id'])
     _check_family_caps(conn, form['recipient_id'], lines, policy['family_caps'], include_lines=False)
+
+    lock_row = conn.execute(
+        '''
+        SELECT detail_json FROM audit_events
+        WHERE entity_type='request_form' AND entity_id=? AND event='TOKEN_COST_LOCKED'
+        ORDER BY id DESC LIMIT 1
+        ''',
+        (request_id,),
+    ).fetchone()
+    if lock_row is not None:
+        try:
+            lock_detail = json.loads(lock_row['detail_json'])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED') from exc
+        if lock_detail.get('revision') == form['revision']:
+            locked_costs = lock_detail.get('line_costs', {})
+            for line in lines:
+                if locked_costs.get(str(line['id'])) != line['token_cost']:
+                    raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED')
+
     for line in lines:
         expected_hold = line['token_cost'] * line['quantity']
         if line['held'] != expected_hold:
@@ -218,6 +238,9 @@ def validate_request_ready_for_approval(conn: Connection, request_id: int) -> No
                 409,
                 f"Invalid token hold on line {line['id']}: held {line['held']}, expected {expected_hold}",
             )
+
+
+validate_for_manual_approval = validate_request_ready_for_approval
 
 
 def hold_tokens(conn: Connection, request_id: int) -> None:
@@ -254,6 +277,25 @@ def hold_tokens(conn: Connection, request_id: int) -> None:
 
     for line_id, amount, event_key in expected:
         record_token_event(conn, line_id, 'HOLD', amount, event_key, period)
+
+    conn.execute(
+        '''
+        INSERT INTO audit_events(actor_id, entity_type, entity_id, event, detail_json)
+        VALUES(?, 'request_form', ?, 'TOKEN_COST_LOCKED', ?)
+        ''',
+        (
+            form['recipient_id'],
+            request_id,
+            json.dumps(
+                {
+                    'revision': form['revision'],
+                    'policy_version': policy.get('policy_version', 1),
+                    'line_costs': {str(line['id']): line['token_cost'] for line in lines},
+                },
+                ensure_ascii=False,
+            ),
+        ),
+    )
 
 
 def settle_tokens(conn: Connection, request_line_id: int, received: int, event_key: str) -> None:
