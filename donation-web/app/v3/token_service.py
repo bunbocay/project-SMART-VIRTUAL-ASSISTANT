@@ -199,11 +199,89 @@ def _check_family_caps(
             raise HTTPException(409, f'Family cap exceeded for {fam} (limit {cap})')
 
 
-def validate_request_ready_for_approval(conn: Connection, request_id: int) -> None:
-    """Verify active policy, non-negative balance, family caps, and exact line holds."""
+def _load_known_policy_versions(conn: Connection, active_policy_version: int) -> set[int]:
+    row = conn.execute(
+        "SELECT value_json FROM settings WHERE key='known_token_policy_versions'"
+    ).fetchone()
+    known = {active_policy_version}
+    if row is None:
+        return known
+    try:
+        parsed = json.loads(row['value_json'])
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise HTTPException(409, 'Malformed known_token_policy_versions configuration') from exc
+    if not isinstance(parsed, list) or not parsed or any(type(v) is not int or v <= 0 for v in parsed):
+        raise HTTPException(409, 'Invalid known_token_policy_versions configuration')
+    known.update(parsed)
+    return known
+
+
+def _validate_token_cost_lock(conn: Connection, form, lines: list, policy: dict) -> None:
+    lock_row = conn.execute(
+        '''
+        SELECT detail_json FROM audit_events
+        WHERE entity_type='request_form' AND entity_id=? AND event='TOKEN_COST_LOCKED'
+        ORDER BY id DESC LIMIT 1
+        ''',
+        (form['id'],),
+    ).fetchone()
+    if lock_row is None:
+        has_new_flow_hold = (
+            conn.execute(
+                '''
+                SELECT 1 FROM token_events e
+                JOIN request_lines l ON l.id = e.request_line_id
+                WHERE l.request_id = ? AND e.kind = 'HOLD' AND e.event_key LIKE 'hold:req:%'
+                LIMIT 1
+                ''',
+                (form['id'],),
+            ).fetchone()
+            is not None
+        )
+        if has_new_flow_hold:
+            raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED')
+        return
+    try:
+        lock_detail = json.loads(lock_row['detail_json'])
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED') from exc
+    if not isinstance(lock_detail, dict):
+        raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED')
+
+    locked_rev = lock_detail.get('revision')
+    if type(locked_rev) is not int or locked_rev <= 0 or locked_rev != form['revision']:
+        raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED')
+
+    locked_ver = lock_detail.get('policy_version')
+    known_versions = _load_known_policy_versions(conn, policy['policy_version'])
+    if type(locked_ver) is not int or locked_ver <= 0 or locked_ver not in known_versions:
+        raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED')
+
+    locked_costs = lock_detail.get('line_costs')
+    if not isinstance(locked_costs, dict):
+        raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED')
+
+    expected_keys = {str(line['id']) for line in lines}
+    if set(locked_costs.keys()) != expected_keys:
+        raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED')
+
+    for line in lines:
+        cost = locked_costs.get(str(line['id']))
+        if type(cost) is not int or cost <= 0 or type(line['token_cost']) is not int or cost != line['token_cost']:
+            raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED')
+
+
+def validate_request_ready_for_approval(
+    conn: Connection,
+    request_id: int,
+    expected_revision: int | None = None,
+) -> None:
+    """Verify active policy, non-negative balance, family caps, provenance lock, and exact line holds."""
     form = conn.execute('SELECT * FROM request_forms WHERE id=?', (request_id,)).fetchone()
     if form is None:
         raise HTTPException(404, 'Request form not found')
+    if expected_revision is not None and form['revision'] != expected_revision:
+        raise HTTPException(409, 'Request revision mismatch')
     lines = conn.execute(
         '''
         SELECT l.*, COALESCE(h.held, 0) AS held
@@ -220,26 +298,7 @@ def validate_request_ready_for_approval(conn: Connection, request_id: int) -> No
     policy = load_active_policy(conn)
     get_token_balance(conn, form['recipient_id'])
     _check_family_caps(conn, form['recipient_id'], lines, policy['family_caps'], include_lines=False)
-
-    lock_row = conn.execute(
-        '''
-        SELECT detail_json FROM audit_events
-        WHERE entity_type='request_form' AND entity_id=? AND event='TOKEN_COST_LOCKED'
-        ORDER BY id DESC LIMIT 1
-        ''',
-        (request_id,),
-    ).fetchone()
-    if lock_row is not None:
-        try:
-            lock_detail = json.loads(lock_row['detail_json'])
-        except (TypeError, json.JSONDecodeError) as exc:
-            raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED') from exc
-        if lock_detail.get('revision') != form['revision']:
-            raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED')
-        locked_costs = lock_detail.get('line_costs', {})
-        for line in lines:
-            if locked_costs.get(str(line['id'])) != line['token_cost']:
-                raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED')
+    _validate_token_cost_lock(conn, form, lines, policy)
 
     for line in lines:
         expected_hold = line['token_cost'] * line['quantity']
@@ -273,6 +332,8 @@ def hold_tokens(conn: Connection, request_id: int) -> None:
         if _lookup_existing_event(conn, event_key, line_id, 'HOLD', amount):
             existing_count += 1
     if existing_count == len(expected):
+        policy = load_active_policy(conn)
+        _validate_token_cost_lock(conn, form, lines, policy)
         return
     if existing_count > 0:
         raise HTTPException(409, 'Partial HOLD ledger state: reconciliation required')
