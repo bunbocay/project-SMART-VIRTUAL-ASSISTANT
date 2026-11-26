@@ -10,7 +10,7 @@ from app.common.contracts import AllocationInput
 from app.db import database as db
 import app.api.allocations as allocations_module
 from app.services.verification import AllocationVerificationError
-from main import app
+from legacy_main import app
 
 
 @pytest.fixture

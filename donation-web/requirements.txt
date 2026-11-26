@@ -4,6 +4,9 @@ pytest
 httpx
 pydantic>=2,<3
 tzdata
-google-genai
 python-dotenv
 groq
+python-multipart
+
+# G5 MILP solver (review shared dependency before merge)
+scipy==1.17.0

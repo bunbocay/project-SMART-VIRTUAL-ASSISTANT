@@ -1,0 +1,27 @@
+from app.v3.contracts import DonationOut, LotOut, ImageOut
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from app.v3.contracts import DonationIn, UserOut
+from app.v3.auth import require_role
+router=APIRouter(prefix='/api/v3',tags=['G3 Donor & Inventory'])
+D=require_role('DONOR'); A=require_role('ADMIN')
+def pending(): raise HTTPException(501,'G3 implementation pending')
+@router.post('/donations',status_code=201,response_model=DonationOut)
+def create(payload:DonationIn,user:UserOut=Depends(D)): pending()
+@router.get('/donations',response_model=list[DonationOut])
+def list_forms(user:UserOut=Depends(D)): pending()
+@router.get('/donations/{form_id}',response_model=DonationOut)
+def detail(form_id:int,user:UserOut=Depends(D)): pending()
+@router.patch('/donations/{form_id}',response_model=DonationOut)
+def revise(form_id:int,payload:DonationIn,user:UserOut=Depends(D)): pending()
+@router.post('/donations/{form_id}/lines/{line_id}/images',status_code=201,response_model=ImageOut)
+def image(form_id:int,line_id:int,file:UploadFile=File(...),user:UserOut=Depends(D)): pending()
+@router.get('/donations/{form_id}/lines/{line_id}/images/{image_id}')
+def read_image(form_id:int,line_id:int,image_id:int,user:UserOut=Depends(require_role('DONOR','ADMIN'))): pending()
+@router.post('/donations/{form_id}/submit',response_model=DonationOut)
+def submit(form_id:int,user:UserOut=Depends(D)): pending()
+@router.post('/donations/{form_id}/cancel',response_model=DonationOut)
+def cancel(form_id:int,user:UserOut=Depends(D)): pending()
+@router.get('/inventory',response_model=list[LotOut])
+def inventory(user:UserOut=Depends(A)): pending()
+@router.get('/inventory/{lot_id}',response_model=LotOut)
+def lot(lot_id:int,user:UserOut=Depends(A)): pending()
