@@ -690,18 +690,33 @@ def cancel_request(conn: Connection, recipient_id: int, form_id: int) -> Request
         has_open_commitments = any(line['reserved_quantity'] > 0 for line in lines)
         for line in lines:
             rem = line['remaining_quantity']
+            if rem < 0:
+                raise HTTPException(409, 'Negative remaining quantity: reconciliation required')
             if rem > 0:
+                old_cancelled = line['cancelled_quantity']
+                new_cancelled = old_cancelled + rem
                 conn.execute(
-                    'UPDATE request_lines SET cancelled_quantity=cancelled_quantity+?, updated_at=? WHERE id=?',
-                    (rem, now, line['id']),
+                    'UPDATE request_lines SET cancelled_quantity=?, updated_at=? WHERE id=?',
+                    (new_cancelled, now, line['id']),
                 )
                 release_tokens(
                     conn,
                     line['id'],
                     rem,
-                    f"release:cancel:req:{form_id}:rev:{form['revision']}:line:{line['id']}",
+                    f"release:cancel:req:{form_id}:rev:{form['revision']}:line:{line['id']}:from:{old_cancelled}:to:{new_cancelled}",
                 )
         if not has_open_commitments:
+            held_rows = conn.execute(
+                '''
+                SELECT l.id, COALESCE(h.held, 0) AS held
+                FROM request_lines l
+                LEFT JOIN v_token_held h ON h.request_line_id = l.id
+                WHERE l.request_id = ?
+                ''',
+                (form_id,),
+            ).fetchall()
+            if any(row['held'] != 0 for row in held_rows):
+                raise HTTPException(409, 'Held token ledger mismatch on cancellation: reconciliation required')
             conn.execute(
                 "UPDATE request_forms SET status='CANCELLED', updated_at=? WHERE id=?",
                 (now, form_id),
