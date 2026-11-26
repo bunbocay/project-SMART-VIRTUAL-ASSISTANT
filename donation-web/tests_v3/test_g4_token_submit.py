@@ -584,3 +584,134 @@ def test_malformed_ai_response_falls_back_to_needs_review(client):
     sub = client.post(f'/api/v3/requests/{form_id}/submit', headers=r1)
     assert sub.status_code == 200
     assert sub.json()['status'] == 'NEEDS_REVIEW'
+
+
+def test_r2_01_pending_ai_stale_recovery_and_attempt_guard(client):
+    from app.v3.request_service import prepare_submit, recover_failed_submit
+
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    form_id = client.post('/api/v3/requests', headers=r1, json=notebook_payload(2)).json()['id']
+
+    with db.get_db(write=True) as conn:
+        first_attempt = prepare_submit(conn, 1, form_id)
+    assert first_attempt.status == 'PENDING_AI'
+
+    # Fresh PENDING_AI (not stale) must still reject concurrent submit with 409
+    assert client.post(f'/api/v3/requests/{form_id}/submit', headers=r1).status_code == 409
+
+    # Simulate process crash after prepare_submit by backdating updated_at past timeout
+    with db.get_db(write=True) as conn:
+        conn.execute("UPDATE request_forms SET updated_at='2020-01-01T00:00:00.000000Z' WHERE id=?", (form_id,))
+
+    # Retry succeeds without double-holding tokens
+    resumed = client.post(f'/api/v3/requests/{form_id}/submit', headers=r1)
+    assert resumed.status_code == 200
+    assert resumed.json()['status'] == 'APPROVED'
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 2
+
+    # Late response from the superseded first attempt must be ignored
+    form2_id = client.post('/api/v3/requests', headers=r1, json=notebook_payload(2)).json()['id']
+    with db.get_db(write=True) as conn:
+        attempt1 = prepare_submit(conn, 1, form2_id)
+        conn.execute("UPDATE request_forms SET updated_at='2020-01-01T00:00:00.000000Z' WHERE id=?", (form2_id,))
+        attempt2 = prepare_submit(conn, 1, form2_id, timeout_seconds=60)
+        assert attempt2.updated_at != attempt1.updated_at
+
+        # Stale attempt1 arrives late -> ignored, stays PENDING_AI
+        late = finalize_ai_assessment(
+            conn,
+            form2_id,
+            expected_revision=1,
+            assessment=Assessment(status='PASS', summary='late'),
+            expected_attempt_at='2020-01-01T00:00:00.000000Z',
+        )
+        assert late.status == 'PENDING_AI'
+
+        # Unexpected error recovery moves PENDING_AI -> NEEDS_REVIEW with UNAVAILABLE
+        recovered = recover_failed_submit(conn, form2_id, 1, attempt2.updated_at, reason='DB glitch')
+        assert recovered.status == 'NEEDS_REVIEW'
+
+
+def test_r2_01_cancel_while_ai_in_flight_is_not_resurrected(client):
+    from app.v3.request_service import prepare_submit
+
+    activate_test_policy(monthly_tokens=20)
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    form_id = client.post('/api/v3/requests', headers=r1, json=notebook_payload(3)).json()['id']
+
+    with db.get_db(write=True) as conn:
+        in_flight = prepare_submit(conn, 1, form_id)
+
+    assert client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1).status_code == 200
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 0
+
+    with db.get_db(write=True) as conn:
+        after_late = finalize_ai_assessment(
+            conn,
+            form_id,
+            expected_revision=1,
+            assessment=Assessment(status='PASS', summary='late pass'),
+            expected_attempt_at=in_flight.updated_at,
+        )
+        assert after_late.status == 'CANCELLED'
+        assert conn.execute('SELECT COUNT(*) FROM review_records WHERE request_id=?', (form_id,)).fetchone()[0] == 0
+
+
+def test_r2_02_and_03_port_unit_release_and_token_cost_provenance(client):
+    from app.v3.request_service import request_service
+
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='NEEDS_REVIEW', flags=['check'])
+
+    r1 = register_and_login(client, 'rec1', 'RECIPIENT')
+    admin_headers(client)
+    bag_form = client.post(
+        '/api/v3/requests',
+        headers=r1,
+        json={
+            'purpose': 'Need 1 backpack',
+            'lines': [
+                {
+                    'item_type_id': 'BACKPACK',
+                    'subtype': 'SCHOOL',
+                    'requirements': {},
+                    'quantity': 1,
+                    'min_condition': 'USABLE',
+                }
+            ],
+        },
+    ).json()
+    form_id = bag_form['id']
+    assert client.post(f'/api/v3/requests/{form_id}/submit', headers=r1).status_code == 200
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 6
+
+    with db.get_db(write=True) as conn:
+        admin_id = conn.execute("SELECT id FROM users WHERE role='ADMIN'").fetchone()['id']
+        # Verify TOKEN_COST_LOCKED audit exists and validate_for_manual_approval passes
+        lock = conn.execute(
+            "SELECT detail_json FROM audit_events WHERE entity_type='request_form' AND entity_id=? AND event='TOKEN_COST_LOCKED'",
+            (form_id,),
+        ).fetchone()
+        assert lock is not None
+        request_service.validate_for_manual_approval(conn, form_id)
+
+        # Tamper line token_cost after HOLD -> provenance check must fail closed
+        conn.execute('UPDATE request_lines SET token_cost=9 WHERE request_id=?', (form_id,))
+        with pytest.raises(HTTPException) as exc:
+            request_service.validate_for_manual_approval(conn, form_id)
+        assert exc.value.status_code == 409
+        conn.execute('UPDATE request_lines SET token_cost=6 WHERE request_id=?', (form_id,))
+
+        # Reject 1 BACKPACK (cost 6) via real G4RequestService -> releases 6 tokens (1 unit), not 36
+        rejected = request_service.enter_queue(
+            conn,
+            form_id,
+            ReviewIn(decision='REJECTED', revision=1, reason='Not eligible'),
+            admin_id=admin_id,
+        )
+        assert rejected.status == 'REJECTED'
+
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 0
