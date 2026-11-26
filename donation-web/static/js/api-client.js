@@ -12,7 +12,7 @@ window.ApiClient = (function () {
   };
 
   // Chỉ áp dụng timeout cho AI parse (không lưu dữ liệu xuống DB)
-  const AI_PARSE_TIMEOUT_MS = 25000;
+  const AI_PARSE_TIMEOUT_MS = 90000;
 
   class ApiError extends Error {
     constructor(status, message, detail = null) {
