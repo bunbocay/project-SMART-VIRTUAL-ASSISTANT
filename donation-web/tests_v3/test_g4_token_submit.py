@@ -715,3 +715,102 @@ def test_r2_02_and_03_port_unit_release_and_token_cost_provenance(client):
         assert rejected.status == 'REJECTED'
 
     assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 0
+
+
+def test_r2_03_policy_version_and_revision_provenance(client):
+    from app.v3.request_service import request_service
+
+    activate_test_policy(monthly_tokens=20)
+    with db.get_db(write=True) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value_json) VALUES('policy_version', '2')"
+        )
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='NEEDS_REVIEW', flags=['check'])
+    r1 = register_and_login(client, 'rec_ver', 'RECIPIENT')
+    form = client.post('/api/v3/requests', headers=r1, json=notebook_payload(2)).json()
+    assert client.post(f"/api/v3/requests/{form['id']}/submit", headers=r1).status_code == 200
+
+    with db.get_db(write=True) as conn:
+        lock = conn.execute(
+            "SELECT detail_json FROM audit_events WHERE entity_type='request_form' AND entity_id=? AND event='TOKEN_COST_LOCKED'",
+            (form['id'],),
+        ).fetchone()
+        assert json.loads(lock['detail_json'])['policy_version'] == 2
+
+        # Mismatched revision on lock must fail closed
+        conn.execute('UPDATE request_forms SET revision=2 WHERE id=?', (form['id'],))
+        with pytest.raises(HTTPException) as exc:
+            request_service.validate_for_manual_approval(conn, form['id'])
+        assert exc.value.status_code == 409
+
+        # Invalid policy_version in settings must fail closed
+        conn.execute("UPDATE settings SET value_json='0' WHERE key='policy_version'")
+        with pytest.raises(HTTPException) as exc2:
+            request_service.validate_for_manual_approval(conn, form['id'])
+        assert exc2.value.status_code == 409
+
+
+def test_g4_t02_and_t13_atomic_multiline_and_partial_settle_retry(client):
+    from app.v3.token_service import settle_tokens
+
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS', flags=[])
+    r1 = register_and_login(client, 'rec_multi', 'RECIPIENT')
+
+    # G4-T02: valid first line + invalid second line -> atomic, no partial form/lines
+    bad = client.post(
+        '/api/v3/requests',
+        headers=r1,
+        json={
+            'purpose': 'Multi-line test',
+            'lines': [
+                {
+                    'item_type_id': 'NOTEBOOK',
+                    'subtype': 'GRID',
+                    'requirements': {},
+                    'quantity': 1,
+                    'min_condition': 'USABLE',
+                },
+                {
+                    'item_type_id': 'UNKNOWN_ITEM',
+                    'subtype': None,
+                    'requirements': {},
+                    'quantity': 1,
+                    'min_condition': 'USABLE',
+                },
+            ],
+        },
+    )
+    assert bad.status_code == 422
+    assert client.get('/api/v3/requests', headers=r1).json() == []
+
+    # G4-T13: partial receive 1 of 3 with cost 2 (PENCIL_CASE), retry same key -> consume 2, held 4, 1 event
+    form = client.post(
+        '/api/v3/requests',
+        headers=r1,
+        json={
+            'purpose': 'Need 3 pencil cases',
+            'lines': [
+                {
+                    'item_type_id': 'PENCIL_CASE',
+                    'subtype': 'HARD',
+                    'requirements': {},
+                    'quantity': 3,
+                    'min_condition': 'USABLE',
+                }
+            ],
+        },
+    ).json()
+    assert client.post(f"/api/v3/requests/{form['id']}/submit", headers=r1).status_code == 200
+    line_id = form['lines'][0]['id']
+    with db.get_db(write=True) as conn:
+        settle_tokens(conn, line_id, 1, 'settle-partial-1')
+        settle_tokens(conn, line_id, 1, 'settle-partial-1')
+        consume_count = conn.execute(
+            "SELECT COUNT(*) FROM token_events WHERE request_line_id=? AND kind='CONSUME'",
+            (line_id,),
+        ).fetchone()[0]
+        assert consume_count == 1
+    bal = client.get('/api/v3/tokens', headers=r1).json()
+    assert bal['used'] == 2
+    assert bal['held'] == 4
