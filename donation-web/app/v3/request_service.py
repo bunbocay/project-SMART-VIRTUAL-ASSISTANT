@@ -21,7 +21,29 @@ from app.v3.token_service import (
     validate_request_ready_for_approval,
 )
 
-AI_SUBMIT_TIMEOUT_SECONDS = int(os.getenv('AI_SUBMIT_TIMEOUT_SECONDS', '120'))
+def _parse_timeout_seconds(raw: str | None, default: int = 120) -> int:
+    if raw is None or not raw.strip():
+        return default
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise HTTPException(500, 'Invalid AI_SUBMIT_TIMEOUT_SECONDS configuration') from exc
+    if val <= 0:
+        raise HTTPException(500, 'AI_SUBMIT_TIMEOUT_SECONDS must be positive')
+    return val
+
+
+AI_SUBMIT_TIMEOUT_SECONDS = _parse_timeout_seconds(os.getenv('AI_SUBMIT_TIMEOUT_SECONDS'), 120)
+
+
+class StalePendingRecoveryRequired(HTTPException):
+    """Raised when a stale PENDING_AI retry fails hard/policy checks and must recover to NEEDS_REVIEW."""
+
+    def __init__(self, status_code: int, detail: str, *, revision: int, attempt_at: str, reason: str):
+        super().__init__(status_code=status_code, detail=detail)
+        self.revision = revision
+        self.attempt_at = attempt_at
+        self.reason = reason
 
 
 def utc_now() -> str:
@@ -29,7 +51,13 @@ def utc_now() -> str:
 
 
 def _parse_utc(ts: str) -> datetime:
-    return datetime.fromisoformat(ts.replace('Z', '+00:00'))
+    try:
+        dt = datetime.fromisoformat(ts.replace('Z', '+00:00'))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(409, 'Invalid request timestamp') from exc
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
 
 
 def _next_attempt_timestamp(previous_ts: str | None = None) -> str:
@@ -235,6 +263,8 @@ def prepare_submit(
         (form_id,),
     ).fetchall()
     timeout = AI_SUBMIT_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+    if type(timeout) is not int or timeout <= 0:
+        raise HTTPException(422, 'Submit timeout must be a positive integer')
 
     if form['status'] == 'DRAFT':
         _validate_lines_hard_rules(conn, lines)
@@ -268,9 +298,18 @@ def prepare_submit(
         elapsed = (datetime.now(timezone.utc) - _parse_utc(form['updated_at'])).total_seconds()
         if elapsed < timeout:
             raise HTTPException(409, f"Only DRAFT requests can be submitted (current: {form['status']})")
-        _validate_lines_hard_rules(conn, lines)
-        # Do not mutate token_cost on stale retry: HOLD already locked cost on this revision.
-        hold_tokens(conn, form_id)
+        try:
+            _validate_lines_hard_rules(conn, lines)
+            # Do not mutate token_cost on stale retry: HOLD already locked cost on this revision.
+            hold_tokens(conn, form_id)
+        except HTTPException as exc:
+            raise StalePendingRecoveryRequired(
+                exc.status_code,
+                str(exc.detail),
+                revision=form['revision'],
+                attempt_at=form['updated_at'],
+                reason=f'Stale retry blocked: {exc.detail}',
+            ) from exc
         now = _next_attempt_timestamp(form['updated_at'])
         cur = conn.execute(
             "UPDATE request_forms SET updated_at=? WHERE id=? AND status='PENDING_AI' AND revision=? AND updated_at=?",
@@ -521,7 +560,7 @@ def enter_queue(
 
     now = utc_now()
     if decision.decision == 'APPROVED':
-        validate_request_ready_for_approval(conn, request_id)
+        validate_request_ready_for_approval(conn, request_id, expected_revision=decision.revision)
         lines = conn.execute(
             'SELECT * FROM request_lines WHERE request_id=? ORDER BY line_order, id',
             (request_id,),
@@ -737,8 +776,13 @@ class G4RequestService:
     def release_tokens(self, conn: Connection, request_line_id: int, quantity: int, event_key: str) -> None:
         release_tokens(conn, request_line_id, quantity, event_key)
 
-    def validate_for_manual_approval(self, conn: Connection, request_id: int) -> None:
-        validate_request_ready_for_approval(conn, request_id)
+    def validate_for_manual_approval(
+        self,
+        conn: Connection,
+        request_id: int,
+        expected_revision: int | None = None,
+    ) -> None:
+        validate_request_ready_for_approval(conn, request_id, expected_revision=expected_revision)
 
 
 request_service = G4RequestService()
