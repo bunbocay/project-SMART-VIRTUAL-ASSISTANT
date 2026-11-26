@@ -814,3 +814,55 @@ def test_g4_t02_and_t13_atomic_multiline_and_partial_settle_retry(client):
     bal = client.get('/api/v3/tokens', headers=r1).json()
     assert bal['used'] == 2
     assert bal['held'] == 4
+
+
+def test_g4_t11_t21_t25_conflicting_key_queue_snapshot_and_fk_integrity(client):
+    from app.v3.snapshot import read_snapshot
+    from app.v3.token_service import release_tokens, settle_tokens
+
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS', flags=[])
+    r1 = register_and_login(client, 'rec_g4_extra', 'RECIPIENT')
+    admin_h = admin_headers(client)
+
+    form = client.post(
+        '/api/v3/requests',
+        headers=r1,
+        json={
+            'purpose': 'Need 3 pencil cases',
+            'lines': [
+                {
+                    'item_type_id': 'PENCIL_CASE',
+                    'subtype': 'HARD',
+                    'requirements': {},
+                    'quantity': 3,
+                    'min_condition': 'USABLE',
+                }
+            ],
+        },
+    ).json()
+    assert client.post(f"/api/v3/requests/{form['id']}/submit", headers=r1).status_code == 200
+    line_id = form['lines'][0]['id']
+
+    # G4-T21: G4 queue matches G5 snapshot requests (FIFO, remaining quantity, no PII)
+    queue_items = client.get('/api/v3/queue', headers=admin_h).json()
+    snap_demands = read_snapshot().requests
+    assert len(queue_items) == len(snap_demands) == 1
+    assert queue_items[0]['request_line_id'] == snap_demands[0].request_line_id == line_id
+    assert queue_items[0]['quantity'] == snap_demands[0].quantity == 3
+    assert queue_items[0]['approved_at'] == snap_demands[0].approved_at
+
+    # G4-T11: conflicting event_key payload fails with 409
+    with db.get_db(write=True) as conn:
+        settle_tokens(conn, line_id, 1, 'shared-event-key')
+        with pytest.raises(HTTPException) as exc:
+            settle_tokens(conn, line_id, 2, 'shared-event-key')
+        assert exc.value.status_code == 409
+        with pytest.raises(HTTPException) as exc2:
+            release_tokens(conn, line_id, 1, 'shared-event-key')
+        assert exc2.value.status_code == 409
+
+    # G4-T25: FK integrity = 0 and no negative holds in v_token_held
+    with db.get_db() as conn:
+        assert conn.execute('PRAGMA foreign_key_check').fetchall() == []
+        assert conn.execute('SELECT COUNT(*) FROM v_token_held WHERE held < 0').fetchone()[0] == 0
