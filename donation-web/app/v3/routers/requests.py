@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.v3.auth import require_role
 from app.v3.contracts import Demand, RequestIn, RequestOut, TokenOut, UserOut
@@ -12,6 +12,7 @@ from app.v3.request_service import (
     list_queue,
     list_requests,
     prepare_submit,
+    recover_failed_submit,
     revise_request,
     run_ai_outside_lock,
 )
@@ -60,15 +61,28 @@ def submit(
     with get_db(write=True) as conn:
         form_out = prepare_submit(conn, user.id, form_id)
     assessment, provider, model = run_ai_outside_lock(form_out, ai_service)
-    with get_db(write=True) as conn:
-        return finalize_ai_assessment(
-            conn,
-            form_id,
-            form_out.revision,
-            assessment,
-            provider=provider,
-            model=model,
-        )
+    try:
+        with get_db(write=True) as conn:
+            return finalize_ai_assessment(
+                conn,
+                form_id,
+                form_out.revision,
+                assessment,
+                provider=provider,
+                model=model,
+                expected_attempt_at=form_out.updated_at,
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        with get_db(write=True) as conn:
+            return recover_failed_submit(
+                conn,
+                form_id,
+                form_out.revision,
+                form_out.updated_at,
+                reason=f'Unexpected finalize error: {type(exc).__name__}',
+            )
 
 
 @router.post('/requests/{form_id}/cancel', response_model=RequestOut)
