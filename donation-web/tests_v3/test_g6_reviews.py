@@ -125,6 +125,16 @@ def _seed_request(
         )
         line_ids = []
         for idx, line in enumerate(lines, start=1):
+            cost = (
+                int(line["token_cost"])
+                if "token_cost" in line
+                else int(
+                    conn.execute(
+                        "SELECT token_cost FROM item_types WHERE id = ?",
+                        (line["item_type_id"],),
+                    ).fetchone()[0]
+                )
+            )
             lid = int(
                 conn.execute(
                     "INSERT INTO request_lines("
@@ -138,7 +148,7 @@ def _seed_request(
                         json.dumps(line.get("requirements", {})),
                         line.get("min_condition", "USABLE"),
                         line["quantity"],
-                        line.get("token_cost", 1),
+                        cost,
                     ),
                 ).lastrowid
             )
@@ -147,7 +157,7 @@ def _seed_request(
                 conn.execute(
                     "INSERT INTO token_events(request_line_id, kind, amount, event_key, period) "
                     "VALUES(?, 'HOLD', ?, ?, '2026-11')",
-                    (lid, line["quantity"] * line.get("token_cost", 1), f"seed-hold:{form_id}:{lid}"),
+                    (lid, line["quantity"] * cost, f"seed-hold:{form_id}:{lid}"),
                 )
         if assessment_status is not None:
             conn.execute(
@@ -432,7 +442,7 @@ def test_recipient_exception_approval_blocks_draft_policy_and_missing_hold(isola
     c = isolated_env["client"]
     req_id, [line_id] = _seed_request(
         isolated_env["recip_id"],
-        lines=[{"item_type_id": "NOTEBOOK", "subtype": "GRID", "quantity": 3, "token_cost": 1}],
+        lines=[{"item_type_id": "NOTEBOOK", "subtype": "GRID", "quantity": 3}],
         hold_tokens=True,
     )
 
@@ -452,7 +462,7 @@ def test_recipient_exception_approval_blocks_draft_policy_and_missing_hold(isola
     # Request without token hold cannot be bypassed by Admin
     req_no_hold, _ = _seed_request(
         isolated_env["recip_id"],
-        lines=[{"item_type_id": "ERASER", "subtype": None, "quantity": 2, "token_cost": 1}],
+        lines=[{"item_type_id": "ERASER", "subtype": None, "quantity": 2}],
         hold_tokens=False,
     )
     no_hold_res = c.post(
@@ -481,7 +491,7 @@ def test_recipient_exception_rejection_releases_held_tokens(isolated_env):
     c = isolated_env["client"]
     req_id, [line_id] = _seed_request(
         isolated_env["recip_id"],
-        lines=[{"item_type_id": "NOTEBOOK", "subtype": None, "quantity": 4, "token_cost": 1}],
+        lines=[{"item_type_id": "NOTEBOOK", "subtype": None, "quantity": 4}],
         hold_tokens=True,
     )
 
@@ -494,13 +504,17 @@ def test_recipient_exception_rejection_releases_held_tokens(isolated_env):
     assert res.json()["status"] == "REJECTED"
 
     with get_db() as conn:
+        nb_cost = int(conn.execute("SELECT token_cost FROM item_types WHERE id = 'NOTEBOOK'").fetchone()[0])
         held = conn.execute("SELECT held FROM v_token_held WHERE request_line_id = ?", (line_id,)).fetchone()["held"]
         assert held == 0
         events = conn.execute(
             "SELECT kind, amount FROM token_events WHERE request_line_id = ? ORDER BY id",
             (line_id,),
         ).fetchall()
-        assert [(e["kind"], int(e["amount"])) for e in events] == [("HOLD", 4), ("RELEASE", 4)]
+        assert [(e["kind"], int(e["amount"])) for e in events] == [
+            ("HOLD", 4 * nb_cost),
+            ("RELEASE", 4 * nb_cost),
+        ]
 
     again = c.post(
         f"/api/v3/admin/reviews/requests/{req_id}",

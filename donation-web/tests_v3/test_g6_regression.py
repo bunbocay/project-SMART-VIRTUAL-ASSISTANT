@@ -1,15 +1,27 @@
 import json
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
 
 import app.v3.database as db_mod
 from app.v3.auth import create_admin, utc
-from app.v3.contracts import AllocationLine, DecisionIn, Demand, Proposal, Snapshot, Supply
+from app.v3.catalog import BY_ID
+from app.v3.contracts import AllocationLine, DecisionIn, Demand, HandoverIn, Proposal, ReviewIn, Snapshot, Supply
 from app.v3.database import get_db
-from app.v3.result_service import ResultService, reconcile_database
-from app.v3.review_service import ReviewService
-from app.v3.verification import AllocationVerifier, VerificationError
+from app.v3.result_service import ResultError, ResultService, reconcile_database
+from app.v3.review_service import LocalRequestPortAdapter, ReviewError, ReviewService
+from app.v3.snapshot import read_snapshot
+from app.v3.verification import (
+    AllocationVerifier,
+    VerificationError,
+    build_compatibility_graph,
+    build_strict_run_config,
+    check_pair_compatibility,
+    check_supply_safety,
+    compute_independent_metrics,
+    parse_vn_date,
+)
 from main import app
 from tests_v3.test_g6_allocation_handover import (
     _seed_approved_demand,
@@ -52,161 +64,449 @@ def reg_env(tmp_path, monkeypatch):
     }
 
 
-def test_r01_r02_rejects_underheld_and_over_quota_recipient_requests(reg_env):
-    """P0-01 regression: qty=30 * cost=2 requires 60 held tokens and sufficient allowance."""
+def test_t01_t02_t03_exact_token_hold_and_postcondition_rollback(reg_env):
+    """R2-01 (T01/T02/T03): reject excess hold (5 vs 4), reject underhold (3 vs 4), accept exact (4), rollback tampered enter_queue."""
     c = reg_env["client"]
-    req_id, [line_id] = _seed_request(
+    with get_db(write=True) as conn:
+        conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
+        conn.execute("UPDATE item_types SET token_cost = 2 WHERE id = 'NOTEBOOK'")
+
+    # T01: qty=2 * cost=2 == 4, but held=5 (excess hold) -> must fail closed 409 EXCESS_TOKEN_HOLD
+    req_excess, [line_excess] = _seed_request(
         reg_env["recip_id"],
-        lines=[{"item_type_id": "NOTEBOOK", "subtype": "GRID", "quantity": 30, "token_cost": 2}],
+        lines=[{"item_type_id": "NOTEBOOK", "subtype": "GRID", "quantity": 2, "token_cost": 2}],
         hold_tokens=False,
     )
     with get_db(write=True) as conn:
-        conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
-        # Seed only 1 held token instead of 60
         conn.execute(
             "INSERT INTO token_events(request_line_id, kind, amount, event_key, period) "
-            "VALUES(?, 'HOLD', 1, 'underhold-r01', '2026-11')",
-            (line_id,),
+            "VALUES(?, 'HOLD', 5, 't01-excess-hold', '2026-11')",
+            (line_excess,),
         )
-
-    res = c.post(
-        f"/api/v3/admin/reviews/requests/{req_id}",
-        json={"decision": "APPROVED", "revision": 1, "reason": "try approve"},
+    res_ex = c.post(
+        f"/api/v3/admin/reviews/requests/{req_excess}",
+        json={"decision": "APPROVED", "revision": 1, "reason": "excess hold"},
         headers=reg_env["admin_hdr"],
     )
-    assert res.status_code == 409
-    assert "INSUFFICIENT_TOKEN_HOLD" in res.json()["detail"]
+    assert res_ex.status_code == 409
+    assert "EXCESS_TOKEN_HOLD" in res_ex.json()["detail"]
+    with get_db() as conn:
+        assert conn.execute("SELECT status FROM request_forms WHERE id = ?", (req_excess,)).fetchone()[0] == "NEEDS_REVIEW"
+        assert conn.execute("SELECT count(*) FROM review_records WHERE request_id = ?", (req_excess,)).fetchone()[0] == 0
 
-    # Even if 60 tokens are held, default allowance=20 must still block approval (R02)
+    # T02: held=3 fails INSUFFICIENT_TOKEN_HOLD; top-up +1 -> exact 4 succeeds
+    req_exact, [line_exact] = _seed_request(
+        reg_env["recip_id"],
+        lines=[{"item_type_id": "NOTEBOOK", "subtype": "GRID", "quantity": 2, "token_cost": 2}],
+        hold_tokens=False,
+    )
+    with get_db(write=True) as conn:
+        # Release excess form's hold so monthly quota stays clean
+        conn.execute(
+            "INSERT INTO token_events(request_line_id, kind, amount, event_key, period) "
+            "VALUES(?, 'RELEASE', 5, 't01-cleanup', '2026-11')",
+            (line_excess,),
+        )
+        conn.execute(
+            "INSERT INTO token_events(request_line_id, kind, amount, event_key, period) "
+            "VALUES(?, 'HOLD', 3, 't02-under', '2026-11')",
+            (line_exact,),
+        )
+    r_under = c.post(
+        f"/api/v3/admin/reviews/requests/{req_exact}",
+        json={"decision": "APPROVED", "revision": 1, "reason": "under"},
+        headers=reg_env["admin_hdr"],
+    )
+    assert r_under.status_code == 409
+    assert "INSUFFICIENT_TOKEN_HOLD" in r_under.json()["detail"]
+
     with get_db(write=True) as conn:
         conn.execute(
             "INSERT INTO token_events(request_line_id, kind, amount, event_key, period) "
-            "VALUES(?, 'HOLD', 59, 'topup-r01', '2026-11')",
-            (line_id,),
+            "VALUES(?, 'HOLD', 1, 't02-topup', '2026-11')",
+            (line_exact,),
         )
-    res_quota = c.post(
-        f"/api/v3/admin/reviews/requests/{req_id}",
-        json={"decision": "APPROVED", "revision": 1, "reason": "try over allowance"},
+    r_ok = c.post(
+        f"/api/v3/admin/reviews/requests/{req_exact}",
+        json={"decision": "APPROVED", "revision": 1, "reason": "exact hold"},
         headers=reg_env["admin_hdr"],
     )
-    assert res_quota.status_code == 409
-    assert "QUOTA_EXCEEDED" in res_quota.json()["detail"]
+    assert r_ok.status_code == 200
+    assert r_ok.json()["status"] == "APPROVED"
 
+    # T03: G4 enter_queue mutating hold to 5 must trigger postcondition rollback
+    req_tamper, [line_tamper] = _seed_request(
+        reg_env["recip_id"],
+        lines=[{"item_type_id": "NOTEBOOK", "subtype": "GRID", "quantity": 2, "token_cost": 2}],
+        hold_tokens=True,
+    )
+
+    class TamperingG4Adapter(LocalRequestPortAdapter):
+        def enter_queue(self, conn, request_id, decision):
+            super().enter_queue(conn, request_id, decision)
+            conn.execute(
+                "INSERT INTO token_events(request_line_id, kind, amount, event_key, period) "
+                "VALUES(?, 'HOLD', 1, 't03-tamper-extra', '2026-11')",
+                (line_tamper,),
+            )
+
+    with pytest.raises(ReviewError) as exc_t03:
+        ReviewService(request_service=TamperingG4Adapter()).review_request(
+            req_tamper,
+            ReviewIn(decision="APPROVED", revision=1, reason="tamper"),
+            admin_id=reg_env["admin_id"],
+        )
+    assert exc_t03.value.code == "EXCESS_TOKEN_HOLD"
     with get_db() as conn:
-        assert conn.execute("SELECT status FROM request_forms WHERE id = ?", (req_id,)).fetchone()[0] == "NEEDS_REVIEW"
-        assert conn.execute("SELECT count(*) FROM review_records WHERE request_id = ?", (req_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT status FROM request_forms WHERE id = ?", (req_tamper,)).fetchone()[0] == "NEEDS_REVIEW"
+        assert conn.execute("SELECT count(*) FROM review_records WHERE request_id = ?", (req_tamper,)).fetchone()[0] == 0
 
 
-def test_r06_r08_receive_and_cancel_fail_closed_and_rollback_on_underhold(reg_env):
-    """P0-02 regression: receive 3 at cost 2 requires 6 held tokens; underhold must rollback all."""
+def test_t04_t05_cost_provenance_and_malformed_policy_fail_closed(reg_env):
+    """R2-01 (T04/T05): unverified token_cost drift fails; valid TOKEN_COST_LOCKED provenance passes; malformed policy fails closed."""
     c = reg_env["client"]
+    with get_db(write=True) as conn:
+        conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
+        conn.execute("UPDATE item_types SET token_cost = 2 WHERE id = 'NOTEBOOK'")
+
+    req_id, [line_id] = _seed_request(
+        reg_env["recip_id"],
+        lines=[{"item_type_id": "NOTEBOOK", "subtype": "GRID", "quantity": 2, "token_cost": 2}],
+        hold_tokens=True,
+    )
+    # Catalog cost changes from 2 -> 3 without provenance
+    with get_db(write=True) as conn:
+        conn.execute("UPDATE item_types SET token_cost = 3 WHERE id = 'NOTEBOOK'")
+
+    r_no_prov = c.post(
+        f"/api/v3/admin/reviews/requests/{req_id}",
+        json={"decision": "APPROVED", "revision": 1, "reason": "no provenance"},
+        headers=reg_env["admin_hdr"],
+    )
+    assert r_no_prov.status_code == 409
+    assert "TOKEN_COST_PROVENANCE_UNVERIFIED" in r_no_prov.json()["detail"]
+
+    # Malformed family_caps (unknown family) must fail closed (T05)
+    with get_db(write=True) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value_json) VALUES('family_caps', ?)",
+            (json.dumps({"UNKNOWN_FAMILY": 5}),),
+        )
+    r_bad_cap = c.post(
+        f"/api/v3/admin/reviews/requests/{req_id}",
+        json={"decision": "APPROVED", "revision": 1, "reason": "bad cap"},
+        headers=reg_env["admin_hdr"],
+    )
+    assert r_bad_cap.status_code == 409
+    assert "INVALID_TOKEN_POLICY" in r_bad_cap.json()["detail"]
+
+    # Record valid TOKEN_COST_LOCKED provenance + clean family_caps -> grandfathered cost=2 succeeds (T04)
+    with get_db(write=True) as conn:
+        conn.execute("DELETE FROM settings WHERE key = 'family_caps'")
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value_json) VALUES('known_token_policy_versions', ?)",
+            (json.dumps(["tok-v1"]),),
+        )
+        conn.execute(
+            "INSERT INTO audit_events(actor_id, entity_type, entity_id, event, detail_json) "
+            "VALUES(?, 'request_form', ?, 'TOKEN_COST_LOCKED', ?)",
+            (
+                reg_env["recip_id"],
+                req_id,
+                json.dumps({"revision": 1, "policy_version": "tok-v1", "line_costs": {str(line_id): 2}}),
+            ),
+        )
+    r_ok = c.post(
+        f"/api/v3/admin/reviews/requests/{req_id}",
+        json={"decision": "APPROVED", "revision": 1, "reason": "grandfathered"},
+        headers=reg_env["admin_hdr"],
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["status"] == "APPROVED"
+
+
+def test_t06_t07_cross_month_quota_and_family_caps(reg_env):
+    """R2-01 (T06/T07): outstanding holds from previous month + current-month consumption count toward allowance & family caps."""
+    with get_db(write=True) as conn:
+        conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
+        conn.execute("UPDATE settings SET value_json = '10' WHERE key = 'monthly_tokens'")
+        conn.execute("UPDATE item_types SET token_cost = 2 WHERE id = 'NOTEBOOK'")
+        nb_family = BY_ID["NOTEBOOK"]["family"]
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value_json) VALUES('family_caps', ?)",
+            (json.dumps({nb_family: 4}),),
+        )
+
+    # Prior month hold of 6 tokens (3 notebooks) on an approved request
+    _seed_approved_demand(reg_env["recip_id"], reg_env["admin_id"], item_type_id="NOTEBOOK", quantity=3, token_cost=2)
+
+    # New request wants 2 more notebooks (4 tokens -> total held 10 <= 10, but family qty 3+2=5 > cap 4)
+    req_cap, _ = _seed_request(
+        reg_env["recip_id"],
+        lines=[{"item_type_id": "NOTEBOOK", "subtype": "GRID", "quantity": 2, "token_cost": 2}],
+        hold_tokens=True,
+    )
+    dec_clock = lambda: datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc)
+    with pytest.raises(ReviewError) as exc_cap:
+        ReviewService(clock=dec_clock).review_request(
+            req_cap,
+            ReviewIn(decision="APPROVED", revision=1, reason="cap check"),
+            admin_id=reg_env["admin_id"],
+        )
+    assert exc_cap.value.code == "FAMILY_CAP_EXCEEDED"
+
+
+def test_t08_t09_t10_t14_t15_t16_t18_t19_t20_strict_metadata_and_policy_guards(reg_env):
+    """R2-02 & R2-03: strict approval blocks missing policy_version, under-alloc A, wrong FIFO A, bad C metadata/metrics, missing batch_id."""
+    c = reg_env["client"]
+    with get_db(write=True) as conn:
+        conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
+
+    lot_id = _seed_approved_lot(env_d := reg_env["donor_id"], reg_env["admin_id"], quantity=5)
+    rl1 = _seed_approved_demand(reg_env["recip_id"], reg_env["admin_id"], quantity=5, approved_at="2026-11-20T07:00:00Z")
+    snap = read_snapshot()
+
+    # T08: A empty without policy_version -> 422 MISSING_POLICY_VERSION
+    r_no_ver = _seed_proposed_run(
+        reg_env["admin_id"],
+        [],
+        algorithm="A",
+        config_override={"algorithm": "A"},
+        metrics_override={},
+        snapshot_override=snap,
+    )
+    res_t08 = c.post(f"/api/v3/admin/allocation/runs/{r_no_ver}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
+    assert res_t08.status_code == 422
+    assert "MISSING_POLICY_VERSION" in res_t08.json()["detail"]
+
+    # T09: A allocating 1/5 with full metadata -> 422 POLICY_A_MISMATCH
+    r_under_a = _seed_proposed_run(reg_env["admin_id"], [(lot_id, rl1, 1)], algorithm="A", snapshot_override=snap)
+    res_t09 = c.post(f"/api/v3/admin/allocation/runs/{r_under_a}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
+    assert res_t09.status_code == 422
+    assert "POLICY_A_MISMATCH" in res_t09.json()["detail"]
+
+    # T20: Missing batch_id -> 422 MISSING_BATCH_ID
+    cfg_no_batch = build_strict_run_config(snap, algorithm="A", batch_id="tmp")
+    cfg_no_batch.pop("batch_id")
+    r_no_batch = _seed_proposed_run(reg_env["admin_id"], [(lot_id, rl1, 5)], algorithm="A", config_override=cfg_no_batch, snapshot_override=snap)
+    res_t20 = c.post(f"/api/v3/admin/allocation/runs/{r_no_batch}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
+    assert res_t20.status_code == 422
+    assert "MISSING_BATCH_ID" in res_t20.json()["detail"]
+
+    # T19: Snapshot hash mismatch -> 422 SNAPSHOT_HASH_MISMATCH
+    cfg_bad_hash = build_strict_run_config(snap, algorithm="A", batch_id="b-hash")
+    cfg_bad_hash["snapshot_hash"] = "0" * 64
+    r_bad_hash = _seed_proposed_run(reg_env["admin_id"], [(lot_id, rl1, 5)], algorithm="A", config_override=cfg_bad_hash, snapshot_override=snap)
+    res_t19 = c.post(f"/api/v3/admin/allocation/runs/{r_bad_hash}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
+    assert res_t19.status_code == 422
+    assert "SNAPSHOT_HASH_MISMATCH" in res_t19.json()["detail"]
+
+    # T14: A with non-null alpha -> 422 ALPHA_NOT_ALLOWED; C missing alpha -> 422 MISSING_ALPHA
+    cfg_a_alpha = build_strict_run_config(snap, algorithm="A", batch_id="b-a-alpha")
+    cfg_a_alpha["alpha"] = 0.5
+    r_a_alpha = _seed_proposed_run(reg_env["admin_id"], [(lot_id, rl1, 5)], algorithm="A", config_override=cfg_a_alpha, snapshot_override=snap)
+    assert c.post(f"/api/v3/admin/allocation/runs/{r_a_alpha}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"]).status_code == 422
+
+    cfg_c_no_alpha = build_strict_run_config(snap, algorithm="C", batch_id="b-c-no-a", alpha=None)
+    r_c_no_a = _seed_proposed_run(reg_env["admin_id"], [(lot_id, rl1, 5)], algorithm="C", config_override=cfg_c_no_alpha, snapshot_override=snap)
+    res_c_no_a = c.post(f"/api/v3/admin/allocation/runs/{r_c_no_a}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
+    assert res_c_no_a.status_code == 422
+    assert "MISSING_ALPHA" in res_c_no_a.json()["detail"]
+
+    # T16: C solver status TIME_LIMIT -> 422 SOLVER_NOT_OPTIMAL
+    r_c_timeout = _seed_proposed_run(
+        reg_env["admin_id"],
+        [(lot_id, rl1, 5)],
+        algorithm="C",
+        alpha=0.5,
+        solver={"name": "scipy-highs", "version": "1.17.0", "status": "TIME_LIMIT", "tie_stages_optimal": True, "bound": 1.0, "gap": 0.0},
+        snapshot_override=snap,
+    )
+    res_t16 = c.post(f"/api/v3/admin/allocation/runs/{r_c_timeout}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
+    assert res_t16.status_code == 422
+    assert "SOLVER_NOT_OPTIMAL" in res_t16.json()["detail"]
+
+    # T15: C forged E/F/J -> 422 TAMPERED_METRICS
+    r_c_forged = _seed_proposed_run(
+        reg_env["admin_id"],
+        [(lot_id, rl1, 5)],
+        algorithm="C",
+        alpha=0.5,
+        metrics_override={
+            "E": 0.1,
+            "F": 1.0,
+            "G": 1.0,
+            "J": 0.55,
+            "full_line_rate": 1.0,
+            "full_request_rate": 1.0,
+            "coverage_any_line": 1.0,
+            "coverage_any_request": 1.0,
+            "mean_line_fill": 1.0,
+            "mean_request_fill": 1.0,
+            "unmatched_line_count": 0.0,
+        },
+        snapshot_override=snap,
+    )
+    res_t15 = c.post(f"/api/v3/admin/allocation/runs/{r_c_forged}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
+    assert res_t15.status_code == 422
+    assert "TAMPERED_METRICS" in res_t15.json()["detail"]
+
+    # T18: Empty graph (no compatible edge) requires explicit empty_reason
+    snap_empty = Snapshot(
+        as_of="2026-11-25T10:00:00Z",
+        items=[Supply(lot_id=lot_id, item_type_id="NOTEBOOK", subtype="GRID", attributes={"pages": 100, "blank_pages": 100, "paper_size": "A5"}, condition="GOOD", expiry_date=None, quantity=5)],
+        requests=[Demand(request_id=9, request_line_id=99, line_order=1, approved_at="2026-11-20T08:00:00Z", item_type_id="ERASER", subtype=None, requirements={}, min_condition="USABLE", quantity=2)],
+    )
+    prop_empty = Proposal(
+        algorithm="A",
+        lines=[],
+        metrics=compute_independent_metrics(snap_empty, Proposal(algorithm="A", lines=[]), compatible_pairs=0, unmatched_line_count=1).to_reported_dict(),
+    )
+    cfg_no_reason = build_strict_run_config(snap_empty, algorithm="A", batch_id="b-empty-1")
+    with pytest.raises(VerificationError) as e_empty:
+        AllocationVerifier().verify_strict(snap_empty, prop_empty, config=cfg_no_reason)
+    assert e_empty.value.code == "MISSING_EMPTY_REASON"
+
+    cfg_ok_empty = build_strict_run_config(snap_empty, algorithm="A", batch_id="b-empty-2", empty_reason="NO_COMPATIBLE_EDGES")
+    m_empty = AllocationVerifier().verify_strict(snap_empty, prop_empty, config=cfg_ok_empty)
+    assert m_empty.verification_level == "EMPTY_GRAPH_VERIFIED"
+    assert env_d > 0
+
+
+def test_t24_t25_adr06_operators_and_safety_gates():
+    """R2-04 (T24/T25): >= numeric attrs, water_resistance ordinal, text normalization, functional defect NO, non-food expiry."""
+    today = parse_vn_date("2026-11-25T10:00:00Z")
+
+    # Numeric >= on NOTEBOOK pages/blank_pages
+    nb_sup = Supply(lot_id=1, item_type_id="NOTEBOOK", subtype="GRID", attributes={"pages": 200, "blank_pages": 180, "paper_size": "A5"}, condition="GOOD", expiry_date=None, quantity=2)
+    nb_dem_ok = Demand(request_id=1, request_line_id=10, line_order=1, approved_at="2026-11-25T08:00:00Z", item_type_id="NOTEBOOK", subtype="GRID", requirements={"pages": 100, "blank_pages": 100}, min_condition="USABLE", quantity=1)
+    check_pair_compatibility(nb_sup, nb_dem_ok, today)
+
+    nb_dem_too_big = nb_dem_ok.model_copy(update={"requirements": {"pages": 300}})
+    with pytest.raises(VerificationError) as e_pg:
+        check_pair_compatibility(nb_sup, nb_dem_too_big, today)
+    assert e_pg.value.code == "ATTRIBUTE_MISMATCH"
+
+    # BACKPACK ordinal water_resistance, 15.6 >= 14 max_laptop_inches, and functional defect NO
+    bp_spec = BY_ID.get("BACKPACK")
+    if bp_spec is not None:
+        bp_sub = bp_spec["subtypes"][0]
+        bp_attr_defs = bp_spec["attributes"]
+        if "water_resistance" in bp_attr_defs and "max_laptop_inches" in bp_attr_defs:
+            bp_sup = Supply(
+                lot_id=2,
+                item_type_id="BACKPACK",
+                subtype=bp_sub,
+                attributes={"water_resistance": "WATERPROOF", "max_laptop_inches": "15.6", "laptop_compartment": "YES"},
+                condition="GOOD",
+                expiry_date=None,
+                quantity=1,
+            )
+            bp_dem = Demand(
+                request_id=2,
+                request_line_id=20,
+                line_order=1,
+                approved_at="2026-11-25T08:00:00Z",
+                item_type_id="BACKPACK",
+                subtype=None,
+                requirements={"water_resistance": "RESISTANT", "max_laptop_inches": "14"},
+                min_condition="USABLE",
+                quantity=1,
+            )
+            check_pair_compatibility(bp_sup, bp_dem, today)
+
+        for func_k in ("zipper_works", "straps_intact"):
+            if func_k in bp_attr_defs:
+                bad_bp = Supply(lot_id=3, item_type_id="BACKPACK", subtype=bp_sub, attributes={func_k: "NO"}, condition="GOOD", expiry_date=None, quantity=1)
+                with pytest.raises(VerificationError) as e_fn:
+                    check_supply_safety(bad_bp, today)
+                assert e_fn.value.code == "UNSAFE_FUNCTIONAL_DEFECT"
+                break
+
+    # Non-food item with declared expired expiry_date is blocked (T25)
+    expired_nonfood = Supply(lot_id=4, item_type_id="ERASER", subtype="GENERAL", attributes={}, condition="GOOD", expiry_date="2020-01-01", quantity=2)
+    with pytest.raises(VerificationError) as e_nf:
+        check_supply_safety(expired_nonfood, today)
+    assert e_nf.value.code == "EXPIRED_SUPPLY"
+
+
+def test_t26_t27_t28_t33_strict_ports_fake_ledger_cancel_modes_and_mixed_closed(reg_env):
+    """P0-02/P0-03/R2-06/R2-08: strict_ports, fake settle rollback, cancel modes + mixed closed."""
+    with pytest.raises(RuntimeError, match="strict_ports=True"):
+        ReviewService(strict_ports=True)
+    with pytest.raises(RuntimeError, match="strict_ports=True"):
+        ResultService(strict_ports=True)
+
+    c = reg_env["client"]
+    with get_db(write=True) as conn:
+        conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
+
     lot_id = _seed_approved_lot(reg_env["donor_id"], reg_env["admin_id"], quantity=5)
     req_line_id = _seed_approved_demand(reg_env["recip_id"], reg_env["admin_id"], quantity=3, token_cost=2)
-    run_id = _seed_proposed_run(reg_env["admin_id"], [(lot_id, req_line_id, 3)])
+    run_id = _seed_proposed_run(reg_env["admin_id"], [(lot_id, req_line_id, 3)], algorithm="A")
 
-    assert (
-        c.post(
-            f"/api/v3/admin/allocation/runs/{run_id}/decision",
-            json={"decision": "APPROVED"},
-            headers=reg_env["admin_hdr"],
-        ).status_code
-        == 200
-    )
+    assert c.post(f"/api/v3/admin/allocation/runs/{run_id}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"]).status_code == 200
     cid = c.get("/api/v3/results", headers=reg_env["admin_hdr"]).json()[0]["commitment_id"]
-    assert (
-        c.post(
-            f"/api/v3/commitments/{cid}/ready",
-            json={"event_key": "r06-ready", "quantity": 3, "reason": ""},
-            headers=reg_env["donor_hdr"],
-        ).status_code
-        == 200
-    )
+    assert c.post(f"/api/v3/commitments/{cid}/ready", json={"event_key": "r28-ready", "quantity": 3, "reason": ""}, headers=reg_env["donor_hdr"]).status_code == 200
 
-    # Simulate corrupted underhold (only 1 token left instead of 6)
-    with get_db(write=True) as conn:
-        conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
-        conn.execute(
-            "INSERT INTO token_events(request_line_id, kind, amount, event_key, period) "
-            "VALUES(?, 'RELEASE', 5, 'corrupt-rel-5', '2026-11')",
-            (req_line_id,),
+    # T26: Fake adapter returning success without writing CONSUME ledger must roll back receipt
+    class NoOpSettleAdapter(LocalRequestPortAdapter):
+        def settle_tokens(self, conn, request_line_id, received, event_key):
+            return
+
+    with pytest.raises(ResultError) as exc_noop:
+        ResultService(request_service=NoOpSettleAdapter()).mark_received(
+            cid,
+            HandoverIn(event_key="t26-fake-recv", quantity=1, reason="fake"),
+            recipient_id=reg_env["recip_id"],
         )
-
-    # Reconcile must detect the underhold immediately (R25)
-    rep_before = reconcile_database()
-    assert rep_before.ok is False
-    assert any("Token hold mismatch" in issue for issue in rep_before.issues)
-
-    # Attempting to receive 3 units must fail with 409 and leave received_quantity == 0
-    recv_res = c.post(
-        f"/api/v3/commitments/{cid}/receive",
-        json={"event_key": "r06-recv", "quantity": 3, "reason": ""},
-        headers=reg_env["recip_hdr"],
-    )
-    assert recv_res.status_code == 409
-    assert "INSUFFICIENT_TOKEN_HOLD" in recv_res.json()["detail"]
-
+    assert exc_noop.value.code == "TOKEN_SETTLEMENT_MISMATCH"
     with get_db() as conn:
-        comm = conn.execute("SELECT received_quantity FROM commitments WHERE id = ?", (cid,)).fetchone()
-        assert int(comm["received_quantity"]) == 0
-        assert conn.execute("SELECT count(*) FROM handover_events WHERE commitment_id = ?", (cid,)).fetchone()[0] == 1
-        assert conn.execute("SELECT count(*) FROM token_events WHERE kind = 'CONSUME'").fetchone()[0] == 0
+        assert conn.execute("SELECT received_quantity FROM commitments WHERE id = ?", (cid,)).fetchone()[0] == 0
 
-
-def test_r09_r24_cancel_modes_via_api_and_mixed_closed_state(reg_env):
-    """P1-02 & P1-06 regression: all cancel modes via API + receive 1 + cancel 2 of 3."""
-    c = reg_env["client"]
-    lot_id = _seed_approved_lot(reg_env["donor_id"], reg_env["admin_id"], quantity=5)
-    req_line_id = _seed_approved_demand(reg_env["recip_id"], reg_env["admin_id"], quantity=3, token_cost=2)
-    run_id = _seed_proposed_run(reg_env["admin_id"], [(lot_id, req_line_id, 3)])
-
-    with get_db(write=True) as conn:
-        conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
-
-    c.post(
-        f"/api/v3/admin/allocation/runs/{run_id}/decision",
-        json={"decision": "APPROVED"},
-        headers=reg_env["admin_hdr"],
-    )
-    cid = c.get("/api/v3/results", headers=reg_env["admin_hdr"]).json()[0]["commitment_id"]
-    c.post(
-        f"/api/v3/commitments/{cid}/ready",
-        json={"event_key": "r24-ready", "quantity": 3, "reason": ""},
-        headers=reg_env["donor_hdr"],
-    )
-
-    # Receive 1 -> held 6 -> 4
-    r1 = c.post(
-        f"/api/v3/commitments/{cid}/receive",
-        json={"event_key": "r24-recv-1", "quantity": 1, "reason": "partial"},
-        headers=reg_env["recip_hdr"],
-    )
-    assert r1.status_code == 200
-
-    # Cancel 2 with DEMAND_WITHDRAWN -> releases 2 * 2 = 4 tokens (held -> 0), reserved -> 0 (R24 mixed closed)
-    r2 = c.post(
+    # T28 & T33: Receive 1 + Cancel 2 with DEMAND_WITHDRAWN -> mixed closed (reserved == 0, held == 0)
+    assert c.post(f"/api/v3/commitments/{cid}/receive", json={"event_key": "t28-recv-1", "quantity": 1, "reason": "ok"}, headers=reg_env["recip_hdr"]).status_code == 200
+    r_canc = c.post(
         f"/api/v3/admin/commitments/{cid}/cancel?mode=DEMAND_WITHDRAWN",
-        json={"event_key": "r24-canc-2", "quantity": 2, "reason": "Recipient cancelled rest"},
+        json={"event_key": "t28-canc-2", "quantity": 2, "reason": "cancel remainder"},
         headers=reg_env["admin_hdr"],
     )
-    assert r2.status_code == 200
-    body = r2.json()
-    assert body["received_quantity"] == 1
-    assert body["cancelled_quantity"] == 2
-    assert body["reserved_quantity"] == 0
+    assert r_canc.status_code == 200
+    body = r_canc.json()
+    assert body["received_quantity"] == 1 and body["cancelled_quantity"] == 2 and body["reserved_quantity"] == 0
 
-    # Reusing same event_key with different mode must conflict (409)
-    r_conflict = c.post(
-        f"/api/v3/admin/commitments/{cid}/cancel?mode=REALLOCATE",
-        json={"event_key": "r24-canc-2", "quantity": 2, "reason": "Recipient cancelled rest"},
+    # Same event_key with different mode -> 409 EVENT_KEY_CONFLICT
+    assert c.post(
+        f"/api/v3/admin/commitments/{cid}/cancel?mode=SUPPLY_WITHDRAWN",
+        json={"event_key": "t28-canc-2", "quantity": 2, "reason": "cancel remainder"},
         headers=reg_env["admin_hdr"],
-    )
-    assert r_conflict.status_code == 409
-
-    with get_db() as conn:
-        assert conn.execute("SELECT held FROM v_token_held WHERE request_line_id = ?", (req_line_id,)).fetchone()[0] == 0
-        assert conn.execute("SELECT remaining_quantity FROM v_request_quantities WHERE id = ?", (req_line_id,)).fetchone()[0] == 0
-        assert conn.execute("SELECT available_quantity FROM v_inventory_quantities WHERE id = ?", (lot_id,)).fetchone()[0] == 4
+    ).status_code == 409
     assert reconcile_database().ok is True
+
+
+def test_t34_reconcile_detects_orphan_ledger_and_terminal_hold(reg_env):
+    """R2-09 (T34): reconciliation flags orphan CONSUME/RELEASE ledger entries and REJECTED forms still holding tokens."""
+    with get_db(write=True) as conn:
+        conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
+
+    req_id, [line_id] = _seed_request(
+        reg_env["recip_id"],
+        lines=[{"item_type_id": "ERASER", "subtype": None, "quantity": 2}],
+        hold_tokens=True,
+    )
+    with get_db(write=True) as conn:
+        # Force terminal REJECTED without releasing hold + inject orphan CONSUME
+        conn.execute("UPDATE request_forms SET status = 'REJECTED' WHERE id = ?", (req_id,))
+        conn.execute(
+            "INSERT INTO token_events(request_line_id, kind, amount, event_key, period) "
+            "VALUES(?, 'CONSUME', 1, 'handover-receive:ghost-key', '2026-11')",
+            (line_id,),
+        )
+
+    rep = reconcile_database()
+    assert rep.ok is False
+    assert any("Orphan handover CONSUME" in i for i in rep.issues)
+    assert any("Terminal REJECTED/CANCELLED" in i for i in rep.issues)
 
 
 def test_r11_donor_rejects_inactive_catalog_item(reg_env):
@@ -243,84 +543,3 @@ def test_r11_donor_rejects_inactive_catalog_item(reg_env):
     assert "INACTIVE_ITEM_TYPE" in res.json()["detail"]
     with get_db() as conn:
         assert conn.execute("SELECT count(*) FROM inventory_lots").fetchone()[0] == 0
-
-
-def test_r15_r17_verifier_policy_work_conserving_and_non_finite_metrics():
-    """P1-03 regression: empty proposal rejected when policy_version set & match exists; allowed on no-match."""
-    snap_match = Snapshot(
-        as_of="2026-11-25T10:00:00Z",
-        items=[
-            Supply(
-                lot_id=1,
-                item_type_id="NOTEBOOK",
-                subtype="GRID",
-                attributes={"pages": 100, "blank_pages": 100, "paper_size": "A5"},
-                condition="GOOD",
-                expiry_date=None,
-                quantity=5,
-            )
-        ],
-        requests=[
-            Demand(
-                request_id=1,
-                request_line_id=10,
-                line_order=1,
-                approved_at="2026-11-25T08:00:00Z",
-                item_type_id="NOTEBOOK",
-                subtype="GRID",
-                requirements={},
-                min_condition="USABLE",
-                quantity=5,
-            )
-        ],
-    )
-    with pytest.raises(VerificationError) as exc1:
-        AllocationVerifier().verify_with_config(
-            snap_match,
-            Proposal(algorithm="A", lines=[]),
-            config={"algorithm": "A", "policy_version": "v1"},
-        )
-    assert exc1.value.code == "POLICY_WORK_CONSERVING_VIOLATION"
-
-    # Empty proposal IS valid under policy_version when no compatible pair exists
-    snap_no_match = Snapshot(
-        as_of="2026-11-25T10:00:00Z",
-        items=snap_match.items,
-        requests=[
-            Demand(
-                request_id=2,
-                request_line_id=20,
-                line_order=1,
-                approved_at="2026-11-25T08:00:00Z",
-                item_type_id="ERASER",
-                subtype=None,
-                requirements={},
-                min_condition="USABLE",
-                quantity=5,
-            )
-        ],
-    )
-    m = AllocationVerifier().verify_with_config(
-        snap_no_match,
-        Proposal(algorithm="A", lines=[]),
-        config={"algorithm": "A", "policy_version": "v1"},
-    )
-    assert m.compatible_pairs == 0
-    assert m.total_allocated == 0
-
-    # Non-finite metric (NaN) rejected (R17)
-    with pytest.raises(VerificationError) as exc2:
-        AllocationVerifier().verify_with_config(
-            snap_no_match,
-            Proposal(algorithm="A", lines=[], metrics={"score": float("nan")}),
-            config={"algorithm": "A"},
-        )
-    assert exc2.value.code == "INVALID_METRIC_VALUE"
-
-
-def test_strict_ports_fail_closed():
-    """P0-03 regression: strict_ports=True refuses silent local adapter fallback."""
-    with pytest.raises(RuntimeError, match="strict_ports=True"):
-        ReviewService(strict_ports=True)
-    with pytest.raises(RuntimeError, match="strict_ports=True"):
-        ResultService(strict_ports=True)

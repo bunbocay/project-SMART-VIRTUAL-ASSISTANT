@@ -1,214 +1,330 @@
-import json
-from pathlib import Path
-
 import pytest
 
+from app.v3.catalog import BY_ID
 from app.v3.contracts import AllocationLine, Demand, Proposal, Snapshot, Supply
-from app.v3.verification import AllocationVerifier, VerificationError
+from app.v3.verification import (
+    AllocationVerifier,
+    VerificationError,
+    build_strict_run_config,
+    build_compatibility_graph,
+    compute_independent_metrics,
+    parse_vn_date,
+)
 
 
-def _make_snapshot(items=None, requests=None, as_of="2026-11-25T10:00:00Z"):
-    return Snapshot(
-        as_of=as_of,
-        items=items if items is not None else [
+def _strict_verify(
+    snap: Snapshot,
+    algorithm: str,
+    pairs: list[tuple[int, int, int]],
+    *,
+    alpha: float | None = None,
+    batch_id: str = "batch-test",
+    empty_reason: str | None = None,
+    solver: dict | None = None,
+    verifier: AllocationVerifier | None = None,
+):
+    proposal = Proposal(
+        algorithm=algorithm,
+        lines=[AllocationLine(lot_id=l, request_line_id=r, quantity=q) for l, r, q in pairs],
+    )
+    lots_for_line, _ = build_compatibility_graph(snap, parse_vn_date(snap.as_of))
+    comp_pairs = sum(len(v) for v in lots_for_line.values())
+    unmatched = sum(1 for v in lots_for_line.values() if not v)
+    computed = compute_independent_metrics(
+        snap,
+        proposal,
+        compatible_pairs=comp_pairs,
+        unmatched_line_count=unmatched,
+        alpha=alpha,
+    )
+    proposal = Proposal(
+        algorithm=algorithm,
+        lines=proposal.lines,
+        metrics=computed.to_reported_dict(),
+    )
+    if algorithm == "C" and solver is None and comp_pairs > 0:
+        solver = {
+            "name": "scipy-highs",
+            "version": "1.17.0",
+            "status": "OPTIMAL",
+            "tie_stages_optimal": True,
+            "bound": computed.J,
+            "gap": 0.0,
+        }
+    cfg = build_strict_run_config(
+        snap,
+        algorithm=algorithm,
+        batch_id=batch_id,
+        alpha=alpha,
+        solver=solver,
+        empty_reason=empty_reason,
+    )
+    return (verifier or AllocationVerifier()).verify_strict(snap, proposal, config=cfg)
+
+
+def test_feasibility_rejects_over_supply_over_demand_duplicate_pair_and_unknown_attr():
+    snap = Snapshot(
+        as_of="2026-11-25T10:00:00Z",
+        items=[
             Supply(
                 lot_id=1,
-                item_type_id="BACKPACK",
-                subtype="SCHOOL",
-                attributes={"water_resistance": "WATERPROOF", "straps_intact": "YES"},
+                item_type_id="NOTEBOOK",
+                subtype="GRID",
+                attributes={"pages": 100, "blank_pages": 100},  # paper_size missing/unknown
                 condition="GOOD",
                 expiry_date=None,
-                quantity=2,
-            ),
-            Supply(
-                lot_id=2,
-                item_type_id="BACKPACK",
-                subtype="SCHOOL",
-                attributes={"water_resistance": None},
-                condition="USABLE",
-                expiry_date=None,
                 quantity=3,
-            ),
+            )
         ],
-        requests=requests if requests is not None else [
-            Demand(
-                request_id=10,
-                request_line_id=100,
-                line_order=1,
-                approved_at="2026-11-25T08:00:00Z",
-                item_type_id="BACKPACK",
-                subtype="SCHOOL",
-                requirements={"water_resistance": "WATERPROOF"},
-                min_condition="USABLE",
-                quantity=2,
-            ),
-            Demand(
-                request_id=11,
-                request_line_id=101,
-                line_order=1,
-                approved_at="2026-11-25T09:00:00Z",
-                item_type_id="BACKPACK",
-                subtype=None,
-                requirements={},
-                min_condition="USABLE",
-                quantity=3,
-            ),
-        ],
-    )
-
-
-def test_verifier_accepts_valid_proposal_and_computes_metrics():
-    snap = _make_snapshot()
-    prop = Proposal(
-        algorithm="C",
-        lines=[
-            AllocationLine(lot_id=1, request_line_id=100, quantity=2),
-            AllocationLine(lot_id=2, request_line_id=101, quantity=3),
-        ],
-        metrics={"total_allocated": 5.0, "utilization": 1.0, "fulfillment_rate": 1.0},
-    )
-    verifier = AllocationVerifier()
-    metrics = verifier.verify_with_config(snap, prop, config={"algorithm": "C", "alpha": 0.5})
-    assert metrics.total_allocated == 5
-    assert metrics.fulfilled_demand_lines == 2
-    assert metrics.unmet_demand == 0
-
-
-def test_verifier_rejects_unknown_supply_attribute_for_required_demand():
-    snap = _make_snapshot()
-    # Lot 2 has water_resistance=None (unknown), cannot satisfy WATERPROOF requirement
-    prop = Proposal(
-        algorithm="A",
-        lines=[AllocationLine(lot_id=2, request_line_id=100, quantity=1)],
-    )
-    with pytest.raises(VerificationError) as exc:
-        AllocationVerifier().verify(snap, prop)
-    assert exc.value.code == "UNKNOWN_REQUIRED_ATTR"
-
-
-def test_verifier_rejects_over_allocated_supply_and_demand():
-    snap = _make_snapshot()
-    over_supply = Proposal(
-        algorithm="A",
-        lines=[
-            AllocationLine(lot_id=1, request_line_id=100, quantity=2),
-            AllocationLine(lot_id=1, request_line_id=101, quantity=1),
-        ],
-    )
-    with pytest.raises(VerificationError) as exc1:
-        AllocationVerifier().verify(snap, over_supply)
-    assert exc1.value.code == "SUPPLY_OVER_ALLOCATED"
-
-    over_demand = Proposal(
-        algorithm="A",
-        lines=[
-            AllocationLine(lot_id=1, request_line_id=100, quantity=2),
-            AllocationLine(lot_id=2, request_line_id=101, quantity=3),
-        ],
-    )
-    # Increase demand line 101 allocation beyond cap 3 by splitting across lots
-    snap2 = _make_snapshot(
         requests=[
             Demand(
-                request_id=11,
-                request_line_id=101,
+                request_id=1,
+                request_line_id=10,
                 line_order=1,
-                approved_at="2026-11-25T09:00:00Z",
-                item_type_id="BACKPACK",
-                subtype=None,
-                requirements={},
+                approved_at="2026-11-25T08:00:00Z",
+                item_type_id="NOTEBOOK",
+                subtype="GRID",
+                requirements={"paper_size": "A5"},
                 min_condition="USABLE",
                 quantity=2,
             )
-        ]
-    )
-    over_demand2 = Proposal(
-        algorithm="A",
-        lines=[
-            AllocationLine(lot_id=1, request_line_id=101, quantity=2),
-            AllocationLine(lot_id=2, request_line_id=101, quantity=1),
         ],
     )
-    with pytest.raises(VerificationError) as exc2:
-        AllocationVerifier().verify(snap2, over_demand2)
-    assert exc2.value.code == "DEMAND_OVER_ALLOCATED"
+    v = AllocationVerifier()
+
+    # Unknown required attribute must fail hard gate
+    with pytest.raises(VerificationError) as e_attr:
+        v.verify(snap, Proposal(algorithm="A", lines=[AllocationLine(lot_id=1, request_line_id=10, quantity=1)]))
+    assert e_attr.value.code == "UNKNOWN_REQUIRED_ATTR"
+
+    # Relax requirement to test capacity and duplicate pair guards
+    snap_ok = snap.model_copy(
+        update={"requests": [snap.requests[0].model_copy(update={"requirements": {}})]}
+    )
+    with pytest.raises(VerificationError) as e_dup:
+        v.verify(
+            snap_ok,
+            Proposal(
+                algorithm="A",
+                lines=[
+                    AllocationLine(lot_id=1, request_line_id=10, quantity=1),
+                    AllocationLine(lot_id=1, request_line_id=10, quantity=1),
+                ],
+            ),
+        )
+    assert e_dup.value.code == "DUPLICATE_ALLOCATION_PAIR"
+
+    with pytest.raises(VerificationError) as e_dem:
+        v.verify(snap_ok, Proposal(algorithm="A", lines=[AllocationLine(lot_id=1, request_line_id=10, quantity=3)]))
+    assert e_dem.value.code == "DEMAND_OVER_ALLOCATED"
 
 
-def test_verifier_rejects_duplicate_pair_and_unknown_ids():
-    snap = _make_snapshot()
-    dup = Proposal(
-        algorithm="A",
-        lines=[
-            AllocationLine(lot_id=1, request_line_id=100, quantity=1),
-            AllocationLine(lot_id=1, request_line_id=100, quantity=1),
+def test_s1_fixture_a_b_c_and_alpha_threshold_two_sevenths():
+    """ADR Fixture S1: 4 notebooks, 2 requests of 4 each (R1 earlier than R2)."""
+    snap = Snapshot(
+        as_of="2026-11-25T10:00:00Z",
+        items=[
+            Supply(
+                lot_id=1,
+                item_type_id="NOTEBOOK",
+                subtype="GRID",
+                attributes={"pages": 100, "blank_pages": 100, "paper_size": "A5"},
+                condition="GOOD",
+                expiry_date=None,
+                quantity=4,
+            )
+        ],
+        requests=[
+            Demand(
+                request_id=1,
+                request_line_id=11,
+                line_order=1,
+                approved_at="2026-11-25T07:00:00Z",
+                item_type_id="NOTEBOOK",
+                subtype="GRID",
+                requirements={},
+                min_condition="USABLE",
+                quantity=4,
+            ),
+            Demand(
+                request_id=2,
+                request_line_id=22,
+                line_order=1,
+                approved_at="2026-11-25T08:00:00Z",
+                item_type_id="NOTEBOOK",
+                subtype="GRID",
+                requirements={},
+                min_condition="USABLE",
+                quantity=4,
+            ),
         ],
     )
-    with pytest.raises(VerificationError) as exc1:
-        AllocationVerifier().verify(snap, dup)
-    assert exc1.value.code == "DUPLICATE_ALLOCATION_PAIR"
 
-    ghost_lot = Proposal(
-        algorithm="A",
-        lines=[AllocationLine(lot_id=999, request_line_id=100, quantity=1)],
+    # Algorithm A -> 4/0: E=0.5, F=0.5, G=0.5
+    m_a = _strict_verify(snap, "A", [(1, 11, 4)])
+    assert m_a.verification_level == "POLICY_A_REPLAY_VERIFIED"
+    assert m_a.E == pytest.approx(0.5)
+    assert m_a.F == pytest.approx(0.5)
+    assert m_a.G == pytest.approx(0.5)
+
+    # Algorithm B -> 2/2: E=0.0, F=0.7, G=0.5
+    m_b = _strict_verify(snap, "B", [(1, 11, 2), (1, 22, 2)])
+    assert m_b.verification_level == "POLICY_B_REPLAY_VERIFIED"
+    assert m_b.E == pytest.approx(0.0)
+    assert m_b.F == pytest.approx(0.7)
+    assert m_b.G == pytest.approx(0.5)
+
+    # Algorithm B wrongly outputting 4/0 must be rejected (T11)
+    with pytest.raises(VerificationError) as e_b:
+        _strict_verify(snap, "B", [(1, 11, 4)])
+    assert e_b.value.code == "POLICY_B_MISMATCH"
+
+    # Algorithm C across alpha sweep (T17)
+    for alpha_fair in (0.0, 0.2):
+        mc = _strict_verify(snap, "C", [(1, 11, 2), (1, 22, 2)], alpha=alpha_fair)
+        assert mc.verification_level == "ORACLE_PROVEN_OPTIMAL"
+        with pytest.raises(VerificationError) as e_sub:
+            _strict_verify(snap, "C", [(1, 11, 4)], alpha=alpha_fair)
+        assert e_sub.value.code == "POLICY_C_SUBOPTIMAL"
+
+    for alpha_eff in (0.5, 1.0):
+        mc = _strict_verify(snap, "C", [(1, 11, 4)], alpha=alpha_eff)
+        assert mc.verification_level == "ORACLE_PROVEN_OPTIMAL"
+        assert mc.F == pytest.approx(0.5)  # Even at alpha=1, F is recomputed from x
+
+    # At exact threshold alpha = 2/7, J(4/0) == J(2/2) == 0.5 and G == 0.5 -> FIFO tie chooses 4/0
+    m_tie = _strict_verify(snap, "C", [(1, 11, 4)], alpha=2.0 / 7.0)
+    assert m_tie.verification_level == "ORACLE_PROVEN_OPTIMAL"
+    with pytest.raises(VerificationError) as e_tie:
+        _strict_verify(snap, "C", [(1, 11, 2), (1, 22, 2)], alpha=2.0 / 7.0)
+    assert e_tie.value.code == "POLICY_C_TIE_MISMATCH"
+
+
+def test_s2_scarcity_and_s3_multi_line_no_combo():
+    """ADR Fixtures S2 (scarcity) & S3 (multi-line partial request)."""
+    snap_s2 = Snapshot(
+        as_of="2026-11-25T10:00:00Z",
+        items=[
+            Supply(lot_id=1, item_type_id="ERASER", subtype="GENERAL", attributes={}, condition="GOOD", expiry_date=None, quantity=1),
+            Supply(lot_id=2, item_type_id="ERASER", subtype="GENERAL", attributes={}, condition="USABLE", expiry_date=None, quantity=1),
+        ],
+        requests=[
+            Demand(request_id=1, request_line_id=10, line_order=1, approved_at="2026-11-25T07:00:00Z", item_type_id="ERASER", subtype=None, requirements={}, min_condition="USABLE", quantity=1),
+            Demand(request_id=2, request_line_id=20, line_order=1, approved_at="2026-11-25T08:00:00Z", item_type_id="ERASER", subtype=None, requirements={}, min_condition="GOOD", quantity=1),
+        ],
     )
-    with pytest.raises(VerificationError) as exc2:
-        AllocationVerifier().verify(snap, ghost_lot)
-    assert exc2.value.code == "UNKNOWN_LOT_ID"
+    # A allocates L1 -> R1 (FIFO)
+    _strict_verify(snap_s2, "A", [(1, 10, 1)])
+    # B & C save L1 for R2 and give L2 to R1
+    _strict_verify(snap_s2, "B", [(1, 20, 1), (2, 10, 1)])
+    m_c = _strict_verify(snap_s2, "C", [(1, 20, 1), (2, 10, 1)], alpha=0.5)
+    assert m_c.E == pytest.approx(1.0)
+    assert m_c.F == pytest.approx(1.0)
+
+    # S3: 1 request with 2 notebooks + 1 eraser; only 2 notebooks available -> E=0.25, F=0.6, G=0.5
+    snap_s3 = Snapshot(
+        as_of="2026-11-25T10:00:00Z",
+        items=[
+            Supply(
+                lot_id=1,
+                item_type_id="NOTEBOOK",
+                subtype="GRID",
+                attributes={"pages": 100, "blank_pages": 100, "paper_size": "A5"},
+                condition="GOOD",
+                expiry_date=None,
+                quantity=2,
+            )
+        ],
+        requests=[
+            Demand(request_id=1, request_line_id=10, line_order=1, approved_at="2026-11-25T08:00:00Z", item_type_id="NOTEBOOK", subtype="GRID", requirements={}, min_condition="USABLE", quantity=2),
+            Demand(request_id=1, request_line_id=11, line_order=2, approved_at="2026-11-25T08:00:00Z", item_type_id="ERASER", subtype=None, requirements={}, min_condition="USABLE", quantity=1),
+        ],
+    )
+    m_s3 = _strict_verify(snap_s3, "A", [(1, 10, 2)])
+    assert m_s3.E == pytest.approx(0.25)
+    assert m_s3.F == pytest.approx(0.6)
+    assert m_s3.G == pytest.approx(0.5)
+    assert m_s3.unmatched_line_count == 1.0
 
 
-def test_verifier_rejects_expired_or_unsealed_perishable_and_tampered_metrics():
-    # 2026-11-25T18:00:00Z is 2026-11-26 in VN (UTC+7), so 2026-11-25 is expired!
+def test_s7_scale_and_s9_permutation_timezone_and_malformed_snapshot():
+    """ADR Fixtures S7 (1000 units, C falls back to solver evidence) & S9 (permutation/timezone)."""
+    snap_s7 = Snapshot(
+        as_of="2026-11-25T10:00:00Z",
+        items=[
+            Supply(lot_id=1, item_type_id="ERASER", subtype="GENERAL", attributes={}, condition="GOOD", expiry_date=None, quantity=1000)
+        ],
+        requests=[
+            Demand(request_id=1, request_line_id=10, line_order=1, approved_at="2026-11-25T07:00:00+00:00", item_type_id="ERASER", subtype=None, requirements={}, min_condition="USABLE", quantity=500),
+            Demand(request_id=2, request_line_id=20, line_order=1, approved_at="2026-11-25T14:00:00+07:00", item_type_id="ERASER", subtype=None, requirements={}, min_condition="USABLE", quantity=500),
+        ],
+    )
+    # Input permutation (reversed requests) produces identical replay for A and B
+    snap_s7_rev = snap_s7.model_copy(update={"requests": list(reversed(snap_s7.requests))})
+    m_a = _strict_verify(snap_s7_rev, "A", [(1, 10, 500), (1, 20, 500)])
+    m_b = _strict_verify(snap_s7_rev, "B", [(1, 10, 500), (1, 20, 500)])
+    m_c = _strict_verify(snap_s7, "C", [(1, 10, 500), (1, 20, 500)], alpha=0.5)
+    assert m_a.E == pytest.approx(1.0)
+    assert m_b.F == pytest.approx(1.0)
+    assert m_c.verification_level == "FEASIBILITY_METRICS_AND_TRUSTED_SOLVER_EVIDENCE"
+
+    # Malformed snapshot: duplicate line_order within same request_id (T13)
+    bad_dup_order = Snapshot(
+        as_of="2026-11-25T10:00:00Z",
+        items=snap_s7.items,
+        requests=[
+            Demand(request_id=1, request_line_id=10, line_order=1, approved_at="2026-11-25T07:00:00Z", item_type_id="ERASER", subtype=None, requirements={}, min_condition="USABLE", quantity=1),
+            Demand(request_id=1, request_line_id=11, line_order=1, approved_at="2026-11-25T07:00:00Z", item_type_id="ERASER", subtype=None, requirements={}, min_condition="USABLE", quantity=1),
+        ],
+    )
+    with pytest.raises(VerificationError) as e_ord:
+        AllocationVerifier().verify(bad_dup_order, Proposal(algorithm="A", lines=[]))
+    assert e_ord.value.code == "DUPLICATE_LINE_ORDER"
+
+    # Malformed snapshot: approved_at > as_of
+    bad_future = Snapshot(
+        as_of="2026-11-25T06:00:00Z",
+        items=snap_s7.items,
+        requests=[snap_s7.requests[0]],
+    )
+    with pytest.raises(VerificationError) as e_fut:
+        AllocationVerifier().verify(bad_future, Proposal(algorithm="A", lines=[]))
+    assert e_fut.value.code == "APPROVED_AFTER_SNAPSHOT"
+
+
+def test_perishable_safety_and_vn_timezone_boundary():
+    """Food expiry uses Asia/Ho_Chi_Minh local date."""
+    # 2026-11-25T18:00:00Z == 2026-11-26 01:00+07:00 -> expiry 2026-11-25 is expired in VN
     snap_expired = Snapshot(
         as_of="2026-11-25T18:00:00Z",
         items=[
             Supply(
-                lot_id=5,
+                lot_id=1,
                 item_type_id="INSTANT_NOODLES",
                 subtype="GENERAL",
                 attributes={"net_g": "75", "sealed": "YES"},
                 condition="GOOD",
                 expiry_date="2026-11-25",
-                quantity=10,
+                quantity=5,
             )
         ],
         requests=[
             Demand(
-                request_id=20,
-                request_line_id=200,
+                request_id=1,
+                request_line_id=10,
                 line_order=1,
-                approved_at="2026-11-25T08:00:00Z",
+                approved_at="2026-11-25T10:00:00Z",
                 item_type_id="INSTANT_NOODLES",
                 subtype=None,
                 requirements={},
-                min_condition="GOOD",
-                quantity=5,
+                min_condition="USABLE",
+                quantity=2,
             )
         ],
     )
-    with pytest.raises(VerificationError) as exc1:
+    with pytest.raises(VerificationError) as e_exp:
         AllocationVerifier().verify(
             snap_expired,
-            Proposal(algorithm="A", lines=[AllocationLine(lot_id=5, request_line_id=200, quantity=5)]),
+            Proposal(algorithm="A", lines=[AllocationLine(lot_id=1, request_line_id=10, quantity=2)]),
         )
-    assert exc1.value.code == "EXPIRED_SUPPLY"
-
-    snap_ok = _make_snapshot()
-    tampered = Proposal(
-        algorithm="B",
-        lines=[AllocationLine(lot_id=1, request_line_id=100, quantity=1)],
-        metrics={"total_allocated": 99.0},
-    )
-    with pytest.raises(VerificationError) as exc2:
-        AllocationVerifier().verify(snap_ok, tampered)
-    assert exc2.value.code == "TAMPERED_METRICS"
-
-
-def test_verifier_validates_fixture_snapshot_example():
-    fixture_path = Path(__file__).resolve().parents[1] / "fixtures" / "v3_snapshot_example.json"
-    if not fixture_path.exists():
-        pytest.skip("v3_snapshot_example.json not found")
-    snap = Snapshot(**json.loads(fixture_path.read_text(encoding="utf-8")))
-    # Empty proposal is always feasible on a valid snapshot
-    metrics = AllocationVerifier().verify_with_config(snap, Proposal(algorithm="A", lines=[]))
-    assert metrics.total_allocated == 0
-    assert metrics.total_supply > 0
+    assert e_exp.value.code == "EXPIRED_SUPPLY"

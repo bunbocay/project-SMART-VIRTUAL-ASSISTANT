@@ -7,10 +7,16 @@ from fastapi.testclient import TestClient
 
 import app.v3.database as db_mod
 from app.v3.auth import create_admin, utc
-from app.v3.contracts import DecisionIn
+from app.v3.contracts import AllocationLine, DecisionIn, Proposal
 from app.v3.database import get_db
 from app.v3.result_service import ResultService, reconcile_database
 from app.v3.snapshot import read_snapshot
+from app.v3.verification import (
+    build_compatibility_graph,
+    build_strict_run_config,
+    compute_independent_metrics,
+    parse_vn_date,
+)
 from main import app
 
 
@@ -25,7 +31,7 @@ def test_fresh_and_existing_db_initialization_and_reconciliation(tmp_path, monke
     assert rep_fresh.schema_version == 3
     assert rep_fresh.issues == []
 
-    # Activate test token policy in this isolated test DB
+    # Activate test token policy in isolated DB
     with get_db(write=True) as conn:
         conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
 
@@ -47,6 +53,7 @@ def test_fresh_and_existing_db_initialization_and_reconciliation(tmp_path, monke
 
     now = utc()
     with get_db(write=True) as conn:
+        eraser_cost = int(conn.execute("SELECT token_cost FROM item_types WHERE id = 'ERASER'").fetchone()[0])
         df_id = int(
             conn.execute(
                 "INSERT INTO donation_forms(donor_id, status, revision) VALUES(?, 'PENDING_REVIEW', 1)",
@@ -89,14 +96,14 @@ def test_fresh_and_existing_db_initialization_and_reconciliation(tmp_path, monke
             conn.execute(
                 "INSERT INTO request_lines("
                 "request_id, line_order, item_type_id, subtype, requirements_json, min_condition, quantity, approved_quantity, token_cost"
-                ") VALUES(?, 1, 'ERASER', NULL, '{}', 'USABLE', 3, 3, 1)",
-                (rf_id,),
+                ") VALUES(?, 1, 'ERASER', NULL, '{}', 'USABLE', 3, 3, ?)",
+                (rf_id, eraser_cost),
             ).lastrowid
         )
         conn.execute(
             "INSERT INTO token_events(request_line_id, kind, amount, event_key, period) "
-            "VALUES(?, 'HOLD', 3, 'hold-rec-1', '2026-11')",
-            (rl_id,),
+            "VALUES(?, 'HOLD', ?, 'hold-rec-1', '2026-11')",
+            (rl_id, 3 * eraser_cost),
         )
         conn.execute(
             "INSERT INTO review_records(request_id, revision, admin_id, source, decision, reason) "
@@ -104,19 +111,29 @@ def test_fresh_and_existing_db_initialization_and_reconciliation(tmp_path, monke
             (rf_id, a_login["user"]["id"]),
         )
         conn.execute(
-            "UPDATE request_forms SET status='APPROVED', approved_at=?, updated_at=? WHERE id=?",
-            (now, now, rf_id),
+            "UPDATE request_forms SET status='APPROVED', approved_at='2026-11-20T08:00:00Z', updated_at=? WHERE id=?",
+            (now, rf_id),
         )
 
-    # Read snapshot outside the write transaction to avoid nested SQLite write locks
-    snap = read_snapshot().model_dump()
+    # Read snapshot outside write lock and build strict config/metrics
+    snap = read_snapshot()
+    proposal = Proposal(algorithm="A", lines=[AllocationLine(lot_id=lot_id, request_line_id=rl_id, quantity=3)])
+    lots_for_line, _ = build_compatibility_graph(snap, parse_vn_date(snap.as_of))
+    metrics = compute_independent_metrics(
+        snap,
+        proposal,
+        compatible_pairs=sum(len(v) for v in lots_for_line.values()),
+        unmatched_line_count=sum(1 for v in lots_for_line.values() if not v),
+    ).to_reported_dict()
+    cfg = build_strict_run_config(snap, algorithm="A", batch_id="batch-rec-1")
+
     with get_db(write=True) as conn:
         run_id = int(
             conn.execute(
                 "INSERT INTO allocation_runs("
                 "algorithm, status, snapshot_json, config_json, metrics_json, triggered_by, created_by"
-                ") VALUES('A', 'PROPOSED', ?, '{\"algorithm\":\"A\"}', '{}', 'MANUAL', ?)",
-                (json.dumps(snap), a_login["user"]["id"]),
+                ") VALUES('A', 'PROPOSED', ?, ?, ?, 'MANUAL', ?)",
+                (json.dumps(snap.model_dump()), json.dumps(cfg), json.dumps(metrics), a_login["user"]["id"]),
             ).lastrowid
         )
         conn.execute(
@@ -132,7 +149,7 @@ def test_fresh_and_existing_db_initialization_and_reconciliation(tmp_path, monke
     assert rep_existing.ok is True
     assert rep_existing.issues == []
 
-    # 4. Verify /results leaks zero counterpart identity/PII fields (T27)
+    # 4. Verify /results leaks zero counterpart identity/PII fields
     res_donor = client.get(
         "/api/v3/results", headers={"Authorization": f"Bearer {d_login['access_token']}"}
     )
@@ -166,7 +183,7 @@ def test_initialize_refuses_to_overwrite_non_v3_database(tmp_path, monkeypatch):
         db_mod.initialize()
 
 
-def test_reconciliation_detects_broken_foreign_keys_and_missing_commitments(tmp_path, monkeypatch):
+def test_reconciliation_detects_broken_foreign_keys(tmp_path, monkeypatch):
     db_file = tmp_path / "corrupt_v3.db"
     monkeypatch.setattr(db_mod, "DB_PATH", db_file)
     db_mod.initialize()

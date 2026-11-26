@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 from app.v3.auth import utc
 from app.v3.catalog import BY_ID, validate_attributes
@@ -26,6 +26,7 @@ from app.v3.ports import InventoryService, RequestService
 from app.v3.verification import VN_TZ, VerificationError, check_supply_safety
 
 ALLOWED_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
+KNOWN_FAMILIES = frozenset(spec["family"] for spec in BY_ID.values())
 
 
 class ReviewError(Exception):
@@ -38,8 +39,15 @@ class ReviewError(Exception):
         super().__init__(f"[{code}] {message}")
 
 
-def _vn_period_now() -> str:
-    return datetime.now(VN_TZ).strftime("%Y-%m")
+def _vn_now(clock: Callable[[], datetime] | None = None) -> datetime:
+    if clock is not None:
+        dt = clock()
+        return dt.astimezone(VN_TZ) if dt.tzinfo is not None else dt.replace(tzinfo=VN_TZ)
+    return datetime.now(VN_TZ)
+
+
+def _vn_period_now(clock: Callable[[], datetime] | None = None) -> str:
+    return _vn_now(clock).strftime("%Y-%m")
 
 
 def _write_audit(
@@ -102,6 +110,9 @@ class LocalInventoryPortAdapter:
 class LocalRequestPortAdapter:
     """Protocol-compliant fallback for G4 ``RequestService`` until G4 merges."""
 
+    def __init__(self, *, clock: Callable[[], datetime] | None = None) -> None:
+        self.clock = clock
+
     def hold_tokens(self, conn: sqlite3.Connection, request_id: int) -> None:
         raise NotImplementedError("Token holding belongs to G4 submission workflow")
 
@@ -117,11 +128,12 @@ class LocalRequestPortAdapter:
                 (row["id"],),
             ).fetchone()
             held = int(held_row["held"]) if held_row else 0
-            if held < required:
+            if held != required:
+                code = "INSUFFICIENT_TOKEN_HOLD" if held < required else "EXCESS_TOKEN_HOLD"
                 raise ReviewError(
                     409,
-                    "INSUFFICIENT_TOKEN_HOLD",
-                    f"Request line {row['id']} holds {held} tokens, requires {required}",
+                    code,
+                    f"Request line {row['id']} holds {held} tokens, exact required is {required}",
                 )
 
         now = utc()
@@ -181,7 +193,7 @@ class LocalRequestPortAdapter:
         conn.execute(
             "INSERT INTO token_events(request_line_id, kind, amount, event_key, period, created_at) "
             "VALUES(?, 'CONSUME', ?, ?, ?, ?)",
-            (request_line_id, required_tokens, event_key, _vn_period_now(), utc()),
+            (request_line_id, required_tokens, event_key, _vn_period_now(self.clock), utc()),
         )
 
     def release_tokens(
@@ -191,6 +203,7 @@ class LocalRequestPortAdapter:
         quantity: int,
         event_key: str,
     ) -> None:
+        """Release ``quantity`` tokens (token amount, not item count) back from hold."""
         if quantity <= 0:
             raise ReviewError(422, "INVALID_RELEASE_QUANTITY", "Released token amount must be positive")
         existing = conn.execute(
@@ -221,7 +234,7 @@ class LocalRequestPortAdapter:
         conn.execute(
             "INSERT INTO token_events(request_line_id, kind, amount, event_key, period, created_at) "
             "VALUES(?, 'RELEASE', ?, ?, ?, ?)",
-            (request_line_id, quantity, event_key, _vn_period_now(), utc()),
+            (request_line_id, quantity, event_key, _vn_period_now(self.clock), utc()),
         )
 
 
@@ -310,11 +323,13 @@ class ReviewService:
         request_service: RequestService | None = None,
         *,
         strict_ports: bool = False,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         if strict_ports and (inventory_service is None or request_service is None):
             raise RuntimeError("Real G3 InventoryService and G4 RequestService are required when strict_ports=True")
+        self.clock = clock
         self.inventory_service: InventoryService = inventory_service or LocalInventoryPortAdapter()
-        self.request_service: RequestService = request_service or LocalRequestPortAdapter()
+        self.request_service: RequestService = request_service or LocalRequestPortAdapter(clock=clock)
 
     # ------------------------------------------------------------------
     # G6-01 & G6-02: Donor reviews
@@ -428,8 +443,8 @@ class ReviewService:
             lines_by_id = {int(r["id"]): r for r in line_rows}
 
             min_expiry_cfg = _read_setting(conn, "min_expiry_days", 0)
-            min_expiry_days = int(min_expiry_cfg) if isinstance(min_expiry_cfg, int) and min_expiry_cfg > 0 else 0
-            today_vn = datetime.now(VN_TZ).date()
+            min_expiry_days = int(min_expiry_cfg) if type(min_expiry_cfg) is int and min_expiry_cfg > 0 else 0
+            today_vn = _vn_now(self.clock).date()
 
             qty_by_line: dict[int, int] = {}
             for idx, lot in enumerate(payload.lots):
@@ -453,7 +468,6 @@ class ReviewService:
                         f"Lot item_type_id {lot.item_type_id!r} != source line {src['item_type_id']!r}",
                     )
 
-                # Check catalog active state in DB (P1-01)
                 item_db = conn.execute(
                     "SELECT active FROM item_types WHERE id = ?",
                     (lot.item_type_id,),
@@ -539,6 +553,7 @@ class ReviewService:
                     f"Expected {len(payload.lots)} lots created, got {len(created_lot_ids)}",
                 )
 
+            # Full postcondition check on every created lot & line total
             for line_id, expected_qty in qty_by_line.items():
                 actual_row = conn.execute(
                     "SELECT coalesce(sum(approved_quantity), 0) AS total "
@@ -550,6 +565,17 @@ class ReviewService:
                         500,
                         "LOT_TOTAL_MISMATCH",
                         f"Lot sum {actual_row['total']} != approved_quantity {expected_qty} for line {line_id}",
+                    )
+            for lid in created_lot_ids:
+                lot_db = conn.execute(
+                    "SELECT donation_line_id, approved_quantity FROM inventory_lots WHERE id = ?",
+                    (lid,),
+                ).fetchone()
+                if lot_db is None or int(lot_db["donation_line_id"]) not in lines_by_id:
+                    raise ReviewError(
+                        500,
+                        "LOT_PROVENANCE_MISMATCH",
+                        f"Created lot {lid} does not belong to donation form {form_id}",
                     )
 
             _write_audit(
@@ -581,13 +607,45 @@ class ReviewService:
         with get_db() as conn:
             return _load_request_out(conn, form_id)
 
+    @staticmethod
+    def _has_valid_cost_provenance(
+        conn: sqlite3.Connection,
+        form_id: int,
+        revision: int,
+        line_id: int,
+        locked_cost: int,
+    ) -> bool:
+        """Verify explicit server-owned TOKEN_COST_LOCKED provenance for grandfathered costs."""
+        known_versions = _read_setting(conn, "known_token_policy_versions", [])
+        if not isinstance(known_versions, list) or not known_versions:
+            return False
+        rows = conn.execute(
+            "SELECT detail_json FROM audit_events "
+            "WHERE entity_type = 'request_form' AND entity_id = ? AND event = 'TOKEN_COST_LOCKED' "
+            "ORDER BY id DESC",
+            (form_id,),
+        ).fetchall()
+        for r in rows:
+            try:
+                detail = json.loads(r["detail_json"])
+            except Exception:
+                continue
+            if (
+                detail.get("revision") == revision
+                and detail.get("policy_version") in known_versions
+                and isinstance(detail.get("line_costs"), dict)
+                and detail["line_costs"].get(str(line_id)) == locked_cost
+            ):
+                return True
+        return False
+
     def _validate_recipient_quota_and_holds(
         self,
         conn: sqlite3.Connection,
         form: sqlite3.Row,
         line_rows: list[sqlite3.Row],
     ) -> None:
-        """Fail-closed validation of policy status, hard rules, exact token holds, allowance, and family caps."""
+        """Fail-closed validation of policy, cost provenance, exact holds, allowance, and family caps."""
         policy_status = _read_setting(conn, "policy_status", "DRAFT")
         if policy_status != "ACTIVE":
             raise ReviewError(
@@ -604,17 +662,45 @@ class ReviewService:
                 "Token policy monthly_tokens is missing or invalid",
             )
 
-        family_caps = _read_setting(conn, "family_caps", {})
-        if family_caps is not None and not isinstance(family_caps, dict):
-            raise ReviewError(409, "INVALID_TOKEN_POLICY", "Token policy family_caps must be an object")
+        family_caps = _read_setting(conn, "family_caps", None)
+        if family_caps is not None:
+            if not isinstance(family_caps, dict):
+                raise ReviewError(409, "INVALID_TOKEN_POLICY", "Token policy family_caps must be an object")
+            for fam, cap in family_caps.items():
+                if fam not in KNOWN_FAMILIES:
+                    raise ReviewError(409, "INVALID_TOKEN_POLICY", f"Unknown family {fam!r} in family_caps")
+                if type(cap) is not int or cap < 0:
+                    raise ReviewError(409, "INVALID_TOKEN_POLICY", f"Invalid cap {cap!r} for family {fam!r}")
 
         recipient_id = int(form["recipient_id"])
+        form_id = int(form["id"])
+        revision = int(form["revision"])
         total_required_tokens = 0
         family_qty_in_form: dict[str, int] = {}
 
         for row in line_rows:
             line_id = int(row["id"])
             item_type_id = row["item_type_id"]
+
+            # Pre-approval line must not already have commitments or cancelled/received activity
+            if int(row["cancelled_quantity"]) != 0 or int(row["approved_quantity"]) != 0:
+                raise ReviewError(
+                    409,
+                    "INCONSISTENT_LINE_STATE",
+                    f"Request line {line_id} has prior approved/cancelled quantities before approval",
+                )
+            existing_comm = conn.execute(
+                "SELECT 1 FROM commitments c JOIN allocation_lines al ON al.id = c.allocation_line_id "
+                "WHERE al.request_line_id = ? LIMIT 1",
+                (line_id,),
+            ).fetchone()
+            if existing_comm is not None:
+                raise ReviewError(
+                    409,
+                    "INCONSISTENT_LINE_STATE",
+                    f"Request line {line_id} already has commitments before approval",
+                )
+
             item_row = conn.execute(
                 "SELECT active, token_cost FROM item_types WHERE id = ?",
                 (item_type_id,),
@@ -642,19 +728,38 @@ class ReviewService:
 
             qty = int(row["quantity"])
             cost = int(row["token_cost"])
+            catalog_cost = int(item_row["token_cost"])
+            if cost <= 0:
+                raise ReviewError(422, "INVALID_TOKEN_COST", f"Request line {line_id} has invalid token_cost {cost}")
+
+            if cost != catalog_cost and not self._has_valid_cost_provenance(conn, form_id, revision, line_id, cost):
+                raise ReviewError(
+                    409,
+                    "TOKEN_COST_PROVENANCE_UNVERIFIED",
+                    f"Request line {line_id} token_cost={cost} differs from catalog cost={catalog_cost} without locked version provenance",
+                )
+
             required_hold = qty * cost
             total_required_tokens += required_hold
 
-            held_row = conn.execute(
+            # Exact hold check against both v_token_held and raw append-only ledger
+            held_view_row = conn.execute(
                 "SELECT held FROM v_token_held WHERE request_line_id = ?",
                 (line_id,),
             ).fetchone()
-            held = int(held_row["held"]) if held_row else 0
-            if held < required_hold:
+            held_raw_row = conn.execute(
+                "SELECT coalesce(sum(CASE kind WHEN 'HOLD' THEN amount ELSE -amount END), 0) AS raw_held "
+                "FROM token_events WHERE request_line_id = ?",
+                (line_id,),
+            ).fetchone()
+            held = int(held_view_row["held"]) if held_view_row else 0
+            raw_held = int(held_raw_row["raw_held"]) if held_raw_row else 0
+            if held != raw_held or held != required_hold:
+                code = "INSUFFICIENT_TOKEN_HOLD" if held < required_hold else "EXCESS_TOKEN_HOLD"
                 raise ReviewError(
                     409,
-                    "INSUFFICIENT_TOKEN_HOLD",
-                    f"Request line {line_id} holds {held} tokens, but requires {required_hold} ({qty} x {cost})",
+                    code,
+                    f"Request line {line_id} holds {held} (raw {raw_held}) tokens; exact required is {required_hold} ({qty} x {cost})",
                 )
 
             catalog_item = BY_ID.get(item_type_id)
@@ -662,8 +767,8 @@ class ReviewService:
                 fam = catalog_item["family"]
                 family_qty_in_form[fam] = family_qty_in_form.get(fam, 0) + qty
 
-        # Check monthly quota across all active holds + current VN month consumption for recipient
-        current_period = _vn_period_now()
+        # Monthly allowance = all outstanding holds (any month) + current VN month consumption
+        current_period = _vn_period_now(self.clock)
         total_held_row = conn.execute(
             "SELECT coalesce(sum(held), 0) AS total_held FROM v_token_held WHERE recipient_id = ?",
             (recipient_id,),
@@ -687,34 +792,50 @@ class ReviewService:
                 f"Recipient {recipient_id} token commitment ({total_held + total_used}) exceeds allowance ({monthly_allowance})",
             )
 
-        # Check family caps if configured
+        # Family caps: open approved (not yet received/cancelled) + received in current VN month + this form
         if isinstance(family_caps, dict):
             for fam, cap in family_caps.items():
-                if type(cap) is not int or cap < 0:
+                if fam not in family_qty_in_form:
                     continue
                 same_fam_ids = [iid for iid, spec in BY_ID.items() if spec["family"] == fam]
-                if not same_fam_ids:
-                    continue
                 placeholders = ",".join("?" for _ in same_fam_ids)
+
                 open_other_row = conn.execute(
-                    f"SELECT coalesce(sum(ql.approved_quantity - ql.cancelled_quantity), 0) AS open_qty "
-                    f"FROM request_lines ql JOIN request_forms rf ON rf.id = ql.request_id "
+                    f"SELECT coalesce(sum(ql.approved_quantity - ql.cancelled_quantity - coalesce(c.rec, 0)), 0) AS open_qty "
+                    f"FROM request_lines ql "
+                    f"JOIN request_forms rf ON rf.id = ql.request_id "
+                    f"LEFT JOIN (SELECT request_line_id, sum(received_quantity) AS rec "
+                    f"  FROM v_commitment_quantities GROUP BY request_line_id) c ON c.request_line_id = ql.id "
                     f"WHERE rf.recipient_id = ? AND rf.id <> ? AND rf.status = 'APPROVED' "
                     f"AND ql.item_type_id IN ({placeholders})",
-                    (recipient_id, int(form["id"]), *same_fam_ids),
+                    (recipient_id, form_id, *same_fam_ids),
                 ).fetchone()
-                existing_fam_qty = int(open_other_row["open_qty"]) if open_other_row else 0
-                if existing_fam_qty + family_qty_in_form.get(fam, 0) > cap:
+                open_other_qty = int(open_other_row["open_qty"]) if open_other_row else 0
+
+                received_month_row = conn.execute(
+                    f"SELECT coalesce(sum(he.quantity), 0) AS month_rec "
+                    f"FROM handover_events he "
+                    f"JOIN commitments cm ON cm.id = he.commitment_id "
+                    f"JOIN allocation_lines al ON al.id = cm.allocation_line_id "
+                    f"JOIN request_lines ql ON ql.id = al.request_line_id "
+                    f"JOIN request_forms rf ON rf.id = ql.request_id "
+                    f"JOIN token_events te ON te.event_key = ('handover-receive:' || he.event_key) "
+                    f"WHERE rf.recipient_id = ? AND rf.id <> ? AND he.kind = 'RECEIVED' "
+                    f"AND te.period = ? AND ql.item_type_id IN ({placeholders})",
+                    (recipient_id, form_id, current_period, *same_fam_ids),
+                ).fetchone()
+                received_month_qty = int(received_month_row["month_rec"]) if received_month_row else 0
+
+                if open_other_qty + received_month_qty + family_qty_in_form[fam] > cap:
                     raise ReviewError(
                         409,
                         "FAMILY_CAP_EXCEEDED",
                         f"Family {fam!r} quantity exceeds cap {cap} for recipient {recipient_id}",
                     )
 
-        # Delegate additional G4-specific validation if G4 real service exposes it
         validator = getattr(self.request_service, "validate_for_manual_approval", None)
         if callable(validator):
-            validator(conn, int(form["id"]), int(form["revision"]))
+            validator(conn, form_id, revision)
 
     def review_request(
         self,
@@ -728,7 +849,6 @@ class ReviewService:
             if form is None:
                 raise ReviewError(404, "REQUEST_NOT_FOUND", f"Request form {form_id} not found")
 
-            # Admin handles ONLY exception requests in NEEDS_REVIEW (never re-reviews auto-approved)
             if form["status"] != "NEEDS_REVIEW":
                 raise ReviewError(
                     409,
@@ -806,6 +926,16 @@ class ReviewService:
                     if held > 0:
                         event_key = f"review-reject:req:{form_id}:r{payload.revision}:line:{line_id}"
                         self.request_service.release_tokens(conn, line_id, held, event_key)
+                        post_held_row = conn.execute(
+                            "SELECT held FROM v_token_held WHERE request_line_id = ?",
+                            (line_id,),
+                        ).fetchone()
+                        if post_held_row and int(post_held_row["held"]) != 0:
+                            raise ReviewError(
+                                500,
+                                "TOKEN_RELEASE_INCOMPLETE",
+                                f"Request line {line_id} still holds {post_held_row['held']} tokens after rejection",
+                            )
                         released[line_id] = held
 
                 _write_audit(
@@ -818,7 +948,7 @@ class ReviewService:
                 )
                 return _load_request_out(conn, form_id)
 
-            # Decision == APPROVED: require current-revision AI assessment + strict quota & hold check (P0-01 & P1-04)
+            # Decision == APPROVED
             assessment = conn.execute(
                 "SELECT * FROM ai_assessments "
                 "WHERE request_id = ? AND revision = ? ORDER BY id DESC LIMIT 1",
@@ -857,7 +987,7 @@ class ReviewService:
                     "RequestService.enter_queue did not transition form to APPROVED",
                 )
 
-            # Postcondition verification on every line
+            # Exact postcondition on every line (rolls back entire transaction on any violation)
             post_lines = conn.execute(
                 "SELECT id, quantity, approved_quantity, token_cost FROM request_lines WHERE request_id = ?",
                 (form_id,),
@@ -869,15 +999,18 @@ class ReviewService:
                         "ENTER_QUEUE_QUANTITY_MISMATCH",
                         f"Line {pl['id']} approved_quantity {pl['approved_quantity']} != {pl['quantity']}",
                     )
-                held_after = conn.execute(
+                expected_hold = int(pl["approved_quantity"]) * int(pl["token_cost"])
+                held_after_row = conn.execute(
                     "SELECT held FROM v_token_held WHERE request_line_id = ?",
                     (pl["id"],),
                 ).fetchone()
-                if not held_after or int(held_after["held"]) < int(pl["approved_quantity"]) * int(pl["token_cost"]):
+                held_after = int(held_after_row["held"]) if held_after_row else 0
+                if held_after != expected_hold:
+                    code = "INSUFFICIENT_TOKEN_HOLD" if held_after < expected_hold else "EXCESS_TOKEN_HOLD"
                     raise ReviewError(
                         409,
-                        "INSUFFICIENT_TOKEN_HOLD",
-                        f"Postcondition hold check failed on request line {pl['id']}",
+                        code,
+                        f"Postcondition exact hold failed on line {pl['id']}: held={held_after}, expected={expected_hold}",
                     )
 
             _write_audit(

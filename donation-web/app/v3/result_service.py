@@ -9,7 +9,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from app.v3.auth import utc
 from app.v3.contracts import (
@@ -26,9 +26,8 @@ from app.v3.contracts import (
 )
 from app.v3.database import SCHEMA_VERSION, get_db
 from app.v3.ports import RequestService
-from app.v3.review_service import LocalRequestPortAdapter, _read_setting, _write_audit
+from app.v3.review_service import LocalRequestPortAdapter, _read_setting, _vn_now, _write_audit
 from app.v3.verification import (
-    VN_TZ,
     AllocationVerifier,
     VerificationError,
     check_pair_compatibility,
@@ -200,11 +199,13 @@ class ResultService:
         request_service: RequestService | None = None,
         *,
         strict_ports: bool = False,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         if strict_ports and request_service is None:
             raise RuntimeError("Real G4 RequestService is required when strict_ports=True")
+        self.clock = clock
         self.verifier = verifier or AllocationVerifier()
-        self.request_service: RequestService = request_service or LocalRequestPortAdapter()
+        self.request_service: RequestService = request_service or LocalRequestPortAdapter(clock=clock)
 
     # ------------------------------------------------------------------
     # G6-05: Allocation run decision (PROPOSED -> APPROVED/REJECTED/STALE)
@@ -317,37 +318,62 @@ class ResultService:
                 except Exception as exc:
                     raise ResultError(422, "CORRUPT_RUN_PAYLOAD", f"Invalid persisted run data: {exc}") from exc
 
-                # 1. Independent offline verification against persisted snapshot & config
+                # 1. Strict independent policy & metadata verification (R2-02 / R2-03)
+                policy_status = _read_setting(conn, "policy_status", "DRAFT")
+                if policy_status != "ACTIVE":
+                    raise ResultError(
+                        409,
+                        "POLICY_NOT_ACTIVE",
+                        f"Cannot approve allocation run while policy_status is {policy_status!r}",
+                    )
+                active_policy_ver = _read_setting(conn, "allocation_policy_version", None)
+                if active_policy_ver is not None and not isinstance(active_policy_ver, str):
+                    raise ResultError(409, "INVALID_POLICY_CONFIG", "allocation_policy_version setting must be string")
+                active_types = frozenset(
+                    r["id"] for r in conn.execute("SELECT id FROM item_types WHERE active = 1").fetchall()
+                )
                 try:
-                    verified_metrics = self.verifier.verify_with_config(snapshot, proposal, config=config)
+                    verified_metrics = self.verifier.verify_strict(
+                        snapshot,
+                        proposal,
+                        config=config,
+                        active_policy_version=active_policy_ver,
+                        active_item_types=active_types,
+                    )
                 except VerificationError as exc:
                     raise ResultError(422, exc.code, str(exc)) from exc
 
-                # 2. Prevent approving two competing runs from the same batch_id
-                batch_id = config.get("batch_id")
-                if batch_id is not None:
-                    competing = conn.execute(
-                        "SELECT id FROM allocation_runs "
-                        "WHERE id <> ? AND status = 'APPROVED' "
-                        "AND json_extract(config_json, '$.batch_id') = ? LIMIT 1",
-                        (run_id, batch_id),
-                    ).fetchone()
-                    if competing is not None:
-                        raise _StaleRunError(
-                            "BATCH_ALREADY_APPROVED",
-                            f"Batch {batch_id!r} already has approved run {competing['id']}",
-                        )
+                # 2. Prevent approving two competing runs from the same batch_id (mandatory in strict mode)
+                batch_id = config["batch_id"]
+                competing = conn.execute(
+                    "SELECT id FROM allocation_runs "
+                    "WHERE id <> ? AND status = 'APPROVED' "
+                    "AND json_extract(config_json, '$.batch_id') = ? LIMIT 1",
+                    (run_id, batch_id),
+                ).fetchone()
+                if competing is not None:
+                    raise _StaleRunError(
+                        "BATCH_ALREADY_APPROVED",
+                        f"Batch {batch_id!r} already has approved run {competing['id']}",
+                    )
 
-                # 3. Fail closed if any active balance in DB is negative
+                # 3. Fail closed if ANY raw supply/demand balance in DB is negative (even inactive/closed)
                 neg = conn.execute(
-                    "SELECT 1 FROM v_inventory_quantities WHERE available_quantity < 0 "
+                    "SELECT 1 FROM inventory_lots l "
+                    "LEFT JOIN (SELECT lot_id, sum(reserved_quantity) res, sum(received_quantity) rec "
+                    "  FROM v_commitment_quantities GROUP BY lot_id) c ON c.lot_id = l.id "
+                    "WHERE l.approved_quantity - l.withdrawn_quantity - coalesce(c.res, 0) - coalesce(c.rec, 0) < 0 "
                     "UNION ALL "
-                    "SELECT 1 FROM v_request_quantities WHERE remaining_quantity < 0 LIMIT 1"
+                    "SELECT 1 FROM request_lines q "
+                    "LEFT JOIN (SELECT request_line_id, sum(reserved_quantity) res, sum(received_quantity) rec "
+                    "  FROM v_commitment_quantities GROUP BY request_line_id) c ON c.request_line_id = q.id "
+                    "WHERE q.approved_quantity - q.cancelled_quantity - coalesce(c.res, 0) - coalesce(c.rec, 0) < 0 "
+                    "LIMIT 1"
                 ).fetchone()
                 if neg is not None:
-                    raise ResultError(409, "NEGATIVE_BALANCE", "Negative balance detected; reconcile before approval")
+                    raise ResultError(409, "NEGATIVE_BALANCE", "Negative raw balance detected; reconcile before approval")
 
-                # 4. Live revalidation under write lock (stricter expiry, active catalog, live stock/demand/hold)
+                # 4. Live revalidation under write lock (expiry, active catalog, live stock/demand/exact open hold)
                 needed_supply: dict[int, int] = {}
                 needed_demand: dict[int, int] = {}
                 for row in line_rows:
@@ -363,9 +389,7 @@ class ResultService:
                     int(cfg_expiry) if type(cfg_expiry) is int and cfg_expiry > 0 else 0,
                     int(db_expiry) if type(db_expiry) is int and db_expiry > 0 else 0,
                 )
-                attr_ops = config.get("attribute_operators")
-                effective_ops = attr_ops if isinstance(attr_ops, dict) else self.verifier.attribute_operators
-                today_vn = datetime.now(VN_TZ).date()
+                today_vn = _vn_now(self.clock).date()
 
                 live_supplies: dict[int, Supply] = {}
                 for lot_id, req_qty in needed_supply.items():
@@ -414,15 +438,22 @@ class ResultService:
                             "STALE_DEMAND",
                             f"Request line {req_line_id} live remaining {rem} < required {req_qty}",
                         )
+                    # Check exact full open hold = (approved - cancelled - received) * token_cost (R2-01)
+                    open_unreceived = (
+                        int(req_row["approved_quantity"])
+                        - int(req_row["cancelled_quantity"])
+                        - int(req_row["received_quantity"])
+                    )
+                    expected_open_hold = open_unreceived * int(req_row["token_cost"])
                     held_row = conn.execute(
                         "SELECT held FROM v_token_held WHERE request_line_id = ?",
                         (req_line_id,),
                     ).fetchone()
                     held = int(held_row["held"]) if held_row else 0
-                    if held < req_qty * int(req_row["token_cost"]):
+                    if held != expected_open_hold:
                         raise _StaleRunError(
                             "STALE_DEMAND_HOLD",
-                            f"Request line {req_line_id} no longer holds sufficient tokens",
+                            f"Request line {req_line_id} holds {held} tokens; exact open hold is {expected_open_hold}",
                         )
                     live_demands[req_line_id] = Demand(
                         request_id=int(req_row["request_id"]),
@@ -443,7 +474,7 @@ class ResultService:
                             live_demands[int(row["request_line_id"])],
                             today_vn,
                             min_expiry_days=min_expiry_days,
-                            attribute_operators=effective_ops,
+                            active_item_types=active_types,
                         )
                     except VerificationError as exc:
                         raise _StaleRunError("STALE_COMPATIBILITY", str(exc)) from exc
@@ -465,8 +496,12 @@ class ResultService:
                     event="ALLOCATION_RUN_APPROVED",
                     detail={
                         "reason": reason,
+                        "batch_id": batch_id,
+                        "policy_version": config["policy_version"],
+                        "verification_level": verified_metrics.verification_level,
                         "commitment_ids": commitment_ids,
                         "verified_total_allocated": verified_metrics.total_allocated,
+                        "verified_metrics": verified_metrics.to_reported_dict(),
                     },
                 )
                 return _load_run_out(conn, run_id)
@@ -622,14 +657,30 @@ class ResultService:
                 "UPDATE commitments SET received_quantity = received_quantity + ?, updated_at = ? WHERE id = ?",
                 (payload.quantity, now, commitment_id),
             )
+            token_event_key = f"handover-receive:{payload.event_key}"
             self.request_service.settle_tokens(
                 conn,
                 req_line_id,
                 payload.quantity,
-                f"handover-receive:{payload.event_key}",
+                token_event_key,
             )
 
-            # Postcondition: exact token consumption must have occurred on this transaction
+            # Postcondition: exact CONSUME ledger entry & hold delta must exist in this transaction (R2-06)
+            te_row = conn.execute(
+                "SELECT request_line_id, kind, amount FROM token_events WHERE event_key = ?",
+                (token_event_key,),
+            ).fetchone()
+            if (
+                te_row is None
+                or int(te_row["request_line_id"]) != req_line_id
+                or te_row["kind"] != "CONSUME"
+                or int(te_row["amount"]) != expected_tokens
+            ):
+                raise ResultError(
+                    409,
+                    "TOKEN_SETTLEMENT_MISMATCH",
+                    f"RequestService.settle_tokens did not persist exact CONSUME event ({expected_tokens} tokens)",
+                )
             held_after_row = conn.execute(
                 "SELECT held FROM v_token_held WHERE request_line_id = ?",
                 (req_line_id,),
@@ -742,12 +793,28 @@ class ResultService:
                     "WHERE id = ?",
                     (payload.quantity, now, req_line_id),
                 )
+                release_key = f"handover-cancel:{payload.event_key}"
                 self.request_service.release_tokens(
                     conn,
                     req_line_id,
                     required_release,
-                    f"handover-cancel:{payload.event_key}",
+                    release_key,
                 )
+                te_row = conn.execute(
+                    "SELECT request_line_id, kind, amount FROM token_events WHERE event_key = ?",
+                    (release_key,),
+                ).fetchone()
+                if (
+                    te_row is None
+                    or int(te_row["request_line_id"]) != req_line_id
+                    or te_row["kind"] != "RELEASE"
+                    or int(te_row["amount"]) != required_release
+                ):
+                    raise ResultError(
+                        409,
+                        "TOKEN_RELEASE_MISMATCH",
+                        f"RequestService.release_tokens did not persist exact RELEASE event ({required_release} tokens)",
+                    )
                 held_after_row = conn.execute(
                     "SELECT held FROM v_token_held WHERE request_line_id = ?",
                     (req_line_id,),
@@ -790,7 +857,7 @@ class ResultService:
 
 
 # ----------------------------------------------------------------------
-# G6-07: Read-only full database & ledger reconciliation
+# G6-07: Read-only full database & bidirectional ledger reconciliation
 # ----------------------------------------------------------------------
 REQUIRED_V3_OBJECTS = frozenset(
     {
@@ -828,7 +895,7 @@ class ReconciliationReport:
 
 
 def reconcile_database(conn: sqlite3.Connection | None = None) -> ReconciliationReport:
-    """Verify V3 schema version, foreign keys, raw balances, handover events, and token ledger."""
+    """Read-only reconciliation of schema, raw balances, batches, handover events, and bidirectional token ledger."""
     if conn is None:
         with get_db() as owned_conn:
             return reconcile_database(owned_conn)
@@ -858,7 +925,7 @@ def reconcile_database(conn: sqlite3.Connection | None = None) -> Reconciliation
         issues.append(f"Missing V3 tables/views: {', '.join(missing)}")
         return ReconciliationReport(ok=False, schema_version=version, issues=issues)
 
-    # 1. Approved allocation runs <-> commitments 1-to-1 invariant
+    # 1. Approved allocation runs <-> commitments & batch uniqueness
     missing_commitments = conn.execute(
         "SELECT al.id FROM allocation_lines al "
         "JOIN allocation_runs r ON r.id = al.run_id "
@@ -878,6 +945,15 @@ def reconcile_database(conn: sqlite3.Connection | None = None) -> Reconciliation
     ).fetchall()
     if orphan_commitments:
         issues.append(f"Commitments attached to non-APPROVED runs: {[r[0] for r in orphan_commitments]}")
+
+    dup_batches = conn.execute(
+        "SELECT json_extract(config_json, '$.batch_id') AS bid, count(*) AS cnt "
+        "FROM allocation_runs "
+        "WHERE status = 'APPROVED' AND json_extract(config_json, '$.batch_id') IS NOT NULL "
+        "GROUP BY bid HAVING cnt > 1"
+    ).fetchall()
+    if dup_batches:
+        issues.append(f"Multiple APPROVED runs share batch_id: {[r[0] for r in dup_batches]}")
 
     # 2. Approved donor forms <-> review_records & lot sums
     unreviewed_donors = conn.execute(
@@ -914,7 +990,7 @@ def reconcile_database(conn: sqlite3.Connection | None = None) -> Reconciliation
     if unreviewed_requests:
         issues.append(f"Approved request_forms lacking review record: {[r[0] for r in unreviewed_requests]}")
 
-    # 4. Raw supply & demand balances (catches negative balances even if views clamp inactive/closed rows to 0)
+    # 4. Raw supply & demand balances (even when inactive/closed)
     raw_neg_lots = conn.execute(
         "SELECT l.id FROM inventory_lots l "
         "LEFT JOIN (SELECT lot_id, sum(reserved_quantity) res, sum(received_quantity) rec "
@@ -959,7 +1035,7 @@ def reconcile_database(conn: sqlite3.Connection | None = None) -> Reconciliation
     if handover_mismatch:
         issues.append(f"Commitment counters mismatch handover_events: {[r[0] for r in handover_mismatch]}")
 
-    # 6. Handover RECEIVED events <-> exact CONSUME token_events
+    # 6. Bidirectional handover_events <-> token_events linkage (R2-09)
     missing_consume = conn.execute(
         "SELECT h.id FROM handover_events h "
         "JOIN commitments c ON c.id = h.commitment_id "
@@ -974,7 +1050,34 @@ def reconcile_database(conn: sqlite3.Connection | None = None) -> Reconciliation
     if missing_consume:
         issues.append(f"RECEIVED handover_events missing exact CONSUME token_events: {[r[0] for r in missing_consume]}")
 
-    # 7. Token hold consistency on APPROVED request forms
+    orphan_consume = conn.execute(
+        "SELECT te.id FROM token_events te "
+        "LEFT JOIN handover_events h ON ('handover-receive:' || h.event_key) = te.event_key "
+        "AND h.kind = 'RECEIVED' "
+        "WHERE te.kind = 'CONSUME' AND te.event_key LIKE 'handover-receive:%' AND h.id IS NULL"
+    ).fetchall()
+    if orphan_consume:
+        issues.append(f"Orphan handover CONSUME token_events without RECEIVED handover: {[r[0] for r in orphan_consume]}")
+
+    orphan_cancel_release = conn.execute(
+        "SELECT te.id FROM token_events te "
+        "LEFT JOIN handover_events h ON ('handover-cancel:' || h.event_key) = te.event_key "
+        "AND h.kind = 'CANCELLED' "
+        "WHERE te.kind = 'RELEASE' AND te.event_key LIKE 'handover-cancel:%' AND h.id IS NULL"
+    ).fetchall()
+    if orphan_cancel_release:
+        issues.append(f"Orphan handover RELEASE token_events without CANCELLED handover: {[r[0] for r in orphan_cancel_release]}")
+
+    # 7. Token hold consistency on APPROVED & terminal (REJECTED/CANCELLED) request forms
+    terminal_with_hold = conn.execute(
+        "SELECT q.id FROM request_lines q "
+        "JOIN request_forms rf ON rf.id = q.request_id "
+        "JOIN v_token_held th ON th.request_line_id = q.id "
+        "WHERE rf.status IN ('REJECTED', 'CANCELLED') AND th.held <> 0"
+    ).fetchall()
+    if terminal_with_hold:
+        issues.append(f"Terminal REJECTED/CANCELLED request_lines still hold tokens: {[r[0] for r in terminal_with_hold]}")
+
     policy_status = _read_setting(conn, "policy_status", "DRAFT")
     approved_req_count = int(
         conn.execute("SELECT count(*) FROM request_forms WHERE status = 'APPROVED'").fetchone()[0]
