@@ -1,0 +1,157 @@
+/* F6U V3 Design Tokens — G1 Owner
+ * Palette: Red-White chủ đạo + Override mục 02F (Success nâu đất / kem, không dùng xanh lá).
+ * Lưu ý kiểm tra tương phản QA: #92612F trên #F5EBDC đạt ~4.48:1; dùng font-weight 600 và cỡ 15-16px.
+ */
+:root {
+  --brand: #B42332;
+  --brand-hover: #931B2A;
+  --brand-soft: #FDECEF;
+  --brand-border: #F2C2C8;
+
+  --canvas: #F8F7F7;
+  --surface: #FFFFFF;
+  --surface-subtle: #F3F1F2;
+
+  --text: #212129;
+  --muted: #535661;
+  --border: #E4E0E1;
+  --control-border: #85818A;
+  --focus: #175CD3;
+
+  /* Override mục 02F: Thành công / Đã duyệt dùng nâu đất & kem thay vì xanh lá */
+  --success: #92612F;
+  --success-bg: #F5EBDC;
+  --success-border: #DFC7A7;
+
+  --warning: #92400E;
+  --warning-bg: #FFFAEB;
+  --warning-border: #F5D08A;
+
+  --danger: #B42318;
+  --danger-bg: #FEF3F2;
+  --danger-border: #F5B8B3;
+
+  --info: #175CD3;
+  --info-bg: #EFF8FF;
+  --info-border: #B8D6FE;
+
+  --neutral-badge: #3F424D;
+  --neutral-badge-bg: #EFEFF2;
+  --neutral-badge-border: #D4D5DC;
+
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 16px;
+
+  --shadow-sm: 0 1px 2px rgba(33, 33, 41, 0.06);
+  --shadow-md: 0 6px 20px rgba(33, 33, 41, 0.08);
+
+  --header-height: 70px;
+  --sidebar-width: 256px;
+  --container-max: 1280px;
+  --form-max: 840px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  font-size: 17px;
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--canvas);
+  color-scheme: light;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: var(--canvas);
+  color: var(--text);
+  overflow-x: clip;
+}
+
+img, svg {
+  max-width: 100%;
+  display: block;
+}
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button, .btn, input, select {
+  min-height: 44px;
+}
+
+a {
+  color: var(--brand);
+  text-underline-offset: 3px;
+}
+
+a:hover {
+  color: var(--brand-hover);
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: absolute;
+  top: -100px;
+  left: 16px;
+  z-index: 1000;
+  background: var(--surface);
+  color: var(--text);
+  border: 2px solid var(--focus);
+  border-radius: var(--radius-sm);
+  padding: 10px 16px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  top: 12px;
+}
+
+@media (max-width: 767px) {
+  :root {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,1 +1,153 @@
-fetch('/api/v3/health').then(r=>{if(!r.ok)throw Error(r.status);return r.json()}).then(x=>{document.getElementById('health').textContent=`Backend: ${x.status} · Schema: ${x.schema_version}`}).catch(()=>{document.getElementById('health').textContent='Không kết nối được backend.'});
+/**
+ * Entry point & Hash Router cho F6U V3 (G1).
+ * Điều hướng tách biệt 3 role (DONOR, RECIPIENT, ADMIN) và trang công khai.
+ */
+import { clear, el } from "./shared/dom.js";
+import {
+  getCurrentUser,
+  initAuthBridge,
+  logoutAndClear,
+  roleHomeHash,
+  verifySession,
+} from "./shared/auth-state.js";
+import { renderAppShell, renderPublicShell } from "./shared/layout.js";
+import { renderLandingPage, renderLoginPage, renderRegisterPage } from "./auth/auth-pages.js";
+import { renderAdminView, renderDonorView, renderRecipientView } from "./shared/role-shells.js";
+
+let currentShellCleanup = null;
+let routeAbortController = null;
+
+function parseHash(rawHash) {
+  const clean = rawHash && rawHash.startsWith("#") ? rawHash : "#/";
+  const [pathPart, queryPart = ""] = clean.split("?");
+  const normalizedPath = pathPart === "#" || pathPart === "" ? "#/" : pathPart;
+  const params = new URLSearchParams(queryPart);
+  return { path: normalizedPath, params };
+}
+
+function navigate(targetHash) {
+  if (window.location.hash === targetHash) {
+    renderRoute();
+  } else {
+    window.location.hash = targetHash;
+  }
+}
+
+function renderStatusCard({ title, message, user }) {
+  const backHref = user ? roleHomeHash(user.role) : "#/";
+  const backLabel = user ? "Quay về bảng điều khiển" : "Về trang chủ";
+  return el(
+    "section",
+    { className: "card", style: "max-width: 640px; margin: 24px auto;" },
+    el("h1", {}, title),
+    el("p", { className: "muted" }, message),
+    el("a", { className: "btn btn-primary", href: backHref }, backLabel),
+  );
+}
+
+function renderRoute() {
+  const root = document.getElementById("app") || document.getElementById("app-root") || document.body;
+  if (typeof currentShellCleanup === "function") {
+    currentShellCleanup();
+    currentShellCleanup = null;
+  }
+  if (routeAbortController) {
+    routeAbortController.abort();
+  }
+  routeAbortController = new AbortController();
+  const signal = routeAbortController.signal;
+
+  const user = getCurrentUser();
+  const { path, params } = parseHash(window.location.hash);
+
+  const handleLogout = async () => {
+    await logoutAndClear();
+    navigate("#/login");
+  };
+
+  // 1. Public routes
+  if (path === "#/" || path === "#/login" || path === "#/register") {
+    if (user && (path === "#/login" || path === "#/register")) {
+      navigate(roleHomeHash(user.role));
+      return;
+    }
+
+    let contentNode;
+    if (path === "#/login") {
+      contentNode = renderLoginPage({ navigate });
+    } else if (path === "#/register") {
+      contentNode = renderRegisterPage({ queryRole: params.get("role"), navigate });
+    } else {
+      contentNode = renderLandingPage({ user });
+    }
+
+    clear(root);
+    root.appendChild(renderPublicShell({ currentHash: path, user, contentNode }));
+    return;
+  }
+
+  // 2. Protected routes: yêu cầu đăng nhập
+  if (!user) {
+    navigate("#/login");
+    return;
+  }
+
+  // 3. Role guard & định tuyến theo từng vai trò
+  let contentNode = null;
+
+  if (path === "#/forbidden") {
+    contentNode = renderStatusCard({
+      title: "Không có quyền truy cập (403)",
+      message: "Tài khoản hiện tại không thuộc vai trò được phép mở trang này.",
+      user,
+    });
+  } else if (path === "#/donor" || path.startsWith("#/donor/")) {
+    if (user.role !== "DONOR") {
+      navigate("#/forbidden");
+      return;
+    }
+    const subRoute = path === "#/donor" ? "dashboard" : path.slice("#/donor/".length);
+    contentNode = renderDonorView(subRoute, { user, signal });
+  } else if (path === "#/recipient" || path.startsWith("#/recipient/")) {
+    if (user.role !== "RECIPIENT") {
+      navigate("#/forbidden");
+      return;
+    }
+    const subRoute = path === "#/recipient" ? "dashboard" : path.slice("#/recipient/".length);
+    contentNode = renderRecipientView(subRoute, { user, signal });
+  } else if (path === "#/admin" || path.startsWith("#/admin/")) {
+    if (user.role !== "ADMIN") {
+      navigate("#/forbidden");
+      return;
+    }
+    const subRoute = path === "#/admin" ? "dashboard" : path.slice("#/admin/".length);
+    contentNode = renderAdminView(subRoute, { user, signal });
+  } else {
+    contentNode = renderStatusCard({
+      title: "Không tìm thấy trang (404)",
+      message: "Đường dẫn bạn truy cập không tồn tại trong hệ thống.",
+      user,
+    });
+  }
+
+  const shell = renderAppShell({
+    user,
+    currentHash: path,
+    onLogout: handleLogout,
+    contentNode,
+  });
+  currentShellCleanup = shell._cleanup || null;
+  clear(root);
+  root.appendChild(shell);
+}
+
+async function bootstrap() {
+  initAuthBridge(() => {
+    navigate("#/login");
+  });
+  await verifySession();
+  window.addEventListener("hashchange", renderRoute);
+  renderRoute();
+}
+
+bootstrap();
