@@ -20,7 +20,7 @@ def load_active_policy(conn: Connection) -> dict:
     rows = {
         r['key']: r['value_json']
         for r in conn.execute(
-            "SELECT key, value_json FROM settings WHERE key IN ('policy_status','monthly_tokens','family_caps')"
+            "SELECT key, value_json FROM settings WHERE key IN ('policy_status','monthly_tokens','family_caps','policy_version')"
         ).fetchall()
     }
     if 'policy_status' not in rows or 'monthly_tokens' not in rows or 'family_caps' not in rows:
@@ -31,6 +31,15 @@ def load_active_policy(conn: Connection) -> dict:
         caps = json.loads(rows['family_caps'])
     except (TypeError, json.JSONDecodeError) as exc:
         raise HTTPException(409, 'Malformed token policy JSON configuration') from exc
+
+    policy_version = 1
+    if 'policy_version' in rows:
+        try:
+            policy_version = json.loads(rows['policy_version'])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise HTTPException(409, 'Malformed policy_version configuration') from exc
+        if type(policy_version) is not int or policy_version <= 0:
+            raise HTTPException(409, 'Invalid policy_version configuration')
 
     if status != 'ACTIVE':
         raise HTTPException(409, 'Token policy is DRAFT and not yet active')
@@ -43,7 +52,7 @@ def load_active_policy(conn: Connection) -> dict:
             raise HTTPException(409, f'Unknown family in family_caps: {fam}')
         if type(cap) is not int or cap < 0:
             raise HTTPException(409, f'Invalid family_caps limit for {fam}')
-    return {'monthly_tokens': monthly, 'family_caps': caps}
+    return {'monthly_tokens': monthly, 'family_caps': caps, 'policy_version': policy_version}
 
 
 def get_token_balance(conn: Connection, recipient_id: int, period: str | None = None) -> TokenOut:
@@ -225,11 +234,12 @@ def validate_request_ready_for_approval(conn: Connection, request_id: int) -> No
             lock_detail = json.loads(lock_row['detail_json'])
         except (TypeError, json.JSONDecodeError) as exc:
             raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED') from exc
-        if lock_detail.get('revision') == form['revision']:
-            locked_costs = lock_detail.get('line_costs', {})
-            for line in lines:
-                if locked_costs.get(str(line['id'])) != line['token_cost']:
-                    raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED')
+        if lock_detail.get('revision') != form['revision']:
+            raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED')
+        locked_costs = lock_detail.get('line_costs', {})
+        for line in lines:
+            if locked_costs.get(str(line['id'])) != line['token_cost']:
+                raise HTTPException(409, 'TOKEN_COST_PROVENANCE_UNVERIFIED')
 
     for line in lines:
         expected_hold = line['token_cost'] * line['quantity']
