@@ -110,7 +110,7 @@ def submit(form_id: int, user: UserOut = Depends(D), ai=Depends(get_donation_ai)
     # Step 1 (write tx): hard checks, mark PENDING_AI, commit.
     try:
         with get_db(write=True) as c:
-            revision, snapshot, paths = dsvc.begin_submit(c, user.id, form_id)
+            revision, snapshot, paths, attempt = dsvc.begin_submit(c, user.id, form_id)
     except ServiceError as e:
         raise _fail(e)
 
@@ -126,9 +126,14 @@ def submit(form_id: int, user: UserOut = Depends(D), ai=Depends(get_donation_ai)
     try:
         with get_db(write=True) as c:
             return dsvc.finish_submit(c, user.id, form_id, revision, assessment,
-                                      getattr(ai, 'provider', 'unknown'), getattr(ai, 'model', ''))
+                                      getattr(ai, 'provider', 'unknown'), getattr(ai, 'model', ''), attempt)
     except ServiceError as e:
         raise _fail(e)
+    except Exception:
+        # Unexpected failure after PENDING_AI: release so the donor is not stuck; then surface the error.
+        with get_db(write=True) as c:
+            dsvc.release_submit(c, user.id, form_id, attempt)
+        raise
 
 
 @router.get('/inventory', response_model=list[LotOut])

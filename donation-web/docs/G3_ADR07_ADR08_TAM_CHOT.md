@@ -14,7 +14,7 @@ Mọi giá trị dưới đây nằm trong code G3 (`app/v3/donation_media.py`, 
 | Lưu trữ | Ngoài `static/`, thư mục `F6U_V3_UPLOAD_DIR` (mặc định `data/uploads_v3`). Tên file là UUID do server sinh. Lưu `sha256`, `byte_size`, `revision`. |
 | Truy xuất | `GET /api/v3/donations/{form_id}/lines/{line_id}/images/{image_id}`. Chỉ chủ phiếu hoặc Admin. Người khác nhận 404. Không có URL công khai. |
 | Consent | Bắt buộc trường `consent=true` khi upload. Thiếu thì 422. |
-| Thời hạn lưu | Chưa tự động. Quy tắc đề xuất: phiếu bị từ chối hoặc hủy thì xóa ảnh sau 30 ngày bằng một script dọn dẹp chạy thủ công. Phiếu đã duyệt giữ đến khi lot của dòng đóng. **Chưa cài đặt.** |
+| Thời hạn lưu | Phiếu `REJECTED` hoặc `CANCELLED` được xóa ảnh sau 30 ngày bằng `python -m app.v3.maintenance purge-images` (chạy thủ công hoặc theo lịch). Ảnh xóa khỏi DB trước, file xóa sau khi commit, có audit `IMAGE_PURGED`. Phiếu đã duyệt giữ ảnh. |
 | Provider AI | Chưa có provider thật trong repo. Mặc định trả `UNAVAILABLE`. G2 sẽ thay `get_donation_ai` bằng Groq (server-side, ngoài transaction ghi). |
 | Timeout và lỗi | Timeout 30 giây (quy tắc của provider, G2 cài đặt). Lỗi hoặc không có kết quả thì ghi `UNAVAILABLE`. |
 | Quy tắc AI | AI không bao giờ tự duyệt. Mọi phiếu của Donor sau submit đều chuyển `PENDING_REVIEW` để Admin duyệt. Kết quả AI chỉ là thông tin tham khảo. |
@@ -34,8 +34,12 @@ Mọi giá trị dưới đây nằm trong code G3 (`app/v3/donation_media.py`, 
 
 ## Chưa xử lý (cần làm trước khi nộp)
 
-1. Dọn ảnh sau 30 ngày (chưa cài đặt).
-2. Provider AI thật do G2 cung cấp.
-3. Thao tác mở khóa lot và hủy phiếu đã duyệt (thuộc G6 hoặc cần ADR riêng).
-4. Phiếu có thể kẹt ở `PENDING_AI` nếu tiến trình dừng giữa lúc gọi AI. Cần một bước khôi phục.
-5. Giao diện G3-06 (`static/v3/donor/`, `static/v3/inventory/`) chưa làm.
+1. Provider AI thật do G2 cung cấp (hiện mặc định `UNAVAILABLE`).
+2. Thao tác mở khóa lot và hủy phiếu đã duyệt (thuộc G6 hoặc cần ADR riêng).
+3. Rút kho có cam kết (`commitment`) cần dữ liệu của G6; chưa có test.
+4. Giao diện G3-06 (`static/v3/donor.html`, `static/v3/inventory.html`) là bản tạm để kiểm thử; layout cuối theo G1.
+
+## Đã xử lý trong đợt hoàn thiện
+
+- Phiếu kẹt `PENDING_AI`: sau `STALE_AI_SECONDS` (300 giây, trong `donation_service.py`) lần submit mới được phép chạy lại. Nếu lỗi bất ngờ sau khi đánh dấu `PENDING_AI`, phiếu được trả về `NEEDS_REVIEW` (audit `SUBMIT_RELEASED`). Mỗi lần submit có token `updated_at`; kết quả của lần cũ bị từ chối (409).
+- Dọn ảnh 30 ngày: `app/v3/maintenance.py`.

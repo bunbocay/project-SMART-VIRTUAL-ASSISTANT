@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>G3 — Kho (Admin, tạm)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 16px; max-width: 900px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid #ccc; padding: 6px; text-align: left; font-size: 14px; }
+  .note { color: #666; font-size: 12px; }
+  .err { color: #b00020; }
+  input { padding: 4px; margin: 2px 0; box-sizing: border-box; }
+  button { padding: 4px 8px; }
+</style>
+</head>
+<body>
+<h1>Kho hàng (Admin)</h1>
+<p class="note">Giao diện G3 tạm thời để kiểm thử. Layout cuối cùng sẽ theo G1.</p>
+
+<section id="login-box">
+  <label>Tên đăng nhập <input id="username" autocomplete="username"></label>
+  <label>Mật khẩu <input id="password" type="password" autocomplete="current-password"></label>
+  <button id="login-btn" type="button">Đăng nhập</button>
+  <p id="login-msg" class="err"></p>
+</section>
+
+<section id="app-box" hidden>
+  <p>Đang đăng nhập: <span id="who"></span> <button id="logout-btn" type="button">Đăng xuất</button></p>
+  <p id="msg" class="err"></p>
+  <table>
+    <thead><tr><th>Lot</th><th>Loại</th><th>Đã duyệt</th><th>Đã rút</th><th>Trạng thái</th><th>Rút kho</th><th>Khóa</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</section>
+
+<script src="inventory.js"></script>
+</body>
+</html>

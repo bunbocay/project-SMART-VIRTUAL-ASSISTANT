@@ -4,7 +4,7 @@ All functions receive the caller's connection and never commit. Router owns the 
 AI submit, image upload and approval are NOT here (G3-02/03, G6).
 """
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from app.v3 import donation_media as media
 from app.v3.contracts import Assessment, DonationIn, DonationOut, DonationLineOut
 from app.v3.service_errors import ServiceError
@@ -157,7 +157,9 @@ def begin_submit(conn, donor_id: int, form_id: int):
     """Hard checks, then mark PENDING_AI. Returns (revision, form snapshot, image paths).
     The caller commits, then calls AI outside any write transaction."""
     row = load_form(conn, form_id, donor_id)
-    if row['status'] not in EDITABLE_STATUSES:
+    if row['status'] == 'PENDING_AI' and _is_stale(row['updated_at']):
+        pass  # an earlier attempt stopped mid-way (process died); allow a fresh attempt
+    elif row['status'] not in EDITABLE_STATUSES:
         raise ServiceError(409, f"Form in status {row['status']} cannot be submitted")
     lines = conn.execute('SELECT id, line_order FROM donation_lines WHERE donation_id=? ORDER BY line_order',
                          (form_id,)).fetchall()
@@ -172,18 +174,19 @@ def begin_submit(conn, donor_id: int, form_id: int):
             raise ServiceError(422, f"Line {ln['line_order']} needs "
                                     f"{media.MIN_IMAGES_PER_LINE}-{media.MAX_IMAGES_PER_LINE} photos at revision {row['revision']}")
         paths.extend(str(media.path_for(k)) for k in keys)
-    conn.execute("UPDATE donation_forms SET status='PENDING_AI', updated_at=? WHERE id=?", (utc_now(), form_id))
+    attempt = utc_now()  # this attempt's token; only the attempt holding it may finish or release
+    conn.execute("UPDATE donation_forms SET status='PENDING_AI', updated_at=? WHERE id=?", (attempt, form_id))
     audit(conn, donor_id, 'donation_form', form_id, 'SUBMIT_STARTED', {'revision': row['revision']})
     fresh = load_form(conn, form_id, donor_id)
-    return row['revision'], to_out(conn, fresh), paths
+    return row['revision'], to_out(conn, fresh), paths, attempt
 
 
 def finish_submit(conn, donor_id: int, form_id: int, revision: int, assessment: Assessment,
-                  provider: str, model: str) -> DonationOut:
+                  provider: str, model: str, attempt: str) -> DonationOut:
     """Record the AI result for the revision that was sent. Donor forms always go to Admin review."""
     row = load_form(conn, form_id, donor_id)
-    if row['status'] != 'PENDING_AI' or row['revision'] != revision:
-        raise ServiceError(409, 'Form changed during AI assessment; resubmit')
+    if row['status'] != 'PENDING_AI' or row['revision'] != revision or row['updated_at'] != attempt:
+        raise ServiceError(409, 'Form changed or was resubmitted during AI assessment')
     conn.execute(
         'INSERT INTO ai_assessments(donation_id,revision,status,provider,model,result_json,created_at) '
         'VALUES(?,?,?,?,?,?,?)',
@@ -192,3 +195,40 @@ def finish_submit(conn, donor_id: int, form_id: int, revision: int, assessment: 
     audit(conn, donor_id, 'donation_form', form_id, 'AI_ASSESSED',
           {'revision': revision, 'ai_status': assessment.status})
     return to_out(conn, load_form(conn, form_id, donor_id))
+
+
+STALE_AI_SECONDS = 300  # a PENDING_AI form older than this is treated as abandoned
+
+
+def _is_stale(updated_at: str) -> bool:
+    started = datetime.strptime(updated_at, '%Y-%m-%dT%H:%M:%S.%fZ').replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - started).total_seconds() > STALE_AI_SECONDS
+
+
+def release_submit(conn, donor_id: int, form_id: int, attempt: str) -> None:
+    """Called when an attempt failed unexpectedly after PENDING_AI. Returns the form to editable state
+    so the donor is not stuck. Does nothing if a newer attempt already owns the form."""
+    row = load_form(conn, form_id, donor_id)
+    if row['status'] == 'PENDING_AI' and row['updated_at'] == attempt:
+        conn.execute("UPDATE donation_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=?", (utc_now(), form_id))
+        audit(conn, donor_id, 'donation_form', form_id, 'SUBMIT_RELEASED', {})
+
+
+PURGE_AFTER_DAYS = 30
+
+
+def purge_expired_images(conn, days: int = PURGE_AFTER_DAYS, now: datetime | None = None) -> list[str]:
+    """Delete image rows of REJECTED/CANCELLED forms older than `days`. Returns storage keys so the caller
+    removes the files AFTER the transaction commits (files are not part of the DB rollback)."""
+    cutoff = ((now or datetime.now(timezone.utc)) - timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    rows = conn.execute(
+        "SELECT di.id, di.storage_key, df.id AS form_id FROM donation_images di "
+        "JOIN donation_lines dl ON dl.id=di.donation_line_id "
+        "JOIN donation_forms df ON df.id=dl.donation_id "
+        "WHERE df.status IN ('REJECTED','CANCELLED') AND df.updated_at < ?", (cutoff,)).fetchall()
+    keys = []
+    for r in rows:
+        conn.execute('DELETE FROM donation_images WHERE id=?', (r['id'],))
+        audit(conn, None, 'donation_image', r['id'], 'IMAGE_PURGED', {'form_id': r['form_id']})
+        keys.append(r['storage_key'])
+    return keys
