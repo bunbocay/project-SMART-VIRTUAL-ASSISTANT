@@ -866,3 +866,149 @@ def test_g4_t11_t21_t25_conflicting_key_queue_snapshot_and_fk_integrity(client):
     with db.get_db() as conn:
         assert conn.execute('PRAGMA foreign_key_check').fetchall() == []
         assert conn.execute('SELECT COUNT(*) FROM v_token_held WHERE held < 0').fetchone()[0] == 0
+
+
+def test_r3_01_strict_provenance_blocks_missing_malformed_and_unknown_version(client):
+    from app.v3.request_service import prepare_submit, request_service
+    from app.v3.token_service import hold_tokens
+
+    activate_test_policy(monthly_tokens=20)
+    r1 = register_and_login(client, 'rec_r3_prov', 'RECIPIENT')
+    admin_h = admin_headers(client)
+    admin_id = client.get('/api/v3/auth/me', headers=admin_h).json()['id']
+
+    def _new_pending_form():
+        form = client.post('/api/v3/requests', headers=r1, json=notebook_payload(1)).json()
+        with db.get_db(write=True) as conn:
+            attempt = prepare_submit(conn, 1, form['id'])
+        return form['id'], form['lines'][0]['id'], attempt.updated_at
+
+    # R3-T01: Missing TOKEN_COST_LOCKED must fail closed in validator, auto PASS, admin approve, and idempotent hold
+    fid1, lid1, att1 = _new_pending_form()
+    with db.get_db(write=True) as conn:
+        conn.execute("DELETE FROM audit_events WHERE entity_type='request_form' AND entity_id=? AND event='TOKEN_COST_LOCKED'", (fid1,))
+        with pytest.raises(HTTPException) as exc:
+            request_service.validate_for_manual_approval(conn, fid1)
+        assert exc.value.status_code == 409
+        assert exc.value.detail == 'TOKEN_COST_PROVENANCE_UNVERIFIED'
+
+        with pytest.raises(HTTPException) as exc_hold:
+            hold_tokens(conn, fid1)
+        assert exc_hold.value.status_code == 409
+        assert conn.execute("SELECT COUNT(*) FROM token_events WHERE request_line_id=? AND kind='HOLD'", (lid1,)).fetchone()[0] == 1
+
+        out = finalize_ai_assessment(conn, fid1, 1, Assessment(status='PASS', summary='ok'), expected_attempt_at=att1)
+        assert out.status == 'NEEDS_REVIEW'
+        assert conn.execute('SELECT COUNT(*) FROM review_records WHERE request_id=?', (fid1,)).fetchone()[0] == 0
+
+        with pytest.raises(HTTPException) as exc_admin:
+            enter_queue(conn, fid1, ReviewIn(decision='APPROVED', revision=1, reason='try'), admin_id=admin_id)
+        assert exc_admin.value.status_code == 409
+
+    # R3-T02: Unrecognized policy_version (999) fails closed; known_token_policy_versions allows legacy version
+    fid2, lid2, att2 = _new_pending_form()
+    with db.get_db(write=True) as conn:
+        conn.execute(
+            "UPDATE audit_events SET detail_json=? WHERE entity_type='request_form' AND entity_id=? AND event='TOKEN_COST_LOCKED'",
+            (json.dumps({'revision': 1, 'policy_version': 999, 'line_costs': {str(lid2): 1}}), fid2),
+        )
+        with pytest.raises(HTTPException) as exc_ver:
+            request_service.validate_for_manual_approval(conn, fid2)
+        assert exc_ver.value.status_code == 409
+        assert exc_ver.value.detail == 'TOKEN_COST_PROVENANCE_UNVERIFIED'
+
+        out2 = finalize_ai_assessment(conn, fid2, 1, Assessment(status='PASS', summary='ok'), expected_attempt_at=att2)
+        assert out2.status == 'NEEDS_REVIEW'
+
+        # Now configure current policy_version=2 with known_token_policy_versions=[1] and lock version=1 -> passes
+        conn.execute("INSERT OR REPLACE INTO settings(key, value_json) VALUES('policy_version', '2')")
+        conn.execute("INSERT OR REPLACE INTO settings(key, value_json) VALUES('known_token_policy_versions', '[1]')")
+        conn.execute(
+            "UPDATE audit_events SET detail_json=? WHERE entity_type='request_form' AND entity_id=? AND event='TOKEN_COST_LOCKED'",
+            (json.dumps({'revision': 1, 'policy_version': 1, 'line_costs': {str(lid2): 1}}), fid2),
+        )
+        request_service.validate_for_manual_approval(conn, fid2, expected_revision=1)
+
+    # R3-T03 & R3-T04: Malformed JSON shapes ([], null, str) and strict type checks (bool/float/str/extra/missing/rev)
+    fid3, lid3, _ = _new_pending_form()
+    bad_payloads = [
+        '[]',
+        'null',
+        '"bad"',
+        json.dumps({'revision': 1, 'policy_version': 1, 'line_costs': []}),
+        json.dumps({'revision': 1, 'policy_version': 1, 'line_costs': {str(lid3): True}}),
+        json.dumps({'revision': 1, 'policy_version': 1, 'line_costs': {str(lid3): 1.0}}),
+        json.dumps({'revision': 1, 'policy_version': 1, 'line_costs': {str(lid3): '1'}}),
+        json.dumps({'revision': 1, 'policy_version': 1, 'line_costs': {str(lid3): 1, '999999': 1}}),
+        json.dumps({'revision': 1, 'policy_version': 1, 'line_costs': {}}),
+        json.dumps({'revision': True, 'policy_version': 1, 'line_costs': {str(lid3): 1}}),
+        json.dumps({'revision': 2, 'policy_version': 1, 'line_costs': {str(lid3): 1}}),
+    ]
+    with db.get_db(write=True) as conn:
+        for payload in bad_payloads:
+            conn.execute(
+                "UPDATE audit_events SET detail_json=? WHERE entity_type='request_form' AND entity_id=? AND event='TOKEN_COST_LOCKED'",
+                (payload, fid3),
+            )
+            with pytest.raises(HTTPException) as exc_bad:
+                request_service.validate_for_manual_approval(conn, fid3)
+            assert exc_bad.value.status_code == 409
+            assert exc_bad.value.detail == 'TOKEN_COST_PROVENANCE_UNVERIFIED'
+
+
+def test_r3_02_stale_pending_ai_hard_invalid_recovers_safely_and_can_cancel(client):
+    from app.v3.request_service import prepare_submit
+
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS', flags=[])
+    r1 = register_and_login(client, 'rec_r3_stale', 'RECIPIENT')
+    admin_h = admin_headers(client)
+    admin_id = client.get('/api/v3/auth/me', headers=admin_h).json()['id']
+
+    form_id = client.post('/api/v3/requests', headers=r1, json=notebook_payload(1)).json()['id']
+    with db.get_db(write=True) as conn:
+        prepare_submit(conn, 1, form_id)
+        conn.execute("UPDATE request_forms SET updated_at='2020-01-01T00:00:00.000000Z' WHERE id=?", (form_id,))
+        conn.execute("UPDATE item_types SET active=0 WHERE id='NOTEBOOK'")
+
+    # Retry via router recovers stale hard-invalid PENDING_AI -> NEEDS_REVIEW (not stuck in PENDING_AI)
+    resumed = client.post(f'/api/v3/requests/{form_id}/submit', headers=r1)
+    assert resumed.status_code == 200
+    assert resumed.json()['status'] == 'NEEDS_REVIEW'
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 1
+
+    # Admin still cannot bypass hard-invalid item
+    with db.get_db(write=True) as conn:
+        with pytest.raises(HTTPException) as exc_admin:
+            enter_queue(conn, form_id, ReviewIn(decision='APPROVED', revision=1, reason='override'), admin_id=admin_id)
+        assert exc_admin.value.status_code == 422
+
+    # Recipient can cancel and release held token
+    cancelled = client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1)
+    assert cancelled.status_code == 200
+    assert cancelled.json()['status'] == 'CANCELLED'
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 0
+
+
+def test_r3_03_router_unexpected_finalize_error_recovery(client, monkeypatch):
+    import app.v3.routers.requests as requests_router
+
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS', flags=[])
+    r1 = register_and_login(client, 'rec_r3_router', 'RECIPIENT')
+    form_id = client.post('/api/v3/requests', headers=r1, json=notebook_payload(2)).json()['id']
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError('simulated unexpected finalize failure')
+
+    monkeypatch.setattr(requests_router, 'finalize_ai_assessment', _boom)
+    res = client.post(f'/api/v3/requests/{form_id}/submit', headers=r1)
+    assert res.status_code == 200
+    assert res.json()['status'] == 'NEEDS_REVIEW'
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 2
+    with db.get_db() as conn:
+        audit = conn.execute(
+            "SELECT event FROM audit_events WHERE entity_type='request_form' AND entity_id=? ORDER BY id DESC LIMIT 1",
+            (form_id,),
+        ).fetchone()
+        assert audit['event'] == 'SUBMIT_RECOVERY'
