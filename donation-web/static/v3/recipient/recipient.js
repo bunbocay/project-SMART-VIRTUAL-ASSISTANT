@@ -12,7 +12,11 @@ async function api(path, options = {}) {
   const res = await fetch(path, { ...options, headers });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(data.detail || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -209,6 +213,9 @@ async function refreshRequests() {
       if (f.status === 'DRAFT') {
         actions.push(`<button type="button" class="secondary edit-btn" data-id="${f.id}">Sửa</button>`);
         actions.push(`<button type="button" class="submit-btn" data-id="${f.id}">Gửi duyệt</button>`);
+      } else if (f.status === 'PENDING_AI') {
+        actions.push(`<button type="button" class="submit-btn" data-id="${f.id}">Thử lại duyệt</button>`);
+        actions.push(`<button type="button" class="secondary refresh-btn" data-id="${f.id}">Làm mới</button>`);
       }
       if (['DRAFT', 'PENDING_AI', 'NEEDS_REVIEW', 'APPROVED'].includes(f.status)) {
         const cancelLabel = f.status === 'NEEDS_REVIEW' ? 'Hủy & tạo mới' : 'Hủy';
@@ -221,6 +228,18 @@ async function refreshRequests() {
         <td>${linesHtml}</td>
         <td class="row">${actions.join('')}</td>
       `;
+      const setRowBusy = (busy) => {
+        for (const b of tr.querySelectorAll('button')) b.disabled = busy;
+      };
+      const handleActionError = async (err) => {
+        if (err.status === 401) {
+          setToken('');
+          await syncAuth();
+          alert('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.');
+          return;
+        }
+        alert(err.message);
+      };
       tr.querySelector('.edit-btn')?.addEventListener('click', () => {
         document.getElementById('editing-form-id').value = f.id;
         document.getElementById('form-title').textContent = `Chỉnh sửa phiếu #${f.id}`;
@@ -229,28 +248,39 @@ async function refreshRequests() {
         document.getElementById('lines-container').innerHTML = '';
         for (const l of f.lines) addLineRow(l);
       });
-      tr.querySelector('.submit-btn')?.addEventListener('click', async (ev) => {
-        const btn = ev.currentTarget;
-        btn.disabled = true;
+      tr.querySelector('.submit-btn')?.addEventListener('click', async () => {
+        setRowBusy(true);
         try {
-          await api(`/api/v3/requests/${f.id}/submit`, { method: 'POST' });
+          const updated = await api(`/api/v3/requests/${f.id}/submit`, { method: 'POST' });
           await Promise.all([refreshRequests(), refreshTokens()]);
+          if (f.status === 'PENDING_AI' && updated?.status === 'NEEDS_REVIEW') {
+            document.getElementById('form-msg').textContent = `Phiếu #${f.id} đã chuyển sang NEEDS_REVIEW để Admin xem xét hoặc bạn có thể hủy.`;
+          }
         } catch (err) {
-          alert(err.message);
+          await handleActionError(err);
         } finally {
-          btn.disabled = false;
+          setRowBusy(false);
         }
       });
-      tr.querySelector('.cancel-btn')?.addEventListener('click', async (ev) => {
-        const btn = ev.currentTarget;
-        btn.disabled = true;
+      tr.querySelector('.refresh-btn')?.addEventListener('click', async () => {
+        setRowBusy(true);
+        try {
+          await Promise.all([refreshRequests(), refreshTokens()]);
+        } catch (err) {
+          await handleActionError(err);
+        } finally {
+          setRowBusy(false);
+        }
+      });
+      tr.querySelector('.cancel-btn')?.addEventListener('click', async () => {
+        setRowBusy(true);
         try {
           await api(`/api/v3/requests/${f.id}/cancel`, { method: 'POST' });
           await Promise.all([refreshRequests(), refreshTokens()]);
         } catch (err) {
-          alert(err.message);
+          await handleActionError(err);
         } finally {
-          btn.disabled = false;
+          setRowBusy(false);
         }
       });
       tbody.appendChild(tr);
