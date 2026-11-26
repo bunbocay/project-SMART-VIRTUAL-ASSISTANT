@@ -1012,3 +1012,346 @@ def test_r3_03_router_unexpected_finalize_error_recovery(client, monkeypatch):
             (form_id,),
         ).fetchone()
         assert audit['event'] == 'SUBMIT_RECOVERY'
+
+
+def _setup_open_commitment(
+    line_id: int,
+    *,
+    item_type_id: str = 'NOTEBOOK',
+    subtype: str = 'GRID',
+    qty: int = 2,
+    donor_name: str = 'donor_r4',
+    admin_name: str = 'g4admin',
+) -> int:
+    with db.get_db(write=True) as conn:
+        donor_row = conn.execute('SELECT id FROM users WHERE username=?', (donor_name,)).fetchone()
+        assert donor_row is not None
+        admin_row = conn.execute('SELECT id FROM users WHERE username=?', (admin_name,)).fetchone()
+        assert admin_row is not None
+        don_id = conn.execute('INSERT INTO donation_forms(donor_id) VALUES(?)', (donor_row['id'],)).lastrowid
+        don_line_id = conn.execute(
+            "INSERT INTO donation_lines(donation_id,line_order,item_type_id,subtype,attributes_json,condition,quantity,approved_quantity) VALUES(?,1,?,?,?,'GOOD',?,?)",
+            (don_id, item_type_id, subtype, '{}', qty, qty),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO review_records(donation_id,revision,admin_id,source,decision) VALUES(?,1,?,'ADMIN','APPROVED')",
+            (don_id, admin_row['id']),
+        )
+        conn.execute(
+            "UPDATE donation_forms SET status='APPROVED', approved_at='2026-11-25T10:00:00.000Z' WHERE id=?",
+            (don_id,),
+        )
+        lot_id = conn.execute(
+            "INSERT INTO inventory_lots(donation_line_id,item_type_id,subtype,attributes_json,condition,approved_quantity) VALUES(?,?,?,'{}','GOOD',?)",
+            (don_line_id, item_type_id, subtype, qty),
+        ).lastrowid
+        run_id = conn.execute(
+            "INSERT INTO allocation_runs(algorithm,snapshot_json,triggered_by) VALUES('A','{}','MANUAL')"
+        ).lastrowid
+        alloc_line_id = conn.execute(
+            'INSERT INTO allocation_lines(run_id,lot_id,request_line_id,quantity) VALUES(?,?,?,?)',
+            (run_id, lot_id, line_id, qty),
+        ).lastrowid
+        conn.execute(
+            "UPDATE allocation_runs SET status='APPROVED', approved_by=?, approved_at='2026-11-25T10:05:00.000Z' WHERE id=?",
+            (admin_row['id'], run_id),
+        )
+        return conn.execute(
+            'INSERT INTO commitments(allocation_line_id,quantity) VALUES(?,?)',
+            (alloc_line_id, qty),
+        ).lastrowid
+
+
+def _release_events(line_id: int) -> list[dict]:
+    with db.get_db() as conn:
+        rows = conn.execute(
+            "SELECT amount, event_key FROM token_events WHERE request_line_id=? AND kind='RELEASE' ORDER BY id",
+            (line_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def _cancelled_qty(line_id: int) -> int:
+    with db.get_db() as conn:
+        row = conn.execute('SELECT cancelled_quantity FROM request_lines WHERE id=?', (line_id,)).fetchone()
+        assert row is not None
+        return row['cancelled_quantity']
+
+
+def test_r4_t01_cancel_after_reallocate_qty4(client):
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    register_and_login(client, 'donor_r4_t01', 'DONOR')
+    r1 = register_and_login(client, 'rec_r4_t01', 'RECIPIENT')
+    admin_headers(client)
+
+    form = client.post('/api/v3/requests', headers=r1, json=notebook_payload(4)).json()
+    form_id, line_id = form['id'], form['lines'][0]['id']
+    assert client.post(f'/api/v3/requests/{form_id}/submit', headers=r1).status_code == 200
+    commit_id = _setup_open_commitment(line_id, qty=2, donor_name='donor_r4_t01')
+
+    res1 = client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1)
+    assert res1.status_code == 200
+    assert res1.json()['status'] == 'APPROVED'
+    assert res1.json()['lines'][0]['remaining_quantity'] == 0
+    assert _cancelled_qty(line_id) == 2
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 2
+
+    with db.get_db(write=True) as conn:
+        conn.execute('UPDATE commitments SET cancelled_quantity=2 WHERE id=?', (commit_id,))
+
+    res2 = client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1)
+    assert res2.status_code == 200
+    body2 = res2.json()
+    assert body2['status'] == 'CANCELLED'
+    assert body2['lines'][0]['remaining_quantity'] == 0
+    assert _cancelled_qty(line_id) == 4
+
+    tok = client.get('/api/v3/tokens', headers=r1).json()
+    assert tok['held'] == 0
+    assert tok['available'] == 20
+    releases = _release_events(line_id)
+    assert [e['amount'] for e in releases] == [2, 2]
+    assert len({e['event_key'] for e in releases}) == 2
+
+
+def test_r4_t02_cancel_after_reallocate_qty5(client):
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    register_and_login(client, 'donor_r4_t02', 'DONOR')
+    r1 = register_and_login(client, 'rec_r4_t02', 'RECIPIENT')
+    admin_headers(client)
+
+    form = client.post('/api/v3/requests', headers=r1, json=notebook_payload(5)).json()
+    form_id, line_id = form['id'], form['lines'][0]['id']
+    assert client.post(f'/api/v3/requests/{form_id}/submit', headers=r1).status_code == 200
+    commit_id = _setup_open_commitment(line_id, qty=2, donor_name='donor_r4_t02')
+
+    res1 = client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1)
+    assert res1.status_code == 200
+    assert res1.json()['status'] == 'APPROVED'
+    assert res1.json()['lines'][0]['remaining_quantity'] == 0
+    assert _cancelled_qty(line_id) == 3
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 2
+
+    with db.get_db(write=True) as conn:
+        conn.execute('UPDATE commitments SET cancelled_quantity=2 WHERE id=?', (commit_id,))
+
+    res2 = client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1)
+    assert res2.status_code == 200
+    body2 = res2.json()
+    assert body2['status'] == 'CANCELLED'
+    assert body2['lines'][0]['remaining_quantity'] == 0
+    assert _cancelled_qty(line_id) == 5
+
+    tok = client.get('/api/v3/tokens', headers=r1).json()
+    assert tok['held'] == 0
+    assert tok['available'] == 20
+    releases = _release_events(line_id)
+    assert [e['amount'] for e in releases] == [3, 2]
+    assert len({e['event_key'] for e in releases}) == 2
+
+
+def test_r4_t03_cancel_retry_no_new_remaining_before_and_after_terminal(client):
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    register_and_login(client, 'donor_r4_t03', 'DONOR')
+    r1 = register_and_login(client, 'rec_r4_t03', 'RECIPIENT')
+    admin_headers(client)
+
+    form = client.post('/api/v3/requests', headers=r1, json=notebook_payload(4)).json()
+    form_id, line_id = form['id'], form['lines'][0]['id']
+    assert client.post(f'/api/v3/requests/{form_id}/submit', headers=r1).status_code == 200
+    commit_id = _setup_open_commitment(line_id, qty=2, donor_name='donor_r4_t03')
+
+    assert client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1).status_code == 200
+    # Retry while APPROVED with remaining=0
+    retry_open = client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1)
+    assert retry_open.status_code == 200
+    assert retry_open.json()['status'] == 'APPROVED'
+    assert len(_release_events(line_id)) == 1
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 2
+
+    with db.get_db(write=True) as conn:
+        conn.execute('UPDATE commitments SET cancelled_quantity=2 WHERE id=?', (commit_id,))
+
+    assert client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1).json()['status'] == 'CANCELLED'
+    # Retry after terminal CANCELLED
+    retry_terminal = client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1)
+    assert retry_terminal.status_code == 409
+    assert len(_release_events(line_id)) == 2
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 0
+
+
+def test_r4_t04_multiline_partial_commitment_and_rollback_on_error(client):
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    register_and_login(client, 'donor_r4_t04', 'DONOR')
+    r1 = register_and_login(client, 'rec_r4_t04', 'RECIPIENT')
+    admin_headers(client)
+
+    payload = {
+        'purpose': 'School support',
+        'lines': [
+            {'item_type_id': 'NOTEBOOK', 'subtype': 'GRID', 'requirements': {'pages': 100}, 'quantity': 3, 'min_condition': 'USABLE'},
+            {'item_type_id': 'PENCIL', 'subtype': 'WOOD', 'requirements': {}, 'quantity': 2, 'min_condition': 'USABLE'},
+        ],
+    }
+    form = client.post('/api/v3/requests', headers=r1, json=payload).json()
+    form_id = form['id']
+    line1_id, line2_id = form['lines'][0]['id'], form['lines'][1]['id']
+    assert client.post(f'/api/v3/requests/{form_id}/submit', headers=r1).status_code == 200
+    _setup_open_commitment(line1_id, qty=2, donor_name='donor_r4_t04')
+
+    res = client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1)
+    assert res.status_code == 200
+    body = res.json()
+    assert body['status'] == 'APPROVED'
+    assert _cancelled_qty(line1_id) == 1
+    assert body['lines'][0]['reserved_quantity'] == 2
+    assert _cancelled_qty(line2_id) == 2
+    assert body['lines'][1]['remaining_quantity'] == 0
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 2
+
+    # Rollback test: error on last line rolls back earlier line updates and token events
+    form2 = client.post('/api/v3/requests', headers=r1, json=payload).json()
+    f2_id = form2['id']
+    f2_l1, f2_l2 = form2['lines'][0]['id'], form2['lines'][1]['id']
+    assert client.post(f'/api/v3/requests/{f2_id}/submit', headers=r1).status_code == 200
+    with db.get_db(write=True) as conn:
+        release_tokens(conn, f2_l2, 2, 'manual:corrupt:line2')
+
+    fail_res = client.post(f'/api/v3/requests/{f2_id}/cancel', headers=r1)
+    assert fail_res.status_code == 409
+    assert _release_events(f2_l1) == []
+    with db.get_db() as conn:
+        row = conn.execute('SELECT cancelled_quantity FROM request_lines WHERE id=?', (f2_l1,)).fetchone()
+        assert row['cancelled_quantity'] == 0
+        f_row = conn.execute('SELECT status FROM request_forms WHERE id=?', (f2_id,)).fetchone()
+        assert f_row['status'] == 'APPROVED'
+
+
+def test_r4_t05_cancel_after_reallocate_cost_gt_1(client):
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    register_and_login(client, 'donor_r4_t05', 'DONOR')
+    r1 = register_and_login(client, 'rec_r4_t05', 'RECIPIENT')
+    admin_headers(client)
+
+    payload = {
+        'purpose': 'Textbooks',
+        'lines': [
+            {
+                'item_type_id': 'TEXTBOOK',
+                'subtype': 'GENERAL',
+                'requirements': {'title': 'Math', 'grade': 5},
+                'quantity': 4,
+                'min_condition': 'USABLE',
+            }
+        ],
+    }
+    form = client.post('/api/v3/requests', headers=r1, json=payload).json()
+    form_id, line_id = form['id'], form['lines'][0]['id']
+    assert client.post(f'/api/v3/requests/{form_id}/submit', headers=r1).status_code == 200
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 8  # 4 * cost 2
+
+    commit_id = _setup_open_commitment(line_id, item_type_id='TEXTBOOK', subtype='GENERAL', qty=2, donor_name='donor_r4_t05')
+    assert client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1).json()['status'] == 'APPROVED'
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 4
+
+    with db.get_db(write=True) as conn:
+        conn.execute('UPDATE commitments SET cancelled_quantity=2 WHERE id=?', (commit_id,))
+
+    res2 = client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1)
+    assert res2.status_code == 200
+    assert res2.json()['status'] == 'CANCELLED'
+    tok = client.get('/api/v3/tokens', headers=r1).json()
+    assert tok['held'] == 0
+    assert tok['available'] == 20
+    releases = _release_events(line_id)
+    assert [e['amount'] for e in releases] == [4, 4]
+
+
+def test_r4_t06_multiple_requeues_and_partial_receive_then_cancel(client):
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    register_and_login(client, 'donor_r4_t06', 'DONOR')
+    r1 = register_and_login(client, 'rec_r4_t06', 'RECIPIENT')
+    admin_headers(client)
+
+    form = client.post('/api/v3/requests', headers=r1, json=notebook_payload(5)).json()
+    form_id, line_id = form['id'], form['lines'][0]['id']
+    assert client.post(f'/api/v3/requests/{form_id}/submit', headers=r1).status_code == 200
+    commit_id = _setup_open_commitment(line_id, qty=3, donor_name='donor_r4_t06')
+
+    # Partial receive 1 of 3
+    with db.get_db(write=True) as conn:
+        conn.execute('UPDATE commitments SET received_quantity=1 WHERE id=?', (commit_id,))
+        settle_tokens(conn, line_id, 1, 'consume:r4_t06:1')
+
+    # Cancel remaining 2 -> reserved 2 stays open
+    assert client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1).json()['status'] == 'APPROVED'
+    tok = client.get('/api/v3/tokens', headers=r1).json()
+    assert tok['held'] == 2
+    assert tok['used'] == 1
+
+    # Requeue 1 -> cancel 1
+    with db.get_db(write=True) as conn:
+        conn.execute('UPDATE commitments SET cancelled_quantity=1 WHERE id=?', (commit_id,))
+    assert client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1).json()['status'] == 'APPROVED'
+    assert client.get('/api/v3/tokens', headers=r1).json()['held'] == 1
+
+    # Requeue final 1 -> cancel final 1 -> CANCELLED
+    with db.get_db(write=True) as conn:
+        conn.execute('UPDATE commitments SET cancelled_quantity=2 WHERE id=?', (commit_id,))
+    final_res = client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1)
+    assert final_res.status_code == 200
+    body = final_res.json()
+    assert body['status'] == 'CANCELLED'
+    assert body['lines'][0]['received_quantity'] == 1
+    assert _cancelled_qty(line_id) == 4
+    assert body['lines'][0]['remaining_quantity'] == 0
+
+    tok_final = client.get('/api/v3/tokens', headers=r1).json()
+    assert tok_final['held'] == 0
+    assert tok_final['used'] == 1
+    assert tok_final['available'] == 19
+    assert [e['amount'] for e in _release_events(line_id)] == [2, 1, 1]
+
+
+def test_r4_t07_concurrent_cancels_after_reallocate(client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    activate_test_policy(monthly_tokens=20)
+    app.dependency_overrides[get_ai_service] = lambda: StubAI(status='PASS')
+
+    register_and_login(client, 'donor_r4_t07', 'DONOR')
+    r1 = register_and_login(client, 'rec_r4_t07', 'RECIPIENT')
+    admin_headers(client)
+
+    form = client.post('/api/v3/requests', headers=r1, json=notebook_payload(5)).json()
+    form_id, line_id = form['id'], form['lines'][0]['id']
+    assert client.post(f'/api/v3/requests/{form_id}/submit', headers=r1).status_code == 200
+    commit_id = _setup_open_commitment(line_id, qty=2, donor_name='donor_r4_t07')
+
+    assert client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1).status_code == 200
+    with db.get_db(write=True) as conn:
+        conn.execute('UPDATE commitments SET cancelled_quantity=2 WHERE id=?', (commit_id,))
+
+    def _do_cancel(_):
+        return client.post(f'/api/v3/requests/{form_id}/cancel', headers=r1).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(_do_cancel, range(2)))
+
+    assert sorted(statuses) == [200, 409]
+    tok = client.get('/api/v3/tokens', headers=r1).json()
+    assert tok['held'] == 0
+    assert tok['available'] == 20
+    assert [e['amount'] for e in _release_events(line_id)] == [3, 2]
