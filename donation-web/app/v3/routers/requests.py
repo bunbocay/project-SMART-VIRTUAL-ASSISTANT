@@ -5,6 +5,7 @@ from app.v3.contracts import Demand, RequestIn, RequestOut, TokenOut, UserOut
 from app.v3.database import get_db
 from app.v3.ports import AIService
 from app.v3.request_service import (
+    StalePendingRecoveryRequired,
     cancel_request,
     create_request,
     finalize_ai_assessment,
@@ -58,8 +59,18 @@ def submit(
     user: UserOut = Depends(R),
     ai_service: AIService | None = Depends(get_ai_service),
 ):
-    with get_db(write=True) as conn:
-        form_out = prepare_submit(conn, user.id, form_id)
+    try:
+        with get_db(write=True) as conn:
+            form_out = prepare_submit(conn, user.id, form_id)
+    except StalePendingRecoveryRequired as exc:
+        with get_db(write=True) as conn:
+            return recover_failed_submit(
+                conn,
+                form_id,
+                exc.revision,
+                exc.attempt_at,
+                reason=exc.reason,
+            )
     assessment, provider, model = run_ai_outside_lock(form_out, ai_service)
     try:
         with get_db(write=True) as conn:
