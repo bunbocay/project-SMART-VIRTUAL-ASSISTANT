@@ -1,4 +1,4 @@
-"""Independent V3 allocation proposal verifier (G6-04, G5-spec-1.0-rc1 candidate).
+"""Independent V3 allocation proposal verifier (G6-04, g5-spec-1.0-rc1).
 
 Pure deterministic checker: never writes to SQLite and never invokes the G5
 allocation engine. Provides:
@@ -26,13 +26,27 @@ VN_TZ = timezone(timedelta(hours=7))
 CONDITION_RANK: dict[str, int] = {"USABLE": 1, "GOOD": 2}
 PERISHABLE_CATEGORIES = frozenset({"PACKAGED_FOOD", "BEVERAGE"})
 
-# ADR06 candidate hard-gate constants (server-owned; not overridable by untrusted config)
+# ADR06 server-owned hard-gate constants (untrusted config cannot override these rules)
 GTE_NUMERIC_ATTRS = frozenset({"capacity_l", "pages", "blank_pages", "max_laptop_inches"})
 WATER_RESISTANCE_RANK: dict[str, int] = {"NONE": 0, "RESISTANT": 1, "WATERPROOF": 2}
 FUNCTIONAL_SAFETY_FIELDS = frozenset({"straps_intact", "zipper_works", "closure_works", "strap_intact", "works"})
 
-# Candidate policy registry & tolerances (ADR03–05)
-SUPPORTED_POLICY_VERSIONS = frozenset({"G5-spec-1.0-rc1"})
+CANONICAL_ATTRIBUTE_OPERATORS: dict[str, frozenset[str]] = {
+    "blank_pages": frozenset({"gte", ">=", "gte_num"}),
+    "capacity_l": frozenset({"gte", ">=", "gte_num"}),
+    "pages": frozenset({"gte", ">=", "gte_num"}),
+    "max_laptop_inches": frozenset({"gte", ">=", "gte_num", "numeric_gte"}),
+    "water_resistance": frozenset({"ordered_gte", "ordinal_water", "ordinal"}),
+}
+CANONICAL_MATCHING_RULES: dict[str, frozenset[str]] = {
+    "max_laptop_inches": frozenset({"numeric_gte", "gte", "gte_num"}),
+    "text": frozenset({"normalized_eq", "text_eq"}),
+    "water_resistance": frozenset({"ordered_gte", "ordinal_water"}),
+}
+
+# Unified canonical policy registry & tolerances (G5/G6 Round 3 agreement)
+CANONICAL_POLICY_VERSION = "g5-spec-1.0-rc1"
+SUPPORTED_POLICY_VERSIONS = frozenset({CANONICAL_POLICY_VERSION})
 METRIC_TOL = 1e-8
 BOUND_TOL = 1e-6
 REQUIRED_METRICS_COMMON = (
@@ -47,8 +61,7 @@ REQUIRED_METRICS_COMMON = (
     "mean_request_fill",
     "unmatched_line_count",
 )
-VALID_EMPTY_REASONS = frozenset({"NO_DEMAND", "NO_COMPATIBLE_EDGES"})
-TRUSTED_SOLVER_NAMES = frozenset({"scipy-highs", "highs", "scipy.optimize.milp"})
+TRUSTED_SOLVER_NAMES = frozenset({"scipy-highs", "highs", "scipy.optimize.milp", "highs via scipy"})
 
 
 class VerificationError(ValueError):
@@ -138,7 +151,7 @@ def parse_iso_date(raw: str | None) -> date | None:
 
 
 def compute_snapshot_hash(snapshot: Snapshot) -> str:
-    """Deterministic SHA-256 hash of canonicalized snapshot contents."""
+    """Canonical SHA-256 hash of snapshot contents sorted by lot_id / request_line_id."""
     payload = {
         "as_of": parse_utc_timestamp(snapshot.as_of, field_name="Snapshot.as_of").isoformat(),
         "items": [
@@ -151,6 +164,12 @@ def compute_snapshot_hash(snapshot: Snapshot) -> str:
         ],
     }
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def compute_snapshot_hash_raw_order(snapshot: Snapshot) -> str:
+    """Exact SHA-256 hash preserving snapshot list order (compatibility with G5 871fc37)."""
+    raw = json.dumps(snapshot.model_dump(), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -178,6 +197,55 @@ def _utility_fraction(r: Fraction) -> Fraction:
         Fraction(4, 5) * r + Fraction(3, 10),
         Fraction(2, 5) * r + Fraction(3, 5),
     )
+
+
+def _validate_advisory_operators(cfg_ops: Any) -> None:
+    """Allow G5 to record the exact approved ADR06 operator map; reject any override."""
+    if not isinstance(cfg_ops, Mapping):
+        raise VerificationError("INVALID_CONFIG", "attribute_operators must be a JSON object")
+    for key, op in cfg_ops.items():
+        if key not in CANONICAL_ATTRIBUTE_OPERATORS:
+            raise VerificationError(
+                "UNTRUSTED_OPERATOR_OVERRIDE",
+                f"Attribute operator override on {key!r} is not permitted by server-owned ADR06 rules",
+            )
+        if not isinstance(op, str) or op.strip().lower() not in CANONICAL_ATTRIBUTE_OPERATORS[key]:
+            raise VerificationError(
+                "UNTRUSTED_OPERATOR_OVERRIDE",
+                f"Attribute operator {key!r}={op!r} violates server-owned ADR06 rules",
+            )
+
+
+def _validate_advisory_matching_rules(cfg_rules: Any) -> None:
+    """Allow G5 to record the exact approved ADR06 matching_rules; reject any override."""
+    if not isinstance(cfg_rules, Mapping):
+        raise VerificationError("INVALID_CONFIG", "matching_rules must be a JSON object")
+    for key, rule in cfg_rules.items():
+        if key not in CANONICAL_MATCHING_RULES:
+            raise VerificationError(
+                "UNTRUSTED_OPERATOR_OVERRIDE",
+                f"Unknown matching_rules key {key!r} is not permitted",
+            )
+        if not isinstance(rule, str) or rule.strip().lower() not in CANONICAL_MATCHING_RULES[key]:
+            raise VerificationError(
+                "UNTRUSTED_OPERATOR_OVERRIDE",
+                f"matching_rules {key!r}={rule!r} violates server-owned ADR06 rules",
+            )
+
+
+def _normalize_empty_reason(config: Mapping[str, Any]) -> str | None:
+    """Accept canonical ``empty_reason`` or G5's ``reason`` field for empty graphs."""
+    raw = config.get("empty_reason")
+    if raw is None:
+        raw = config.get("reason")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    norm = raw.strip().upper()
+    if norm == "NO_DEMAND":
+        return "NO_DEMAND"
+    if norm in ("NO_COMPATIBLE_EDGES", "NO_COMPATIBLE_EDGE", "NO_EDGES"):
+        return "NO_COMPATIBLE_EDGES"
+    return norm
 
 
 def validate_snapshot_structure(
@@ -257,10 +325,6 @@ def validate_snapshot_structure(
 
         demand_by_id[d.request_line_id] = d
         demand_approved_utc[d.request_line_id] = app_utc
-
-    if active_item_types is not None:
-        # Structural check passes; inactive item types are excluded at hard gate.
-        pass
 
     return as_of_utc, as_of_vn, supply_by_id, demand_by_id, demand_approved_utc
 
@@ -427,7 +491,7 @@ def check_pair_compatibility(
                 and isinstance(required_value, str)
                 and _normalize_text(actual_value) == _normalize_text(required_value)
             )
-        elif op in ("gte", "gte_num"):
+        elif op in ("gte", "gte_num", "numeric_gte"):
             a_dec = _parse_decimal(actual_value)
             r_dec = _parse_decimal(required_value)
             matched = a_dec is not None and r_dec is not None and a_dec >= r_dec
@@ -435,7 +499,7 @@ def check_pair_compatibility(
             a_dec = _parse_decimal(actual_value)
             r_dec = _parse_decimal(required_value)
             matched = a_dec is not None and r_dec is not None and a_dec <= r_dec
-        elif op == "ordinal_water":
+        elif op in ("ordinal_water", "ordered_gte"):
             matched = (
                 actual_value in WATER_RESISTANCE_RANK
                 and required_value in WATER_RESISTANCE_RANK
@@ -531,7 +595,6 @@ def compute_independent_metrics(
     utilization = (total_allocated / total_supply) if total_supply > 0 else 0.0
     fulfillment_rate = (total_allocated / total_demand) if total_demand > 0 else 0.0
 
-    # ADR04 exact E / F / G / J over Q and R
     q_count = len(snapshot.requests)
     if q_count == 0:
         E = F = G = 0.0
@@ -627,7 +690,7 @@ def replay_algorithm_a(
     out: dict[tuple[int, int], int] = {}
     for d in ordered_demands:
         rlid = d.request_line_id
-        for lid in lots_for_line[rlid]:  # already sorted ascending by lot_id
+        for lid in lots_for_line[rlid]:
             if rem_d[rlid] <= 0:
                 break
             avail = rem_s[lid]
@@ -685,7 +748,6 @@ def replay_algorithm_b(
                 f"Algorithm B independent replay exceeded max_steps={max_steps}",
             )
 
-        # 1. Pick active request
         best_req_id: int | None = None
         best_req_key: tuple[Fraction, int, datetime, int] | None = None
         active_lines_by_req: dict[int, list[int]] = {}
@@ -706,7 +768,6 @@ def replay_algorithm_b(
 
         assert best_req_id is not None
 
-        # 2. Pick active line in chosen request
         chosen_rlid = min(
             active_lines_by_req[best_req_id],
             key=lambda rlid: (
@@ -717,7 +778,6 @@ def replay_algorithm_b(
             ),
         )
 
-        # 3. Pick lot serving fewest other active lines, tie lot_id
         chosen_lid = min(
             feasible_lots_per_line[chosen_rlid],
             key=lambda lid: (
@@ -726,7 +786,6 @@ def replay_algorithm_b(
             ),
         )
 
-        # 4. Allocate 1 unit
         rem_s[chosen_lid] -= 1
         rem_d[chosen_rlid] -= 1
         alloc_d[chosen_rlid] += 1
@@ -743,10 +802,7 @@ def _enumerate_c_small_oracle(
     *,
     max_states: int = 2_000,
 ) -> tuple[float, float, dict[tuple[int, int], int]] | None:
-    """Exact integer enumeration oracle for small C instances (ADR04 tie-break).
-
-    Returns ``(best_J, best_G, optimal_pair_map)`` or ``None`` if search space exceeds ``max_states``.
-    """
+    """Exact integer enumeration oracle for small C instances (ADR04 tie-break)."""
     fifo_demands = sorted(
         snapshot.requests,
         key=lambda d: (demand_approved_utc[d.request_line_id], d.request_id, d.line_order, d.request_line_id),
@@ -754,7 +810,6 @@ def _enumerate_c_small_oracle(
     supply_cap = {s.lot_id: s.quantity for s in snapshot.items}
     demand_cap = {d.request_line_id: d.quantity for d in snapshot.requests}
 
-    # Ordered edges in tie-break order: FIFO line order, then lot_id ascending
     edges: list[tuple[int, int]] = []
     est_states = 1
     for d in fifo_demands:
@@ -843,13 +898,13 @@ def build_strict_run_config(
     *,
     algorithm: str,
     batch_id: str,
-    policy_version: str = "G5-spec-1.0-rc1",
+    policy_version: str = CANONICAL_POLICY_VERSION,
     alpha: float | None = None,
     min_expiry_days: int = 0,
     solver: dict[str, Any] | None = None,
     empty_reason: str | None = None,
 ) -> dict[str, Any]:
-    """Helper for building canonical trusted run metadata matching G5-spec-1.0-rc1."""
+    """Helper for building canonical trusted run metadata matching g5-spec-1.0-rc1."""
     cfg: dict[str, Any] = {
         "algorithm": algorithm,
         "policy_version": policy_version,
@@ -973,7 +1028,7 @@ class AllocationVerifier:
                 if strict and policy_version not in SUPPORTED_POLICY_VERSIONS:
                     raise VerificationError(
                         "UNKNOWN_POLICY_VERSION",
-                        f"Policy version {policy_version!r} is not in supported registry",
+                        f"Policy version {policy_version!r} is not in supported registry {sorted(SUPPORTED_POLICY_VERSIONS)}",
                     )
                 if active_policy_version is not None and policy_version != active_policy_version:
                     raise VerificationError(
@@ -984,21 +1039,41 @@ class AllocationVerifier:
                 raise VerificationError("MISSING_POLICY_VERSION", "Strict approval requires policy_version")
 
             if strict:
+                for sub_ver_key in ("matching_version", "objective_version"):
+                    if sub_ver_key in config and config[sub_ver_key] is not None:
+                        if config[sub_ver_key] != policy_version:
+                            raise VerificationError(
+                                "POLICY_VERSION_MISMATCH",
+                                f"{sub_ver_key}={config[sub_ver_key]!r} != policy_version={policy_version!r}",
+                            )
+
                 batch_id = config.get("batch_id")
                 if not isinstance(batch_id, str) or not batch_id.strip():
                     raise VerificationError("MISSING_BATCH_ID", "Strict approval requires non-empty string batch_id")
+
                 snap_hash = config.get("snapshot_hash")
-                expected_hash = compute_snapshot_hash(snapshot)
-                if not isinstance(snap_hash, str) or snap_hash != expected_hash:
+                canonical_hash = compute_snapshot_hash(snapshot)
+                raw_order_hash = compute_snapshot_hash_raw_order(snapshot)
+                if not isinstance(snap_hash, str) or snap_hash not in (canonical_hash, raw_order_hash):
                     raise VerificationError(
                         "SNAPSHOT_HASH_MISMATCH",
                         "Run config snapshot_hash is missing or does not match persisted snapshot",
                     )
+
+                if "active_item_ids" in config and config["active_item_ids"] is not None:
+                    cfg_active = config["active_item_ids"]
+                    if not isinstance(cfg_active, list) or not all(isinstance(x, str) for x in cfg_active):
+                        raise VerificationError("INVALID_CONFIG", "active_item_ids must be a list of strings")
+                    if active_item_types is not None and frozenset(cfg_active) != active_item_types:
+                        raise VerificationError(
+                            "CATALOG_ACTIVE_MISMATCH",
+                            "Run active_item_ids does not match current active catalog",
+                        )
+
                 if "attribute_operators" in config and config["attribute_operators"] is not None:
-                    raise VerificationError(
-                        "UNTRUSTED_OPERATOR_OVERRIDE",
-                        "Untrusted config cannot override server-owned ADR06 attribute operators in strict mode",
-                    )
+                    _validate_advisory_operators(config["attribute_operators"])
+                if "matching_rules" in config and config["matching_rules"] is not None:
+                    _validate_advisory_matching_rules(config["matching_rules"])
             elif "attribute_operators" in config and config["attribute_operators"] is not None:
                 cfg_ops = config["attribute_operators"]
                 if not isinstance(cfg_ops, Mapping):
@@ -1083,6 +1158,13 @@ class AllocationVerifier:
         compatible_pairs = sum(len(v) for v in lots_for_line.values())
         unmatched_line_count = sum(1 for v in lots_for_line.values() if not v)
 
+        if strict and config is not None and config.get("edge_count") is not None:
+            if type(config["edge_count"]) is not int or config["edge_count"] != compatible_pairs:
+                raise VerificationError(
+                    "EDGE_COUNT_MISMATCH",
+                    f"Reported edge_count={config['edge_count']!r} != actual {compatible_pairs}",
+                )
+
         verification_level = "FEASIBILITY_ONLY"
         run_policy_check = strict or (policy_version in SUPPORTED_POLICY_VERSIONS)
 
@@ -1092,12 +1174,23 @@ class AllocationVerifier:
                     raise VerificationError("INVALID_NON_EMPTY_PROPOSAL", "Proposal must be empty when no compatible edges exist")
                 if strict:
                     expected_reason = "NO_DEMAND" if not snapshot.requests else "NO_COMPATIBLE_EDGES"
-                    empty_reason = config.get("empty_reason") if config else None
-                    if empty_reason not in VALID_EMPTY_REASONS or empty_reason != expected_reason:
+                    empty_reason = _normalize_empty_reason(config or {})
+                    if empty_reason != expected_reason:
                         raise VerificationError(
                             "MISSING_EMPTY_REASON",
-                            f"Empty graph proposal must set empty_reason={expected_reason!r}",
+                            f"Empty graph proposal must specify empty_reason/reason={expected_reason!r}, got {empty_reason!r}",
                         )
+                    if config and config.get("solver_status") is not None:
+                        allowed_empty_statuses = (
+                            ("TRIVIAL", "NOT_RUN", "HEURISTIC")
+                            if proposal.algorithm in ("A", "B")
+                            else ("TRIVIAL", "NOT_RUN", "OPTIMAL")
+                        )
+                        if config["solver_status"] not in allowed_empty_statuses:
+                            raise VerificationError(
+                                "SOLVER_NOT_OPTIMAL",
+                                f"Invalid solver_status {config['solver_status']!r} for empty {proposal.algorithm} graph",
+                            )
                 verification_level = "EMPTY_GRAPH_VERIFIED"
             elif proposal.algorithm == "A":
                 expected_map = replay_algorithm_a(snapshot, demand_approved_utc, lots_for_line)
@@ -1154,6 +1247,119 @@ class AllocationVerifier:
         self._check_metrics_tampering(proposal.metrics, metrics, strict=strict, algorithm=proposal.algorithm)
         return metrics
 
+    @staticmethod
+    def _validate_c_solver_metadata(config: Mapping[str, Any], recomputed: IndependentMetrics) -> None:
+        """Strictly validate Algorithm C solver metadata (both nested object and G5 flat format)."""
+        assert recomputed.J is not None
+        solver_field = config.get("solver")
+
+        if isinstance(solver_field, Mapping):
+            solver_name = solver_field.get("name")
+            solver_ver = solver_field.get("version")
+            solver_status = solver_field.get("status")
+            bound = solver_field.get("bound")
+            gap = solver_field.get("gap")
+            tie_stages_optimal = solver_field.get("tie_stages_optimal")
+            stage_trace = solver_field.get("stage_trace")
+        elif isinstance(solver_field, str):
+            solver_name = solver_field
+            solver_ver = config.get("solver_version")
+            solver_status = config.get("solver_status")
+            bound = config.get("objective_bound")
+            gap = config.get("mip_gap")
+            stage_trace = config.get("stage_trace")
+            solve_stages = config.get("solve_stages")
+
+            if "tie_policy" in config and config["tie_policy"] != "J,G,FIFO_LINE,PAIR_LEX":
+                raise VerificationError(
+                    "INVALID_TIE_POLICY",
+                    f"Unsupported C tie_policy={config['tie_policy']!r}",
+                )
+            if "primary_objective" in config:
+                po = config["primary_objective"]
+                if isinstance(po, bool) or not isinstance(po, (int, float)) or not math.isfinite(float(po)):
+                    raise VerificationError("INVALID_SOLVER_METADATA", "primary_objective must be finite")
+                if abs(float(po) - recomputed.J) > BOUND_TOL:
+                    raise VerificationError("SOLVER_BOUND_MISMATCH", f"primary_objective={po} != J={recomputed.J}")
+            if "secondary_objective" in config:
+                so = config["secondary_objective"]
+                if isinstance(so, bool) or not isinstance(so, (int, float)) or not math.isfinite(float(so)):
+                    raise VerificationError("INVALID_SOLVER_METADATA", "secondary_objective must be finite")
+                if abs(float(so) - recomputed.G) > BOUND_TOL:
+                    raise VerificationError("SOLVER_BOUND_MISMATCH", f"secondary_objective={so} != G={recomputed.G}")
+
+            if not isinstance(stage_trace, list) or len(stage_trace) < 2:
+                raise VerificationError(
+                    "MISSING_SOLVER_METADATA",
+                    "G5 flat C metadata requires stage_trace with at least J and G stages",
+                )
+            if solve_stages is not None and (type(solve_stages) is not int or solve_stages != len(stage_trace)):
+                raise VerificationError(
+                    "INVALID_SOLVER_METADATA",
+                    f"solve_stages={solve_stages!r} != len(stage_trace)={len(stage_trace)}",
+                )
+            for idx, st in enumerate(stage_trace):
+                if not isinstance(st, Mapping):
+                    raise VerificationError("INVALID_SOLVER_METADATA", f"stage_trace[{idx}] must be an object")
+                st_bound = st.get("bound")
+                st_val = st.get("value")
+                st_gap = st.get("gap")
+                for fname, fval in (("bound", st_bound), ("value", st_val), ("gap", st_gap)):
+                    if isinstance(fval, bool) or not isinstance(fval, (int, float)) or not math.isfinite(float(fval)):
+                        raise VerificationError(
+                            "INVALID_SOLVER_METADATA",
+                            f"stage_trace[{idx}].{fname} must be a finite number",
+                        )
+                if float(st_gap) < 0.0 or float(st_gap) > METRIC_TOL:
+                    raise VerificationError(
+                        "TIE_STAGE_NOT_OPTIMAL",
+                        f"stage_trace[{idx}] ({st.get('stage')}) gap {st_gap} exceeds tolerance {METRIC_TOL}",
+                    )
+                st_name = st.get("stage")
+                stage_tol = BOUND_TOL if st_name in ("J", "G") else max(1e-5, 1e-5 * abs(float(st_val)))
+                if abs(float(st_bound) - float(st_val)) > stage_tol:
+                    raise VerificationError(
+                        "TIE_STAGE_NOT_OPTIMAL",
+                        f"stage_trace[{idx}] ({st_name}) bound {st_bound} != value {st_val}",
+                    )
+
+            if stage_trace[0].get("stage") != "J" or abs(float(stage_trace[0]["value"]) - recomputed.J) > BOUND_TOL:
+                raise VerificationError("SOLVER_BOUND_MISMATCH", "stage_trace[0] must be optimal stage 'J'")
+            if stage_trace[1].get("stage") != "G" or abs(float(stage_trace[1]["value"]) - recomputed.G) > BOUND_TOL:
+                raise VerificationError("SOLVER_BOUND_MISMATCH", "stage_trace[1] must be optimal stage 'G'")
+            tie_stages_optimal = True
+        else:
+            raise VerificationError("MISSING_SOLVER_METADATA", "Algorithm C requires solver metadata")
+
+        if not isinstance(solver_name, str) or solver_name.strip().lower() not in TRUSTED_SOLVER_NAMES:
+            raise VerificationError("UNTRUSTED_SOLVER", f"Untrusted or missing C solver name: {solver_name!r}")
+        if not isinstance(solver_ver, str) or not solver_ver.strip():
+            raise VerificationError("MISSING_SOLVER_METADATA", "Solver version is required")
+        if solver_status != "OPTIMAL":
+            raise VerificationError(
+                "SOLVER_NOT_OPTIMAL",
+                f"Algorithm C solver status must be 'OPTIMAL', got {solver_status!r}",
+            )
+        if tie_stages_optimal is not True:
+            raise VerificationError(
+                "TIE_STAGE_NOT_OPTIMAL",
+                "Algorithm C requires tie_stages_optimal=True for operational approval",
+            )
+        if isinstance(bound, bool) or not isinstance(bound, (int, float)) or not math.isfinite(float(bound)):
+            raise VerificationError("MISSING_SOLVER_BOUND", "Solver bound must be a finite number")
+        if isinstance(gap, bool) or not isinstance(gap, (int, float)) or not math.isfinite(float(gap)):
+            raise VerificationError("MISSING_SOLVER_GAP", "Solver gap must be a finite number")
+        if float(gap) < 0.0 or float(gap) > METRIC_TOL:
+            raise VerificationError("SOLVER_GAP_EXCEEDED", f"Solver gap {gap} exceeds tolerance {METRIC_TOL}")
+        if abs(float(bound) - recomputed.J) > BOUND_TOL:
+            raise VerificationError(
+                "SOLVER_BOUND_MISMATCH",
+                f"Solver bound {bound} contradicts recomputed J={recomputed.J}",
+            )
+        if isinstance(solver_field, Mapping) and stage_trace is not None:
+            if not isinstance(stage_trace, list) or not stage_trace:
+                raise VerificationError("INVALID_SOLVER_METADATA", "Nested solver.stage_trace must be non-empty list")
+
     def _verify_algorithm_c(
         self,
         *,
@@ -1177,42 +1383,9 @@ class AllocationVerifier:
         )
         assert temp_metrics.J is not None
 
-        # Validate trusted solver metadata when strict
         if strict:
-            solver = config.get("solver")
-            if not isinstance(solver, Mapping):
-                raise VerificationError("MISSING_SOLVER_METADATA", "Algorithm C requires solver metadata object")
-            solver_name = solver.get("name")
-            if not isinstance(solver_name, str) or solver_name.strip().lower() not in TRUSTED_SOLVER_NAMES:
-                raise VerificationError("UNTRUSTED_SOLVER", f"Untrusted or missing C solver name: {solver_name!r}")
-            solver_ver = solver.get("version")
-            if not isinstance(solver_ver, str) or not solver_ver.strip():
-                raise VerificationError("MISSING_SOLVER_METADATA", "Solver version is required")
-            if solver.get("status") != "OPTIMAL":
-                raise VerificationError(
-                    "SOLVER_NOT_OPTIMAL",
-                    f"Algorithm C solver status must be 'OPTIMAL', got {solver.get('status')!r}",
-                )
-            if solver.get("tie_stages_optimal") is not True:
-                raise VerificationError(
-                    "TIE_STAGE_NOT_OPTIMAL",
-                    "Algorithm C requires tie_stages_optimal=True for operational approval",
-                )
-            bound = solver.get("bound")
-            gap = solver.get("gap")
-            if isinstance(bound, bool) or not isinstance(bound, (int, float)) or not math.isfinite(float(bound)):
-                raise VerificationError("MISSING_SOLVER_BOUND", "Solver bound must be a finite number")
-            if isinstance(gap, bool) or not isinstance(gap, (int, float)) or not math.isfinite(float(gap)):
-                raise VerificationError("MISSING_SOLVER_GAP", "Solver gap must be a finite number")
-            if float(gap) < 0.0 or float(gap) > METRIC_TOL:
-                raise VerificationError("SOLVER_GAP_EXCEEDED", f"Solver gap {gap} exceeds tolerance {METRIC_TOL}")
-            if abs(float(bound) - temp_metrics.J) > BOUND_TOL:
-                raise VerificationError(
-                    "SOLVER_BOUND_MISMATCH",
-                    f"Solver bound {bound} contradicts recomputed J={temp_metrics.J}",
-                )
+            self._validate_c_solver_metadata(config, temp_metrics)
 
-        # Small exact enumerator oracle when state space fits within budget
         oracle = _enumerate_c_small_oracle(
             snapshot,
             demand_approved_utc,
@@ -1267,7 +1440,6 @@ class AllocationVerifier:
                     f"Reported {key}={reported[key]} != actual {expected_val}",
                 )
 
-        # Backward-compatible legacy metric keys
         for key in ("total_allocated", "allocated_quantity"):
             if key in reported and abs(float(reported[key]) - actual.total_allocated) > 1e-6:
                 raise VerificationError(

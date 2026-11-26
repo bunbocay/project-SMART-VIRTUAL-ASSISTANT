@@ -26,7 +26,13 @@ from app.v3.contracts import (
 )
 from app.v3.database import SCHEMA_VERSION, get_db
 from app.v3.ports import RequestService
-from app.v3.review_service import LocalRequestPortAdapter, _read_setting, _vn_now, _write_audit
+from app.v3.review_service import (
+    LocalRequestPortAdapter,
+    _read_setting,
+    _vn_now,
+    _write_audit,
+    translate_port_error,
+)
 from app.v3.verification import (
     AllocationVerifier,
     VerificationError,
@@ -44,6 +50,15 @@ class ResultError(Exception):
         self.code = code
         self.message = message
         super().__init__(f"[{code}] {message}")
+
+
+def _translate_result_port_error(exc: Exception, default_code: str) -> ResultError | None:
+    if isinstance(exc, ResultError):
+        return exc
+    mapped = translate_port_error(exc, default_code)
+    if mapped is not None:
+        return ResultError(mapped.status_code, mapped.code, mapped.message)
+    return None
 
 
 class _StaleRunError(Exception):
@@ -291,6 +306,28 @@ class ResultService:
                     return _load_run_out(conn, run_id)
 
                 # Decision == APPROVED
+                policy_status = _read_setting(conn, "policy_status", "DRAFT")
+                if policy_status != "ACTIVE":
+                    raise ResultError(
+                        409,
+                        "POLICY_NOT_ACTIVE",
+                        f"Cannot approve allocation run while policy_status is {policy_status!r}",
+                    )
+
+                # Canonical G5 setting key is g5_policy_version (fall back to legacy key only if absent)
+                g5_ver = _read_setting(conn, "g5_policy_version", None)
+                alloc_ver = _read_setting(conn, "allocation_policy_version", None)
+                for val in (g5_ver, alloc_ver):
+                    if val is not None and not isinstance(val, str):
+                        raise ResultError(409, "INVALID_POLICY_CONFIG", "Policy version setting must be a string")
+                if g5_ver is not None and alloc_ver is not None and g5_ver != alloc_ver:
+                    raise ResultError(
+                        409,
+                        "INVALID_POLICY_CONFIG",
+                        f"Conflicting g5_policy_version={g5_ver!r} and allocation_policy_version={alloc_ver!r}",
+                    )
+                active_policy_ver = g5_ver if g5_ver is not None else alloc_ver
+
                 line_rows = conn.execute(
                     "SELECT id, lot_id, request_line_id, quantity "
                     "FROM allocation_lines WHERE run_id = ? ORDER BY id",
@@ -318,17 +355,7 @@ class ResultService:
                 except Exception as exc:
                     raise ResultError(422, "CORRUPT_RUN_PAYLOAD", f"Invalid persisted run data: {exc}") from exc
 
-                # 1. Strict independent policy & metadata verification (R2-02 / R2-03)
-                policy_status = _read_setting(conn, "policy_status", "DRAFT")
-                if policy_status != "ACTIVE":
-                    raise ResultError(
-                        409,
-                        "POLICY_NOT_ACTIVE",
-                        f"Cannot approve allocation run while policy_status is {policy_status!r}",
-                    )
-                active_policy_ver = _read_setting(conn, "allocation_policy_version", None)
-                if active_policy_ver is not None and not isinstance(active_policy_ver, str):
-                    raise ResultError(409, "INVALID_POLICY_CONFIG", "allocation_policy_version setting must be string")
+                # 1. Strict independent policy & metadata verification
                 active_types = frozenset(
                     r["id"] for r in conn.execute("SELECT id FROM item_types WHERE active = 1").fetchall()
                 )
@@ -343,7 +370,7 @@ class ResultService:
                 except VerificationError as exc:
                     raise ResultError(422, exc.code, str(exc)) from exc
 
-                # 2. Prevent approving two competing runs from the same batch_id (mandatory in strict mode)
+                # 2. Prevent approving two competing runs from the same batch_id
                 batch_id = config["batch_id"]
                 competing = conn.execute(
                     "SELECT id FROM allocation_runs "
@@ -357,7 +384,7 @@ class ResultService:
                         f"Batch {batch_id!r} already has approved run {competing['id']}",
                     )
 
-                # 3. Fail closed if ANY raw supply/demand balance in DB is negative (even inactive/closed)
+                # 3. Fail closed if ANY raw supply/demand balance in DB is negative
                 neg = conn.execute(
                     "SELECT 1 FROM inventory_lots l "
                     "LEFT JOIN (SELECT lot_id, sum(reserved_quantity) res, sum(received_quantity) rec "
@@ -373,7 +400,7 @@ class ResultService:
                 if neg is not None:
                     raise ResultError(409, "NEGATIVE_BALANCE", "Negative raw balance detected; reconcile before approval")
 
-                # 4. Live revalidation under write lock (expiry, active catalog, live stock/demand/exact open hold)
+                # 4. Live revalidation under write lock
                 needed_supply: dict[int, int] = {}
                 needed_demand: dict[int, int] = {}
                 for row in line_rows:
@@ -438,7 +465,6 @@ class ResultService:
                             "STALE_DEMAND",
                             f"Request line {req_line_id} live remaining {rem} < required {req_qty}",
                         )
-                    # Check exact full open hold = (approved - cancelled - received) * token_cost (R2-01)
                     open_unreceived = (
                         int(req_row["approved_quantity"])
                         - int(req_row["cancelled_quantity"])
@@ -479,7 +505,7 @@ class ResultService:
                     except VerificationError as exc:
                         raise _StaleRunError("STALE_COMPATIBILITY", str(exc)) from exc
 
-                # 5. Atomic commit: APPROVED first (unlocks commitment_insert_guard), then all commitments
+                # 5. Atomic commit
                 conn.execute(
                     "UPDATE allocation_runs "
                     "SET status = 'APPROVED', approved_by = ?, approved_at = ?, updated_at = ? "
@@ -658,14 +684,19 @@ class ResultService:
                 (payload.quantity, now, commitment_id),
             )
             token_event_key = f"handover-receive:{payload.event_key}"
-            self.request_service.settle_tokens(
-                conn,
-                req_line_id,
-                payload.quantity,
-                token_event_key,
-            )
+            try:
+                self.request_service.settle_tokens(
+                    conn,
+                    req_line_id,
+                    payload.quantity,
+                    token_event_key,
+                )
+            except Exception as exc:
+                mapped = _translate_result_port_error(exc, "REQUEST_PORT_ERROR")
+                if mapped is not None:
+                    raise mapped from exc
+                raise
 
-            # Postcondition: exact CONSUME ledger entry & hold delta must exist in this transaction (R2-06)
             te_row = conn.execute(
                 "SELECT request_line_id, kind, amount FROM token_events WHERE event_key = ?",
                 (token_event_key,),
@@ -794,12 +825,20 @@ class ResultService:
                     (payload.quantity, now, req_line_id),
                 )
                 release_key = f"handover-cancel:{payload.event_key}"
-                self.request_service.release_tokens(
-                    conn,
-                    req_line_id,
-                    required_release,
-                    release_key,
-                )
+                # Pass item quantity (payload.quantity) to match G4 RequestService.release_tokens
+                try:
+                    self.request_service.release_tokens(
+                        conn,
+                        req_line_id,
+                        payload.quantity,
+                        release_key,
+                    )
+                except Exception as exc:
+                    mapped = _translate_result_port_error(exc, "REQUEST_PORT_ERROR")
+                    if mapped is not None:
+                        raise mapped from exc
+                    raise
+
                 te_row = conn.execute(
                     "SELECT request_line_id, kind, amount FROM token_events WHERE event_key = ?",
                     (release_key,),
@@ -990,7 +1029,7 @@ def reconcile_database(conn: sqlite3.Connection | None = None) -> Reconciliation
     if unreviewed_requests:
         issues.append(f"Approved request_forms lacking review record: {[r[0] for r in unreviewed_requests]}")
 
-    # 4. Raw supply & demand balances (even when inactive/closed)
+    # 4. Raw supply & demand balances
     raw_neg_lots = conn.execute(
         "SELECT l.id FROM inventory_lots l "
         "LEFT JOIN (SELECT lot_id, sum(reserved_quantity) res, sum(received_quantity) rec "
@@ -1035,7 +1074,7 @@ def reconcile_database(conn: sqlite3.Connection | None = None) -> Reconciliation
     if handover_mismatch:
         issues.append(f"Commitment counters mismatch handover_events: {[r[0] for r in handover_mismatch]}")
 
-    # 6. Bidirectional handover_events <-> token_events linkage (R2-09)
+    # 6. Bidirectional handover_events <-> token_events linkage
     missing_consume = conn.execute(
         "SELECT h.id FROM handover_events h "
         "JOIN commitments c ON c.id = h.commitment_id "
@@ -1068,7 +1107,7 @@ def reconcile_database(conn: sqlite3.Connection | None = None) -> Reconciliation
     if orphan_cancel_release:
         issues.append(f"Orphan handover RELEASE token_events without CANCELLED handover: {[r[0] for r in orphan_cancel_release]}")
 
-    # 7. Token hold consistency on APPROVED & terminal (REJECTED/CANCELLED) request forms
+    # 7. Token hold consistency on APPROVED & terminal request forms
     terminal_with_hold = conn.execute(
         "SELECT q.id FROM request_lines q "
         "JOIN request_forms rf ON rf.id = q.request_id "

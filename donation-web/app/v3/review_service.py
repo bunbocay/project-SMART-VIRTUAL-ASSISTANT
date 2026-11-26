@@ -5,10 +5,13 @@ and pass the active ``sqlite3.Connection`` directly to G3/G4 service ports.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import sqlite3
 from datetime import datetime
 from typing import Any, Callable
+
+from fastapi import HTTPException
 
 from app.v3.auth import utc
 from app.v3.catalog import BY_ID, validate_attributes
@@ -23,7 +26,7 @@ from app.v3.contracts import (
 )
 from app.v3.database import get_db
 from app.v3.ports import InventoryService, RequestService
-from app.v3.verification import VN_TZ, VerificationError, check_supply_safety
+from app.v3.verification import CONDITION_RANK, VN_TZ, VerificationError, check_supply_safety
 
 ALLOWED_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
 KNOWN_FAMILIES = frozenset(spec["family"] for spec in BY_ID.values())
@@ -38,6 +41,27 @@ class ReviewError(Exception):
         self.message = message
         super().__init__(f"[{code}] {message}")
 
+
+def translate_port_error(exc: Exception, default_code: str) -> ReviewError | None:
+    """Translate 4xx domain/validation errors from real G3/G4 ports cleanly (no HTTP 500)."""
+    if isinstance(exc, ReviewError):
+        return exc
+    if isinstance(exc, HTTPException) and 400 <= exc.status_code < 500:
+        return ReviewError(exc.status_code, default_code, str(exc.detail))
+    status = getattr(exc, "status_code", None)
+    if not isinstance(status, int):
+        status = getattr(exc, "status", None)
+    if isinstance(status, int) and 400 <= status < 500:
+        code = getattr(exc, "code", None) or default_code
+        msg = getattr(exc, "message", None) or getattr(exc, "detail", None) or str(exc)
+        return ReviewError(status, str(code), str(msg))
+    if type(exc).__name__ == "ServiceError":
+        code = getattr(exc, "code", None) or default_code
+        msg = getattr(exc, "message", None) or getattr(exc, "detail", None) or str(exc)
+        return ReviewError(422, str(code), str(msg))
+    if isinstance(exc, ValueError):
+        return ReviewError(422, default_code, str(exc))
+    return None
 
 def _vn_now(clock: Callable[[], datetime] | None = None) -> datetime:
     if clock is not None:
@@ -74,7 +98,7 @@ def _read_setting(conn: sqlite3.Connection, key: str, default: Any = None) -> An
 
 
 class LocalInventoryPortAdapter:
-    """Protocol-compliant fallback for G3 ``InventoryService`` until G3 merges."""
+    """Protocol-compliant fallback for G3 ``InventoryService`` on isolated G6 branch."""
 
     def create_approved_lots(
         self,
@@ -108,7 +132,7 @@ class LocalInventoryPortAdapter:
 
 
 class LocalRequestPortAdapter:
-    """Protocol-compliant fallback for G4 ``RequestService`` until G4 merges."""
+    """Protocol-compliant fallback for G4 ``RequestService`` matching G4 item-quantity semantics."""
 
     def __init__(self, *, clock: Callable[[], datetime] | None = None) -> None:
         self.clock = clock
@@ -155,6 +179,7 @@ class LocalRequestPortAdapter:
         received: int,
         event_key: str,
     ) -> None:
+        """Consume tokens for ``received`` item units (multiplied by locked token_cost)."""
         if received <= 0:
             raise ReviewError(422, "INVALID_SETTLE_QUANTITY", "Settled received quantity must be positive")
         line = conn.execute(
@@ -203,9 +228,17 @@ class LocalRequestPortAdapter:
         quantity: int,
         event_key: str,
     ) -> None:
-        """Release ``quantity`` tokens (token amount, not item count) back from hold."""
+        """Release tokens for ``quantity`` item units (aligned with G4 RequestService)."""
         if quantity <= 0:
-            raise ReviewError(422, "INVALID_RELEASE_QUANTITY", "Released token amount must be positive")
+            raise ReviewError(422, "INVALID_RELEASE_QUANTITY", "Released item quantity must be positive")
+        line = conn.execute(
+            "SELECT token_cost FROM request_lines WHERE id = ?",
+            (request_line_id,),
+        ).fetchone()
+        if line is None:
+            raise ReviewError(404, "REQUEST_LINE_NOT_FOUND", f"Request line {request_line_id} not found")
+
+        release_amount = quantity * int(line["token_cost"])
         existing = conn.execute(
             "SELECT request_line_id, kind, amount FROM token_events WHERE event_key = ?",
             (event_key,),
@@ -214,7 +247,7 @@ class LocalRequestPortAdapter:
             if (
                 int(existing["request_line_id"]) == request_line_id
                 and existing["kind"] == "RELEASE"
-                and int(existing["amount"]) == quantity
+                and int(existing["amount"]) == release_amount
             ):
                 return
             raise ReviewError(409, "EVENT_KEY_CONFLICT", f"Conflicting token event_key {event_key}")
@@ -224,17 +257,17 @@ class LocalRequestPortAdapter:
             (request_line_id,),
         ).fetchone()
         held = int(held_row["held"]) if held_row else 0
-        if held < quantity:
+        if held < release_amount:
             raise ReviewError(
                 409,
                 "INSUFFICIENT_TOKEN_HOLD",
-                f"Cannot release {quantity} tokens on request line {request_line_id}; only {held} held",
+                f"Cannot release {release_amount} tokens ({quantity} units) on request line {request_line_id}; only {held} held",
             )
 
         conn.execute(
             "INSERT INTO token_events(request_line_id, kind, amount, event_key, period, created_at) "
             "VALUES(?, 'RELEASE', ?, ?, ?, ?)",
-            (request_line_id, quantity, event_key, _vn_period_now(self.clock), utc()),
+            (request_line_id, release_amount, event_key, _vn_period_now(self.clock), utc()),
         )
 
 
@@ -461,6 +494,12 @@ class ReviewService:
                         "UNUSABLE_SOURCE_LINE",
                         f"Cannot approve lots from UNUSABLE donation line {lot.donation_line_id}",
                     )
+                if CONDITION_RANK[lot.condition] > CONDITION_RANK[src["condition"]]:
+                    raise ReviewError(
+                        422,
+                        "CONDITION_UPGRADE_NOT_ALLOWED",
+                        f"Cannot upgrade lot condition from {src['condition']} to {lot.condition} on line {lot.donation_line_id}",
+                    )
                 if lot.item_type_id != src["item_type_id"]:
                     raise ReviewError(
                         422,
@@ -545,7 +584,14 @@ class ReviewService:
                 (now, now, form_id),
             )
 
-            created_lot_ids = self.inventory_service.create_approved_lots(conn, form_id, payload)
+            try:
+                created_lot_ids = self.inventory_service.create_approved_lots(conn, form_id, payload)
+            except Exception as exc:
+                mapped = translate_port_error(exc, "INVENTORY_PORT_ERROR")
+                if mapped is not None:
+                    raise mapped from exc
+                raise
+
             if len(created_lot_ids) != len(payload.lots):
                 raise ReviewError(
                     500,
@@ -553,7 +599,6 @@ class ReviewService:
                     f"Expected {len(payload.lots)} lots created, got {len(created_lot_ids)}",
                 )
 
-            # Full postcondition check on every created lot & line total
             for line_id, expected_qty in qty_by_line.items():
                 actual_row = conn.execute(
                     "SELECT coalesce(sum(approved_quantity), 0) AS total "
@@ -639,6 +684,29 @@ class ReviewService:
                 return True
         return False
 
+    def _call_g4_precheck(self, conn: sqlite3.Connection, form_id: int, revision: int) -> None:
+        """Invoke real G4 RequestService precheck hook if exposed (supports G4's actual method name)."""
+        for attr in ("validate_request_ready_for_approval", "validate_for_manual_approval"):
+            fn = getattr(self.request_service, attr, None)
+            if callable(fn):
+                try:
+                    sig = inspect.signature(fn)
+                    params = [
+                        p
+                        for p in sig.parameters.values()
+                        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+                    ]
+                    if len(params) >= 3:
+                        fn(conn, form_id, revision)
+                    else:
+                        fn(conn, form_id)
+                except Exception as exc:
+                    mapped = translate_port_error(exc, "REQUEST_PRECHECK_ERROR")
+                    if mapped is not None:
+                        raise mapped from exc
+                    raise
+                return
+
     def _validate_recipient_quota_and_holds(
         self,
         conn: sqlite3.Connection,
@@ -655,7 +723,7 @@ class ReviewService:
             )
 
         monthly_allowance = _read_setting(conn, "monthly_tokens", None)
-        if type(monthly_allowance) is not int or monthly_allowance <= 0:
+        if type(monthly_allowance) is not int or monthly_allowance < 0:
             raise ReviewError(
                 409,
                 "INVALID_TOKEN_POLICY",
@@ -682,7 +750,6 @@ class ReviewService:
             line_id = int(row["id"])
             item_type_id = row["item_type_id"]
 
-            # Pre-approval line must not already have commitments or cancelled/received activity
             if int(row["cancelled_quantity"]) != 0 or int(row["approved_quantity"]) != 0:
                 raise ReviewError(
                     409,
@@ -742,7 +809,6 @@ class ReviewService:
             required_hold = qty * cost
             total_required_tokens += required_hold
 
-            # Exact hold check against both v_token_held and raw append-only ledger
             held_view_row = conn.execute(
                 "SELECT held FROM v_token_held WHERE request_line_id = ?",
                 (line_id,),
@@ -767,7 +833,6 @@ class ReviewService:
                 fam = catalog_item["family"]
                 family_qty_in_form[fam] = family_qty_in_form.get(fam, 0) + qty
 
-        # Monthly allowance = all outstanding holds (any month) + current VN month consumption
         current_period = _vn_period_now(self.clock)
         total_held_row = conn.execute(
             "SELECT coalesce(sum(held), 0) AS total_held FROM v_token_held WHERE recipient_id = ?",
@@ -792,7 +857,6 @@ class ReviewService:
                 f"Recipient {recipient_id} token commitment ({total_held + total_used}) exceeds allowance ({monthly_allowance})",
             )
 
-        # Family caps: open approved (not yet received/cancelled) + received in current VN month + this form
         if isinstance(family_caps, dict):
             for fam, cap in family_caps.items():
                 if fam not in family_qty_in_form:
@@ -833,9 +897,7 @@ class ReviewService:
                         f"Family {fam!r} quantity exceeds cap {cap} for recipient {recipient_id}",
                     )
 
-        validator = getattr(self.request_service, "validate_for_manual_approval", None)
-        if callable(validator):
-            validator(conn, form_id, revision)
+        self._call_g4_precheck(conn, form_id, revision)
 
     def review_request(
         self,
@@ -918,14 +980,44 @@ class ReviewService:
                 released: dict[int, int] = {}
                 for row in line_rows:
                     line_id = int(row["id"])
+                    cost = int(row["token_cost"])
                     held_row = conn.execute(
                         "SELECT held FROM v_token_held WHERE request_line_id = ?",
                         (line_id,),
                     ).fetchone()
                     held = int(held_row["held"]) if held_row else 0
                     if held > 0:
+                        if cost <= 0 or held % cost != 0:
+                            raise ReviewError(
+                                409,
+                                "INVALID_TOKEN_HOLD_ALIGNMENT",
+                                f"Request line {line_id} held={held} is not a multiple of token_cost={cost}",
+                            )
+                        release_item_qty = held // cost
                         event_key = f"review-reject:req:{form_id}:r{payload.revision}:line:{line_id}"
-                        self.request_service.release_tokens(conn, line_id, held, event_key)
+                        try:
+                            self.request_service.release_tokens(conn, line_id, release_item_qty, event_key)
+                        except Exception as exc:
+                            mapped = translate_port_error(exc, "REQUEST_PORT_ERROR")
+                            if mapped is not None:
+                                raise mapped from exc
+                            raise
+
+                        te_row = conn.execute(
+                            "SELECT request_line_id, kind, amount FROM token_events WHERE event_key = ?",
+                            (event_key,),
+                        ).fetchone()
+                        if (
+                            te_row is None
+                            or int(te_row["request_line_id"]) != line_id
+                            or te_row["kind"] != "RELEASE"
+                            or int(te_row["amount"]) != held
+                        ):
+                            raise ReviewError(
+                                409,
+                                "TOKEN_RELEASE_MISMATCH",
+                                f"Expected exact RELEASE of {held} tokens on request line {line_id}",
+                            )
                         post_held_row = conn.execute(
                             "SELECT held FROM v_token_held WHERE request_line_id = ?",
                             (line_id,),
@@ -974,7 +1066,13 @@ class ReviewService:
                 "VALUES(?, ?, ?, 'ADMIN', 'APPROVED', ?, ?)",
                 (form_id, payload.revision, admin_id, reason, now),
             )
-            self.request_service.enter_queue(conn, form_id, payload)
+            try:
+                self.request_service.enter_queue(conn, form_id, payload)
+            except Exception as exc:
+                mapped = translate_port_error(exc, "REQUEST_PORT_ERROR")
+                if mapped is not None:
+                    raise mapped from exc
+                raise
 
             refreshed = conn.execute(
                 "SELECT status, approved_at FROM request_forms WHERE id = ?",
@@ -987,7 +1085,6 @@ class ReviewService:
                     "RequestService.enter_queue did not transition form to APPROVED",
                 )
 
-            # Exact postcondition on every line (rolls back entire transaction on any violation)
             post_lines = conn.execute(
                 "SELECT id, quantity, approved_quantity, token_cost FROM request_lines WHERE request_id = ?",
                 (form_id,),

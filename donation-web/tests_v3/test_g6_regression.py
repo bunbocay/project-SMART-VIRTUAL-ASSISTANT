@@ -5,9 +5,19 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.v3.database as db_mod
-from app.v3.auth import create_admin, utc
+from app.v3.auth import create_admin
 from app.v3.catalog import BY_ID
-from app.v3.contracts import AllocationLine, DecisionIn, Demand, HandoverIn, Proposal, ReviewIn, Snapshot, Supply
+from app.v3.contracts import (
+    AllocationLine,
+    Demand,
+    DonationReviewIn,
+    HandoverIn,
+    LotIn,
+    Proposal,
+    ReviewIn,
+    Snapshot,
+    Supply,
+)
 from app.v3.database import get_db
 from app.v3.result_service import ResultError, ResultService, reconcile_database
 from app.v3.review_service import LocalRequestPortAdapter, ReviewError, ReviewService
@@ -15,11 +25,11 @@ from app.v3.snapshot import read_snapshot
 from app.v3.verification import (
     AllocationVerifier,
     VerificationError,
-    build_compatibility_graph,
     build_strict_run_config,
     check_pair_compatibility,
     check_supply_safety,
     compute_independent_metrics,
+    compute_snapshot_hash,
     parse_vn_date,
 )
 from main import app
@@ -101,7 +111,6 @@ def test_t01_t02_t03_exact_token_hold_and_postcondition_rollback(reg_env):
         hold_tokens=False,
     )
     with get_db(write=True) as conn:
-        # Release excess form's hold so monthly quota stays clean
         conn.execute(
             "INSERT INTO token_events(request_line_id, kind, amount, event_key, period) "
             "VALUES(?, 'RELEASE', 5, 't01-cleanup', '2026-11')",
@@ -495,7 +504,6 @@ def test_t34_reconcile_detects_orphan_ledger_and_terminal_hold(reg_env):
         hold_tokens=True,
     )
     with get_db(write=True) as conn:
-        # Force terminal REJECTED without releasing hold + inject orphan CONSUME
         conn.execute("UPDATE request_forms SET status = 'REJECTED' WHERE id = ?", (req_id,))
         conn.execute(
             "INSERT INTO token_events(request_line_id, kind, amount, event_key, period) "
@@ -542,4 +550,226 @@ def test_r11_donor_rejects_inactive_catalog_item(reg_env):
     assert res.status_code == 422
     assert "INACTIVE_ITEM_TYPE" in res.json()["detail"]
     with get_db() as conn:
+        assert conn.execute("SELECT count(*) FROM inventory_lots").fetchone()[0] == 0
+
+
+def test_r3_g5_real_metadata_formats_and_operator_tamper_guards(reg_env):
+    """G6-R3-01..04: verify exact G5 flat C solver metadata, empty A/C shapes, active_item_ids, and tamper guards."""
+    # 1. Real G5 normal_C_02 shape (alpha=0.2, flat solver metadata, g5-spec-1.0-rc1)
+    snap_02 = Snapshot(
+        as_of="2026-11-26T14:38:00.841275+00:00",
+        items=[
+            Supply(lot_id=1, item_type_id="NOTEBOOK", subtype="GRID", attributes={}, condition="GOOD", expiry_date=None, quantity=4)
+        ],
+        requests=[
+            Demand(request_id=1, request_line_id=1, line_order=1, approved_at="2026-11-26T14:38:00.698290Z", item_type_id="NOTEBOOK", subtype=None, requirements={}, min_condition="USABLE", quantity=4),
+            Demand(request_id=2, request_line_id=2, line_order=1, approved_at="2026-11-26T14:38:00.698290Z", item_type_id="NOTEBOOK", subtype=None, requirements={}, min_condition="USABLE", quantity=4),
+        ],
+    )
+    prop_02 = Proposal(
+        algorithm="C",
+        lines=[AllocationLine(lot_id=1, request_line_id=1, quantity=2), AllocationLine(lot_id=1, request_line_id=2, quantity=2)],
+        metrics={
+            "E": 0.0, "F": 0.7, "G": 0.5, "J": 0.56,
+            "coverage_any_line": 1.0, "coverage_any_request": 1.0,
+            "full_line_rate": 0.0, "full_request_rate": 0.0,
+            "mean_line_fill": 0.5, "mean_request_fill": 0.5, "unmatched_line_count": 0.0,
+        },
+    )
+    cfg_02 = {
+        "algorithm": "C",
+        "alpha": 0.2,
+        "policy_version": "g5-spec-1.0-rc1",
+        "matching_version": "g5-spec-1.0-rc1",
+        "objective_version": "g5-spec-1.0-rc1",
+        "batch_id": "g5:ff8906ad9d877ea19a21771801b82c18df7b788127126ff3477ec369ec0a50bf",
+        "snapshot_hash": "a423c76c70653d29748d98e2b6c63929da8787ec2ec2fb854eec7ba64707da9c",
+        "active_item_ids": ["NOTEBOOK", "ERASER"],
+        "attribute_operators": {"blank_pages": "gte", "capacity_l": "gte", "pages": "gte"},
+        "matching_rules": {"max_laptop_inches": "numeric_gte", "text": "normalized_eq", "water_resistance": "ordered_gte"},
+        "edge_count": 2,
+        "min_expiry_days": 7,
+        "solver": "HiGHS via SciPy",
+        "solver_version": "1.17.0",
+        "solver_status": "OPTIMAL",
+        "objective_bound": 0.5599999999999999,
+        "mip_gap": 0.0,
+        "primary_objective": 0.5599999999999999,
+        "secondary_objective": 0.5,
+        "solve_stages": 5,
+        "tie_policy": "J,G,FIFO_LINE,PAIR_LEX",
+        "reason": "computed",
+        "stage_trace": [
+            {"bound": 0.5599999999999999, "gap": 0.0, "stage": "J", "value": 0.5599999999999999},
+            {"bound": 0.5, "gap": 0.0, "stage": "G", "value": 0.5},
+            {"bound": 2.0000002500000056, "gap": 0.0, "stage": "line:1", "value": 2.0},
+            {"bound": 2.0, "gap": 0.0, "stage": "line:2", "value": 2.0},
+            {"bound": 2.0, "gap": 0.0, "stage": "pair:1:1", "value": 2.0},
+        ],
+    }
+    m02 = AllocationVerifier().verify_strict(
+        snap_02,
+        prop_02,
+        config=cfg_02,
+        active_policy_version="g5-spec-1.0-rc1",
+        active_item_types=frozenset({"NOTEBOOK", "ERASER"}),
+    )
+    assert m02.verification_level == "ORACLE_PROVEN_OPTIMAL"
+
+    # Tampered operator override must fail closed
+    cfg_bad_op = dict(cfg_02, attribute_operators={"pages": "eq"})
+    with pytest.raises(VerificationError) as e_op:
+        AllocationVerifier().verify_strict(snap_02, prop_02, config=cfg_bad_op)
+    assert e_op.value.code == "UNTRUSTED_OPERATOR_OVERRIDE"
+
+    # Tampered edge_count must fail closed
+    cfg_bad_edges = dict(cfg_02, edge_count=99)
+    with pytest.raises(VerificationError) as e_edge:
+        AllocationVerifier().verify_strict(snap_02, prop_02, config=cfg_bad_edges)
+    assert e_edge.value.code == "EDGE_COUNT_MISMATCH"
+
+    # Active catalog drift must fail closed
+    with pytest.raises(VerificationError) as e_cat:
+        AllocationVerifier().verify_strict(
+            snap_02,
+            prop_02,
+            config=cfg_02,
+            active_item_types=frozenset({"NOTEBOOK"}),
+        )
+    assert e_cat.value.code == "CATALOG_ACTIVE_MISMATCH"
+
+    # 2. Real G5 empty_C_05 shape (reason='no_demand', solver_status='TRIVIAL')
+    snap_empty = Snapshot(
+        as_of="2026-11-26T14:38:01.522668+00:00",
+        items=[Supply(lot_id=1, item_type_id="NOTEBOOK", subtype="GRID", attributes={}, condition="GOOD", expiry_date=None, quantity=4)],
+        requests=[],
+    )
+    prop_empty = Proposal(
+        algorithm="C",
+        lines=[],
+        metrics={
+            "E": 0.0, "F": 0.0, "G": 0.0, "J": 0.0,
+            "coverage_any_line": 0.0, "coverage_any_request": 0.0,
+            "full_line_rate": 0.0, "full_request_rate": 0.0,
+            "mean_line_fill": 0.0, "mean_request_fill": 0.0, "unmatched_line_count": 0.0,
+        },
+    )
+    cfg_empty = {
+        "algorithm": "C",
+        "alpha": 0.5,
+        "policy_version": "g5-spec-1.0-rc1",
+        "batch_id": "g5:47d5e8ca7098d2416e7a256291e65a53c5e1633b35d26851b08737076d434030",
+        "snapshot_hash": "ed99ceacb01cc3af91f994e01a78ea1070007783a6497a8dc2277e8bce114959",
+        "attribute_operators": {"blank_pages": "gte", "capacity_l": "gte", "pages": "gte"},
+        "matching_rules": {"max_laptop_inches": "numeric_gte", "text": "normalized_eq", "water_resistance": "ordered_gte"},
+        "edge_count": 0,
+        "reason": "no_demand",
+        "solver": "HiGHS via SciPy",
+        "solver_status": "TRIVIAL",
+        "solver_version": "1.17.0",
+        "solve_stages": 0,
+        "stage_trace": [],
+    }
+    m_empty = AllocationVerifier().verify_strict(snap_empty, prop_empty, config=cfg_empty)
+    assert m_empty.verification_level == "EMPTY_GRAPH_VERIFIED"
+
+    # 3. Empty Algorithm A from G5 (reason='no_compatible_edge', solver_status='HEURISTIC')
+    snap_no_edge = Snapshot(
+        as_of="2026-11-26T14:38:01.522668+00:00",
+        items=[Supply(lot_id=1, item_type_id="NOTEBOOK", subtype="GRID", attributes={}, condition="GOOD", expiry_date=None, quantity=4)],
+        requests=[Demand(request_id=1, request_line_id=1, line_order=1, approved_at="2026-11-26T14:00:00Z", item_type_id="ERASER", subtype=None, requirements={}, min_condition="USABLE", quantity=2)],
+    )
+    prop_empty_a = Proposal(
+        algorithm="A",
+        lines=[],
+        metrics=compute_independent_metrics(snap_no_edge, Proposal(algorithm="A", lines=[]), compatible_pairs=0, unmatched_line_count=1).to_reported_dict(),
+    )
+    cfg_empty_a = {
+        "algorithm": "A",
+        "policy_version": "g5-spec-1.0-rc1",
+        "batch_id": "g5:empty-a",
+        "snapshot_hash": compute_snapshot_hash(snap_no_edge),
+        "edge_count": 0,
+        "reason": "no_compatible_edge",
+        "solver_status": "HEURISTIC",
+    }
+    m_empty_a = AllocationVerifier().verify_strict(snap_no_edge, prop_empty_a, config=cfg_empty_a)
+    assert m_empty_a.verification_level == "EMPTY_GRAPH_VERIFIED"
+
+
+def test_r3_g4_weighted_backpack_reject_passes_item_quantity_and_g3_service_error_returns_422(reg_env):
+    """G6-R3-06 & G6-R3-07: reject BACKPACK (qty=1, cost=6) passes quantity=1 to release_tokens; G3 ServiceError -> 422."""
+    # 1. Weighted BACKPACK (cost=6, qty=1, held=6) -> reject releases 6 tokens by passing item_qty=1
+    req_id, [line_id] = _seed_request(
+        reg_env["recip_id"],
+        lines=[{"item_type_id": "BACKPACK", "subtype": "SCHOOL", "quantity": 1, "token_cost": 6}],
+        hold_tokens=True,
+        assessment_status="UNAVAILABLE",
+    )
+    captured_quantities: list[int] = []
+
+    class SpyG4Adapter(LocalRequestPortAdapter):
+        def release_tokens(self, conn, request_line_id, quantity, event_key):
+            captured_quantities.append(quantity)
+            super().release_tokens(conn, request_line_id, quantity, event_key)
+
+    out = ReviewService(request_service=SpyG4Adapter()).review_request(
+        req_id,
+        ReviewIn(decision="REJECTED", revision=1, reason="Reject weighted backpack"),
+        admin_id=reg_env["admin_id"],
+    )
+    assert out.status == "REJECTED"
+    assert captured_quantities == [1]  # Must pass item quantity (1), NOT token amount (6)
+    with get_db() as conn:
+        assert conn.execute("SELECT held FROM v_token_held WHERE request_line_id = ?", (line_id,)).fetchone()[0] == 0
+
+    # 2. G3 ServiceError (e.g. changing paper_size A4 -> A5) must map to 422 ReviewError (NOT 500) and rollback
+    class ServiceError(Exception):
+        def __init__(self, msg: str) -> None:
+            self.status_code = 422
+            self.code = "SOURCE_ATTRIBUTE_MISMATCH"
+            super().__init__(msg)
+
+    class RejectingG3Port:
+        def create_approved_lots(self, conn, donation_id, payload):
+            raise ServiceError("Lot attributes deviate from source donation line")
+
+    form_id, [dline_id] = _seed_donation(
+        reg_env["donor_id"],
+        lines=[
+            {
+                "item_type_id": "NOTEBOOK",
+                "subtype": "GRID",
+                "attributes": {"pages": 100, "blank_pages": 100, "paper_size": "A4"},
+                "condition": "GOOD",
+                "quantity": 2,
+            }
+        ],
+    )
+
+    with pytest.raises(ReviewError) as exc_g3:
+        ReviewService(inventory_service=RejectingG3Port()).review_donation(
+            form_id,
+            DonationReviewIn(
+                decision="APPROVED",
+                revision=1,
+                reason="try mutate",
+                lots=[
+                    LotIn(
+                        donation_line_id=dline_id,
+                        item_type_id="NOTEBOOK",
+                        subtype="GRID",
+                        attributes={"pages": 100, "blank_pages": 100, "paper_size": "A5"},
+                        quantity=2,
+                        condition="GOOD",
+                        expiry_date=None,
+                    )
+                ],
+            ),
+            admin_id=reg_env["admin_id"],
+        )
+    assert exc_g3.value.status_code == 422
+    assert exc_g3.value.code == "SOURCE_ATTRIBUTE_MISMATCH"
+    with get_db() as conn:
+        assert conn.execute("SELECT status FROM donation_forms WHERE id = ?", (form_id,)).fetchone()[0] == "PENDING_REVIEW"
         assert conn.execute("SELECT count(*) FROM inventory_lots").fetchone()[0] == 0

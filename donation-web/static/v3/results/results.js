@@ -83,10 +83,10 @@
       return { text: "CANCELLED (Đã hủy toàn bộ)", cls: "err" };
     }
     if (r.reserved_quantity === 0 && r.received_quantity + r.cancelled_quantity === r.quantity) {
-      return { text: "MIXED_CLOSED (Đã kết thúc — nhận một phần, hủy phần còn lại)", cls: "info" };
+      return { text: "COMPLETED_PARTIAL (Đã kết thúc — nhận một phần, hủy phần còn lại)", cls: "info" };
     }
     if ((r.received_quantity > 0 || r.cancelled_quantity > 0) && r.reserved_quantity > 0) {
-      return { text: "PARTIAL (Giao nhận một phần — còn giữ)", cls: "warn" };
+      return { text: "PARTIALLY_RECEIVED (Giao nhận một phần — còn giữ)", cls: "warn" };
     }
     if (r.ready_at && r.reserved_quantity > 0) {
       return { text: "READY_FOR_PICKUP (Sẵn sàng giao nhận)", cls: "ok" };
@@ -125,8 +125,10 @@
       return;
     }
 
+    container.appendChild(el("p", { className: "notice", text: "Đang tải kết quả phân bổ..." }));
     try {
       const rows = await api("/results");
+      container.replaceChildren(el("h3", { text: `Danh sách kết quả phân bổ (${rows.length})` }));
       if (!rows.length) {
         container.appendChild(el("p", { className: "notice", text: "Chưa có bản ghi phân bổ nào thuộc tài khoản của bạn." }));
         return;
@@ -202,6 +204,10 @@
           btnRecv.addEventListener("click", async () => {
             clearBanner();
             const q = Number.parseInt(qtyInput.value, 10) || 0;
+            if (q <= 0 || q > r.reserved_quantity) {
+              showBanner("err", `Số lượng nhận phải nằm trong khoảng 1..${r.reserved_quantity}.`);
+              return;
+            }
             if (!window.confirm(`Xác nhận trực tuyến đã nhận ${q} ${r.item_type_id} trên cam kết #${r.commitment_id}?`)) {
               return;
             }
@@ -225,6 +231,8 @@
             }
           });
           actionCell.appendChild(el("div", { className: "row" }, [qtyInput, noteInput, btnRecv]));
+        } else if (r.reserved_quantity === 0) {
+          actionCell.textContent = "Đã kết thúc";
         } else {
           actionCell.textContent = r.ready_at ? `Ready lúc ${r.ready_at}` : "Chờ xử lý";
         }
@@ -251,8 +259,10 @@
     }
   }
 
-  document.getElementById("btn-login").addEventListener("click", async () => {
+  const btnLogin = document.getElementById("btn-login");
+  btnLogin.addEventListener("click", async () => {
     clearBanner();
+    btnLogin.disabled = true;
     try {
       const out = await api("/auth/login", {
         method: "POST",
@@ -267,13 +277,21 @@
       showBanner("ok", `Xin chào ${out.user.display_name}`);
     } catch (err) {
       showBanner("err", `Đăng nhập thất bại: ${err.message}`);
+    } finally {
+      btnLogin.disabled = false;
     }
   });
 
-  document.getElementById("btn-refresh").addEventListener("click", async () => {
+  const btnRefresh = document.getElementById("btn-refresh");
+  btnRefresh.addEventListener("click", async () => {
     clearBanner();
-    await refreshUser();
-    await renderResults();
+    btnRefresh.disabled = true;
+    try {
+      await refreshUser();
+      await renderResults();
+    } finally {
+      btnRefresh.disabled = false;
+    }
   });
 
   refreshUser().then(() => renderResults());
