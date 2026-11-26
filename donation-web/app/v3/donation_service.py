@@ -1,0 +1,194 @@
+"""G3 donor draft service (G3-01).
+
+All functions receive the caller's connection and never commit. Router owns the transaction.
+AI submit, image upload and approval are NOT here (G3-02/03, G6).
+"""
+import json
+from datetime import datetime, timezone
+from app.v3 import donation_media as media
+from app.v3.contracts import Assessment, DonationIn, DonationOut, DonationLineOut
+from app.v3.service_errors import ServiceError
+
+EDITABLE_STATUSES = ('DRAFT', 'NEEDS_REVIEW')
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+
+
+def _insert_lines(conn, form_id: int, payload: DonationIn) -> None:
+    for order, line in enumerate(payload.lines, start=1):
+        conn.execute(
+            'INSERT INTO donation_lines(donation_id,line_order,item_type_id,subtype,attributes_json,'
+            'condition,expiry_date,quantity) VALUES(?,?,?,?,?,?,?,?)',
+            (form_id, order, line.item_type_id, line.subtype,
+             json.dumps(line.attributes, ensure_ascii=False, sort_keys=True),
+             line.condition, line.expiry_date, line.quantity),
+        )
+
+
+def load_form(conn, form_id: int, owner_id: int | None = None):
+    """Return the form row. owner_id=None means no owner filter (Admin use only)."""
+    if owner_id is None:
+        row = conn.execute('SELECT * FROM donation_forms WHERE id=?', (form_id,)).fetchone()
+    else:
+        # Foreign owner gets 404, not 403, to avoid leaking existence (ADR10 proposal).
+        row = conn.execute('SELECT * FROM donation_forms WHERE id=? AND donor_id=?',
+                           (form_id, owner_id)).fetchone()
+    if row is None:
+        raise ServiceError(404, 'Donation form not found')
+    return row
+
+
+def create_draft(conn, donor_id: int, payload: DonationIn) -> int:
+    now = utc_now()
+    cur = conn.execute(
+        "INSERT INTO donation_forms(donor_id,status,revision,created_at,updated_at) "
+        "VALUES(?,'DRAFT',1,?,?)",
+        (donor_id, now, now),
+    )
+    form_id = cur.lastrowid
+    _insert_lines(conn, form_id, payload)
+    return form_id
+
+
+def revise_draft(conn, donor_id: int, form_id: int, payload: DonationIn) -> None:
+    row = load_form(conn, form_id, donor_id)
+    if row['status'] not in EDITABLE_STATUSES:
+        raise ServiceError(409, f"Form in status {row['status']} cannot be edited")
+    has_images = conn.execute(
+        'SELECT 1 FROM donation_images i JOIN donation_lines l ON l.id=i.donation_line_id '
+        'WHERE l.donation_id=? LIMIT 1', (form_id,)).fetchone()
+    if has_images:
+        # Lines are replaced wholesale; image rows reference line IDs, so block until image
+        # management (G3-02) defines how images are carried over or removed.
+        raise ServiceError(409, 'Form has uploaded images; line replacement not yet supported')
+    conn.execute('DELETE FROM donation_lines WHERE donation_id=?', (form_id,))
+    _insert_lines(conn, form_id, payload)
+    conn.execute('UPDATE donation_forms SET revision=revision+1, updated_at=? WHERE id=?',
+                 (utc_now(), form_id))
+
+
+def cancel_draft(conn, donor_id: int, form_id: int) -> None:
+    row = load_form(conn, form_id, donor_id)
+    # Only DRAFT is cancelled here. Other states need a policy decision (ADR08).
+    if row['status'] != 'DRAFT':
+        raise ServiceError(409, f"Only DRAFT forms can be cancelled, got {row['status']}")
+    conn.execute("UPDATE donation_forms SET status='CANCELLED', updated_at=? WHERE id=?",
+                 (utc_now(), form_id))
+
+
+def to_out(conn, row) -> DonationOut:
+    lines = conn.execute(
+        'SELECT * FROM donation_lines WHERE donation_id=? ORDER BY line_order', (row['id'],)).fetchall()
+    out_lines = []
+    for ln in lines:
+        image_ids = [r['id'] for r in conn.execute(
+            'SELECT id FROM donation_images WHERE donation_line_id=? ORDER BY id', (ln['id'],))]
+        out_lines.append(DonationLineOut(
+            id=ln['id'], line_order=ln['line_order'], item_type_id=ln['item_type_id'],
+            subtype=ln['subtype'], attributes=json.loads(ln['attributes_json']),
+            quantity=ln['quantity'], condition=ln['condition'], expiry_date=ln['expiry_date'],
+            approved_quantity=ln['approved_quantity'], image_ids=image_ids,
+        ))
+    return DonationOut(
+        id=row['id'], status=row['status'], revision=row['revision'],
+        created_at=row['created_at'], updated_at=row['updated_at'],
+        approved_at=row['approved_at'], lines=out_lines,
+    )
+
+
+def list_forms(conn, donor_id: int) -> list[DonationOut]:
+    rows = conn.execute('SELECT * FROM donation_forms WHERE donor_id=? ORDER BY id', (donor_id,)).fetchall()
+    return [to_out(conn, r) for r in rows]
+
+
+def audit(conn, actor_id: int | None, entity_type: str, entity_id: int, event: str, detail: dict | None = None) -> None:
+    conn.execute(
+        'INSERT INTO audit_events(actor_id,entity_type,entity_id,event,detail_json) VALUES(?,?,?,?,?)',
+        (actor_id, entity_type, entity_id, event, json.dumps(detail or {}, ensure_ascii=False)))
+
+
+def _require_line(conn, form_id: int, line_id: int):
+    line = conn.execute('SELECT id FROM donation_lines WHERE id=? AND donation_id=?', (line_id, form_id)).fetchone()
+    if line is None:
+        raise ServiceError(404, 'Donation line not found')
+
+
+def precheck_image(conn, donor_id: int, form_id: int, line_id: int) -> int:
+    """Checks that need no write. Returns the form's current revision."""
+    row = load_form(conn, form_id, donor_id)
+    if row['status'] not in EDITABLE_STATUSES:
+        raise ServiceError(409, f"Form in status {row['status']} cannot accept photos")
+    _require_line(conn, form_id, line_id)
+    count = conn.execute('SELECT count(*) FROM donation_images WHERE donation_line_id=? AND revision=?',
+                         (line_id, row['revision'])).fetchone()[0]
+    if count >= media.MAX_IMAGES_PER_LINE:
+        raise ServiceError(409, f'Line already has {media.MAX_IMAGES_PER_LINE} photos at this revision')
+    return row['revision']
+
+
+def add_image(conn, donor_id: int, form_id: int, line_id: int, mime: str, byte_size: int,
+              sha256: str, storage_key: str) -> int:
+    revision = precheck_image(conn, donor_id, form_id, line_id)
+    cur = conn.execute(
+        'INSERT INTO donation_images(donation_line_id,revision,storage_key,mime_type,byte_size,sha256,created_at) '
+        'VALUES(?,?,?,?,?,?,?)',
+        (line_id, revision, storage_key, mime, byte_size, sha256, utc_now()))
+    audit(conn, donor_id, 'donation_image', cur.lastrowid, 'UPLOADED',
+          {'form_id': form_id, 'line_id': line_id, 'revision': revision, 'byte_size': byte_size})
+    return cur.lastrowid
+
+
+def get_image_row(conn, user_id: int, is_admin: bool, form_id: int, line_id: int, image_id: int):
+    if is_admin:
+        load_form(conn, form_id)
+    else:
+        load_form(conn, form_id, user_id)
+    row = conn.execute(
+        'SELECT di.* FROM donation_images di JOIN donation_lines dl ON dl.id=di.donation_line_id '
+        'WHERE di.id=? AND dl.id=? AND dl.donation_id=?', (image_id, line_id, form_id)).fetchone()
+    if row is None:
+        raise ServiceError(404, 'Image not found')
+    return row
+
+
+def begin_submit(conn, donor_id: int, form_id: int):
+    """Hard checks, then mark PENDING_AI. Returns (revision, form snapshot, image paths).
+    The caller commits, then calls AI outside any write transaction."""
+    row = load_form(conn, form_id, donor_id)
+    if row['status'] not in EDITABLE_STATUSES:
+        raise ServiceError(409, f"Form in status {row['status']} cannot be submitted")
+    lines = conn.execute('SELECT id, line_order FROM donation_lines WHERE donation_id=? ORDER BY line_order',
+                         (form_id,)).fetchall()
+    if not lines:
+        raise ServiceError(422, 'Form has no lines')
+    paths: list[str] = []
+    for ln in lines:
+        keys = [r['storage_key'] for r in conn.execute(
+            'SELECT storage_key FROM donation_images WHERE donation_line_id=? AND revision=? ORDER BY id',
+            (ln['id'], row['revision'])).fetchall()]
+        if not (media.MIN_IMAGES_PER_LINE <= len(keys) <= media.MAX_IMAGES_PER_LINE):
+            raise ServiceError(422, f"Line {ln['line_order']} needs "
+                                    f"{media.MIN_IMAGES_PER_LINE}-{media.MAX_IMAGES_PER_LINE} photos at revision {row['revision']}")
+        paths.extend(str(media.path_for(k)) for k in keys)
+    conn.execute("UPDATE donation_forms SET status='PENDING_AI', updated_at=? WHERE id=?", (utc_now(), form_id))
+    audit(conn, donor_id, 'donation_form', form_id, 'SUBMIT_STARTED', {'revision': row['revision']})
+    fresh = load_form(conn, form_id, donor_id)
+    return row['revision'], to_out(conn, fresh), paths
+
+
+def finish_submit(conn, donor_id: int, form_id: int, revision: int, assessment: Assessment,
+                  provider: str, model: str) -> DonationOut:
+    """Record the AI result for the revision that was sent. Donor forms always go to Admin review."""
+    row = load_form(conn, form_id, donor_id)
+    if row['status'] != 'PENDING_AI' or row['revision'] != revision:
+        raise ServiceError(409, 'Form changed during AI assessment; resubmit')
+    conn.execute(
+        'INSERT INTO ai_assessments(donation_id,revision,status,provider,model,result_json,created_at) '
+        'VALUES(?,?,?,?,?,?,?)',
+        (form_id, revision, assessment.status, provider, model, assessment.model_dump_json(), utc_now()))
+    conn.execute("UPDATE donation_forms SET status='PENDING_REVIEW', updated_at=? WHERE id=?", (utc_now(), form_id))
+    audit(conn, donor_id, 'donation_form', form_id, 'AI_ASSESSED',
+          {'revision': revision, 'ai_status': assessment.status})
+    return to_out(conn, load_form(conn, form_id, donor_id))
