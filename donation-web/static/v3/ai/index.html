@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>F6U • Trợ lý AI Phân tích Phiếu (G2-03)</title>
+  <link rel="stylesheet" href="/static/v3/styles.css">
+  <link rel="stylesheet" href="/static/v3/ai/ai.css">
+</head>
+<body>
+  <main>
+    <p class="eyebrow">F6 UNLIMITED / G2 AI DRAFT PARSER</p>
+    <h1>Trợ lý AI Phân tích Phiếu Nháp V3</h1>
+    <p>
+      <a href="/">← Trang chủ V3</a> ·
+      <a href="/static/v3/catalog/index.html">Tra cứu Danh mục &amp; Thuộc tính động</a> ·
+      <a href="/docs">OpenAPI / Swagger</a>
+    </p>
+
+    <section>
+      <h2>1. Xác thực phiên &amp; Chế độ phiếu</h2>
+      <div class="g2-row">
+        <label class="g2-grow">Bearer Access Token (lấy từ đăng nhập Donor/Recipient, không lưu localStorage)
+          <input id="ai-token" type="password" placeholder="Dán access_token tại đây..." autocomplete="off">
+        </label>
+        <label>Chế độ phiếu
+          <select id="ai-mode">
+            <option value="donation">Donor (donation)</option>
+            <option value="request">Recipient (request)</option>
+          </select>
+        </label>
+      </div>
+    </section>
+
+    <section>
+      <h2>2. Nhập mô tả vật phẩm bằng tiếng Việt</h2>
+      <form id="ai-parse-form" class="g2-form">
+        <label>Nội dung mô tả (1–4000 ký tự)
+          <textarea id="ai-text" rows="4" maxlength="4000" required placeholder="VD: Tặng 5 quyển vở ô ly 100 trang mới, hoặc Cần 2 balo cỡ vừa cho học sinh..."></textarea>
+        </label>
+        <div class="g2-actions">
+          <button id="ai-submit-btn" type="submit">Phân tích bản nháp (POST /api/v3/ai/parse)</button>
+        </div>
+      </form>
+      <p id="ai-status-line" class="g2-hint">AI chỉ tạo bản nháp để người dùng kiểm tra; không tự duyệt và không tự ghi DB.</p>
+    </section>
+
+    <section id="ai-result-section" hidden>
+      <h2>3. Kết quả phân tích</h2>
+      <div id="ai-banner" class="g2-banner"></div>
+      <div id="ai-missing-wrap" hidden>
+        <h3>Trường còn thiếu (missing_fields)</h3>
+        <ul id="ai-missing-list" class="g2-missing"></ul>
+      </div>
+      <h3>Bản nháp JSON chuẩn hóa (draft)</h3>
+      <pre id="ai-output" class="g2-output">{}</pre>
+    </section>
+  </main>
+  <script type="module" src="/static/v3/ai/ai.js"></script>
+</body>
+</html>
