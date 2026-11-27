@@ -2,6 +2,11 @@ import hashlib
 import json
 
 import pytest
+_MINIMAL_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+    b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+)
 from fastapi.testclient import TestClient
 
 import app.v3.database as db_mod
@@ -92,11 +97,15 @@ def _seed_donation(
             )
             line_ids.append(lid)
             if attach_images:
-                digest = hashlib.sha256(f"img-{form_id}-{lid}-{revision}".encode()).hexdigest()
+                storage_key = f"uploads/dev/{form_id}_{lid}_r{revision}.png"
+                img_path = db_mod.DB_PATH.parent / storage_key
+                img_path.parent.mkdir(parents=True, exist_ok=True)
+                img_path.write_bytes(_MINIMAL_PNG)
+                digest = hashlib.sha256(_MINIMAL_PNG).hexdigest()
                 conn.execute(
                     "INSERT INTO donation_images(donation_line_id, revision, storage_key, mime_type, byte_size, sha256) "
-                    "VALUES(?, ?, ?, 'image/png', 1024, ?)",
-                    (lid, revision, f"uploads/dev/{form_id}_{lid}_r{revision}.png", digest),
+                    "VALUES(?, ?, ?, 'image/png', ?, ?)",
+                    (lid, revision, storage_key, len(_MINIMAL_PNG), digest),
                 )
         if assessment_status is not None:
             conn.execute(

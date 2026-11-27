@@ -9,27 +9,33 @@ from app.v3.auth import create_admin
 from app.v3.catalog import BY_ID
 from app.v3.contracts import (
     AllocationLine,
+    Assessment,
     Demand,
     DonationReviewIn,
     HandoverIn,
     LotIn,
     Proposal,
+    RequestIn,
+    RequestLineIn,
     ReviewIn,
     Snapshot,
     Supply,
 )
 from app.v3.database import get_db
+from app.v3.request_service import create_request, finalize_ai_assessment, prepare_submit
 from app.v3.result_service import ResultError, ResultService, reconcile_database
 from app.v3.review_service import LocalRequestPortAdapter, ReviewError, ReviewService
 from app.v3.snapshot import read_snapshot
 from app.v3.verification import (
     AllocationVerifier,
     VerificationError,
+    _digest_canonical,
     build_strict_run_config,
     check_pair_compatibility,
     check_supply_safety,
     compute_independent_metrics,
     compute_snapshot_hash,
+    compute_state_hash,
     parse_vn_date,
 )
 from main import app
@@ -211,10 +217,10 @@ def test_t04_t05_cost_provenance_and_malformed_policy_fail_closed(reg_env):
 
     # Record valid TOKEN_COST_LOCKED provenance + clean family_caps -> grandfathered cost=2 succeeds (T04)
     with get_db(write=True) as conn:
-        conn.execute("DELETE FROM settings WHERE key = 'family_caps'")
+        conn.execute("UPDATE settings SET value_json = '{}' WHERE key = 'family_caps'")
         conn.execute(
             "INSERT OR REPLACE INTO settings(key, value_json) VALUES('known_token_policy_versions', ?)",
-            (json.dumps(["tok-v1"]),),
+            (json.dumps([1]),),
         )
         conn.execute(
             "INSERT INTO audit_events(actor_id, entity_type, entity_id, event, detail_json) "
@@ -222,7 +228,7 @@ def test_t04_t05_cost_provenance_and_malformed_policy_fail_closed(reg_env):
             (
                 reg_env["recip_id"],
                 req_id,
-                json.dumps({"revision": 1, "policy_version": "tok-v1", "line_costs": {str(line_id): 2}}),
+                json.dumps({"revision": 1, "policy_version": 1, "line_costs": {str(line_id): 2}}),
             ),
         )
     r_ok = c.post(
@@ -270,6 +276,10 @@ def test_t08_t09_t10_t14_t15_t16_t18_t19_t20_strict_metadata_and_policy_guards(r
     c = reg_env["client"]
     with get_db(write=True) as conn:
         conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value_json) "
+            "VALUES('g5_policy_version', '\"g5-spec-1.0-rc1\"')"
+        )
 
     lot_id = _seed_approved_lot(env_d := reg_env["donor_id"], reg_env["admin_id"], quantity=5)
     rl1 = _seed_approved_demand(reg_env["recip_id"], reg_env["admin_id"], quantity=5, approved_at="2026-11-20T07:00:00Z")
@@ -449,6 +459,10 @@ def test_t26_t27_t28_t33_strict_ports_fake_ledger_cancel_modes_and_mixed_closed(
     c = reg_env["client"]
     with get_db(write=True) as conn:
         conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value_json) "
+            "VALUES('g5_policy_version', '\"g5-spec-1.0-rc1\"')"
+        )
 
     lot_id = _seed_approved_lot(reg_env["donor_id"], reg_env["admin_id"], quantity=5)
     req_line_id = _seed_approved_demand(reg_env["recip_id"], reg_env["admin_id"], quantity=3, token_cost=2)
@@ -555,6 +569,8 @@ def test_r11_donor_rejects_inactive_catalog_item(reg_env):
 
 def test_r3_g5_real_metadata_formats_and_operator_tamper_guards(reg_env):
     """G6-R3-01..04: verify exact G5 flat C solver metadata, empty A/C shapes, active_item_ids, and tamper guards."""
+    all_active = sorted(BY_ID)
+
     # 1. Real G5 normal_C_02 shape (alpha=0.2, flat solver metadata, g5-spec-1.0-rc1)
     snap_02 = Snapshot(
         as_of="2026-11-26T14:38:00.841275+00:00",
@@ -576,15 +592,22 @@ def test_r3_g5_real_metadata_formats_and_operator_tamper_guards(reg_env):
             "mean_line_fill": 0.5, "mean_request_fill": 0.5, "unmatched_line_count": 0.0,
         },
     )
+    state_02 = compute_state_hash(
+        snap_02,
+        policy_version="g5-spec-1.0-rc1",
+        min_expiry_days=7,
+        active_item_ids=all_active,
+    )
     cfg_02 = {
         "algorithm": "C",
         "alpha": 0.2,
         "policy_version": "g5-spec-1.0-rc1",
         "matching_version": "g5-spec-1.0-rc1",
         "objective_version": "g5-spec-1.0-rc1",
-        "batch_id": "g5:ff8906ad9d877ea19a21771801b82c18df7b788127126ff3477ec369ec0a50bf",
-        "snapshot_hash": "a423c76c70653d29748d98e2b6c63929da8787ec2ec2fb854eec7ba64707da9c",
-        "active_item_ids": ["NOTEBOOK", "ERASER"],
+        "batch_id": f"g5:{state_02}",
+        "state_hash": state_02,
+        "snapshot_hash": compute_snapshot_hash(snap_02),
+        "active_item_ids": all_active,
         "attribute_operators": {"blank_pages": "gte", "capacity_l": "gte", "pages": "gte"},
         "matching_rules": {"max_laptop_inches": "numeric_gte", "text": "normalized_eq", "water_resistance": "ordered_gte"},
         "edge_count": 2,
@@ -612,7 +635,7 @@ def test_r3_g5_real_metadata_formats_and_operator_tamper_guards(reg_env):
         prop_02,
         config=cfg_02,
         active_policy_version="g5-spec-1.0-rc1",
-        active_item_types=frozenset({"NOTEBOOK", "ERASER"}),
+        active_item_types=frozenset(all_active),
     )
     assert m02.verification_level == "ORACLE_PROVEN_OPTIMAL"
 
@@ -654,12 +677,21 @@ def test_r3_g5_real_metadata_formats_and_operator_tamper_guards(reg_env):
             "mean_line_fill": 0.0, "mean_request_fill": 0.0, "unmatched_line_count": 0.0,
         },
     )
+    state_empty = compute_state_hash(
+        snap_empty,
+        policy_version="g5-spec-1.0-rc1",
+        min_expiry_days=7,
+        active_item_ids=all_active,
+    )
     cfg_empty = {
         "algorithm": "C",
         "alpha": 0.5,
         "policy_version": "g5-spec-1.0-rc1",
-        "batch_id": "g5:47d5e8ca7098d2416e7a256291e65a53c5e1633b35d26851b08737076d434030",
-        "snapshot_hash": "ed99ceacb01cc3af91f994e01a78ea1070007783a6497a8dc2277e8bce114959",
+        "batch_id": f"g5:{state_empty}",
+        "state_hash": state_empty,
+        "snapshot_hash": compute_snapshot_hash(snap_empty),
+        "active_item_ids": all_active,
+        "min_expiry_days": 7,
         "attribute_operators": {"blank_pages": "gte", "capacity_l": "gte", "pages": "gte"},
         "matching_rules": {"max_laptop_inches": "numeric_gte", "text": "normalized_eq", "water_resistance": "ordered_gte"},
         "edge_count": 0,
@@ -687,7 +719,7 @@ def test_r3_g5_real_metadata_formats_and_operator_tamper_guards(reg_env):
     cfg_empty_a = {
         "algorithm": "A",
         "policy_version": "g5-spec-1.0-rc1",
-        "batch_id": "g5:empty-a",
+        "batch_id": "empty-a-batch",
         "snapshot_hash": compute_snapshot_hash(snap_no_edge),
         "edge_count": 0,
         "reason": "no_compatible_edge",
@@ -773,3 +805,133 @@ def test_r3_g4_weighted_backpack_reject_passes_item_quantity_and_g3_service_erro
     with get_db() as conn:
         assert conn.execute("SELECT status FROM donation_forms WHERE id = ?", (form_id,)).fetchone()[0] == "PENDING_REVIEW"
         assert conn.execute("SELECT count(*) FROM inventory_lots").fetchone()[0] == 0
+
+
+def test_r4_all_seven_review_defenses_and_real_g4_cost_lock(reg_env):
+    """Verify all 7 Round-3 follow-up defenses: active version, config/catalog/batch hashes, missing image, blocked lot, G4 cost lock."""
+    c = reg_env["client"]
+    with get_db(write=True) as conn:
+        conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
+        conn.execute("INSERT OR REPLACE INTO settings(key, value_json) VALUES('g5_policy_version', '\"g5-spec-1.0-rc1\"')")
+        conn.execute("INSERT OR REPLACE INTO settings(key, value_json) VALUES('min_expiry_days', '7')")
+
+    lot_id = _seed_approved_lot(reg_env["donor_id"], reg_env["admin_id"], quantity=4)
+    rl_id = _seed_approved_demand(reg_env["recip_id"], reg_env["admin_id"], quantity=4, token_cost=1)
+
+    # Create a real G5 run via API
+    r_prop = c.post("/api/v3/allocation/runs", json={"algorithm": "A"}, headers=reg_env["admin_hdr"])
+    assert r_prop.status_code == 201, r_prop.text
+    run_id = r_prop.json()["id"]
+
+    with get_db() as conn:
+        orig_cfg = json.loads(conn.execute("SELECT config_json FROM allocation_runs WHERE id = ?", (run_id,)).fetchone()[0])
+
+    # 1. Missing active g5_policy_version -> 409 MISSING_ACTIVE_POLICY_VERSION
+    with get_db(write=True) as conn:
+        conn.execute("DELETE FROM settings WHERE key IN ('g5_policy_version', 'allocation_policy_version')")
+    r_no_ver = c.post(f"/api/v3/admin/allocation/runs/{run_id}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
+    assert r_no_ver.status_code == 409
+    assert "MISSING_ACTIVE_POLICY_VERSION" in r_no_ver.json()["detail"]
+
+    with get_db(write=True) as conn:
+        conn.execute("INSERT OR REPLACE INTO settings(key, value_json) VALUES('g5_policy_version', '\"g5-spec-1.0-rc1\"')")
+
+    # 2. Tampered config_hash -> 422 CONFIG_HASH_MISMATCH
+    with get_db(write=True) as conn:
+        bad = dict(orig_cfg, config_hash="0" * 64)
+        conn.execute("UPDATE allocation_runs SET config_json = ? WHERE id = ?", (json.dumps(bad), run_id))
+    r_bad_cfg = c.post(f"/api/v3/admin/allocation/runs/{run_id}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
+    assert r_bad_cfg.status_code == 422
+    assert "CONFIG_HASH_MISMATCH" in r_bad_cfg.json()["detail"]
+
+    # 3. Tampered catalog_hash (with recomputed config_hash) -> 422 CATALOG_HASH_MISMATCH
+    with get_db(write=True) as conn:
+        bad_cat = {k: v for k, v in orig_cfg.items() if k != "config_hash"}
+        bad_cat["catalog_hash"] = "1" * 64
+        bad_cat["config_hash"] = _digest_canonical(bad_cat)
+        conn.execute("UPDATE allocation_runs SET config_json = ? WHERE id = ?", (json.dumps(bad_cat), run_id))
+    r_bad_cat = c.post(f"/api/v3/admin/allocation/runs/{run_id}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
+    assert r_bad_cat.status_code == 422
+    assert "CATALOG_HASH_MISMATCH" in r_bad_cat.json()["detail"]
+
+    # 4. Tampered batch_id (with recomputed config_hash) -> 422 BATCH_ID_MISMATCH
+    with get_db(write=True) as conn:
+        bad_batch = {k: v for k, v in orig_cfg.items() if k != "config_hash"}
+        bad_batch["batch_id"] = "g5:" + ("2" * 64)
+        bad_batch["config_hash"] = _digest_canonical(bad_batch)
+        conn.execute("UPDATE allocation_runs SET config_json = ? WHERE id = ?", (json.dumps(bad_batch), run_id))
+    r_bad_batch = c.post(f"/api/v3/admin/allocation/runs/{run_id}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
+    assert r_bad_batch.status_code == 422
+    assert "BATCH_ID_MISMATCH" in r_bad_batch.json()["detail"]
+
+    # Restore genuine config -> approve -> mark READY -> block lot -> mark_received must fail 409 LOT_BLOCKED_UNSAFE
+    with get_db(write=True) as conn:
+        conn.execute("UPDATE allocation_runs SET config_json = ? WHERE id = ?", (json.dumps(orig_cfg), run_id))
+    assert c.post(f"/api/v3/admin/allocation/runs/{run_id}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"]).status_code == 200
+    cid = c.get("/api/v3/results", headers=reg_env["admin_hdr"]).json()[0]["commitment_id"]
+    assert c.post(f"/api/v3/commitments/{cid}/ready", json={"event_key": "r4-ready", "quantity": 4, "reason": "ok"}, headers=reg_env["donor_hdr"]).status_code == 200
+
+    # 6. Block lot for safety -> recipient receive must be blocked with 409 LOT_BLOCKED_UNSAFE
+    with get_db(write=True) as conn:
+        conn.execute("UPDATE inventory_lots SET status = 'BLOCKED' WHERE id = ?", (lot_id,))
+    r_blk = c.post(f"/api/v3/commitments/{cid}/receive", json={"event_key": "r4-recv-blk", "quantity": 1, "reason": "try"}, headers=reg_env["recip_hdr"])
+    assert r_blk.status_code == 409
+    assert "LOT_BLOCKED_UNSAFE" in r_blk.json()["detail"]
+    with get_db() as conn:
+        assert conn.execute("SELECT received_quantity FROM commitments WHERE id = ?", (cid,)).fetchone()[0] == 0
+
+    # 5. Missing evidence image file on disk -> Donor approval must fail 422 MISSING_EVIDENCE_IMAGE_FILE
+    df_id, [dl_id] = _seed_donation(
+        reg_env["donor_id"],
+        lines=[{"item_type_id": "ERASER", "subtype": "GENERAL", "condition": "GOOD", "quantity": 2}],
+    )
+    with get_db() as conn:
+        skey = conn.execute("SELECT storage_key FROM donation_images WHERE donation_line_id = ?", (dl_id,)).fetchone()[0]
+    (db_mod.DB_PATH.parent / skey).unlink()
+
+    r_miss_img = c.post(
+        f"/api/v3/admin/reviews/donations/{df_id}",
+        json={
+            "decision": "APPROVED",
+            "revision": 1,
+            "reason": "missing file",
+            "lots": [{"donation_line_id": dl_id, "item_type_id": "ERASER", "subtype": "GENERAL", "attributes": {}, "quantity": 2, "condition": "GOOD", "expiry_date": None}],
+        },
+        headers=reg_env["admin_hdr"],
+    )
+    assert r_miss_img.status_code == 422
+    assert "MISSING_EVIDENCE_IMAGE_FILE" in r_miss_img.json()["detail"]
+    with get_db() as conn:
+        assert conn.execute("SELECT status FROM donation_forms WHERE id = ?", (df_id,)).fetchone()[0] == "PENDING_REVIEW"
+
+    # 7. Real G4 submit locks NOTEBOOK token_cost=2 -> catalog changes to 5 -> G6 + real G4 approve consistently
+    with get_db(write=True) as conn:
+        conn.execute("UPDATE settings SET value_json = '100' WHERE key = 'monthly_tokens'")
+        conn.execute("UPDATE settings SET value_json = '{}' WHERE key = 'family_caps'")
+        conn.execute("UPDATE item_types SET token_cost = 2 WHERE id = 'NOTEBOOK'")
+        req_out = create_request(
+            conn,
+            reg_env["recip_id"],
+            RequestIn(
+                purpose="Real G4 price lock test",
+                lines=[RequestLineIn(item_type_id="NOTEBOOK", subtype="GRID", requirements={}, min_condition="USABLE", quantity=2)],
+            ),
+        )
+        sub_out = prepare_submit(conn, reg_env["recip_id"], req_out.id)
+        finalize_ai_assessment(
+            conn,
+            req_out.id,
+            sub_out.revision,
+            Assessment(status="NEEDS_REVIEW", summary="manual check", flags=["MANUAL_CHECK"]),
+        )
+        conn.execute("UPDATE item_types SET token_cost = 5 WHERE id = 'NOTEBOOK'")
+
+    r_gf = c.post(
+        f"/api/v3/admin/reviews/requests/{req_out.id}",
+        json={"decision": "APPROVED", "revision": 1, "reason": "Approve with G4 TOKEN_COST_LOCKED"},
+        headers=reg_env["admin_hdr"],
+    )
+    assert r_gf.status_code == 200, r_gf.text
+    assert r_gf.json()["status"] == "APPROVED"
+    assert r_gf.json()["lines"][0]["token_cost"] == 2
+    assert rl_id > 0

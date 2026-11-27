@@ -5,14 +5,18 @@ and pass the active ``sqlite3.Connection`` directly to G3/G4 service ports.
 """
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
+import os
 import sqlite3
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import HTTPException
 
+import app.v3.database as db_mod
 from app.v3.auth import utc
 from app.v3.catalog import BY_ID, validate_attributes
 from app.v3.contracts import (
@@ -63,6 +67,118 @@ def translate_port_error(exc: Exception, default_code: str) -> ReviewError | Non
         return ReviewError(422, default_code, str(exc))
     return None
 
+
+def _has_valid_image_magic(mime_type: str, data: bytes) -> bool:
+    if mime_type == "image/png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime_type == "image/jpeg":
+        return data.startswith(b"\xff\xd8\xff")
+    if mime_type == "image/webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return False
+
+
+def _resolve_evidence_image_path(storage_key: str, inventory_service: Any) -> Path | None:
+    """Resolve storage_key to an existing regular file on disk without allowing path traversal."""
+    for resolver_name in ("resolve_image_path", "get_image_path"):
+        resolver = getattr(inventory_service, resolver_name, None)
+        if callable(resolver):
+            try:
+                candidate = Path(resolver(storage_key))
+                if candidate.is_file():
+                    return candidate
+            except Exception:
+                pass
+
+    raw_key = storage_key.strip()
+    if not raw_key:
+        return None
+    key_path = Path(raw_key)
+    if ".." in key_path.parts:
+        raise ReviewError(422, "INVALID_EVIDENCE_IMAGE", f"Unsafe storage_key path: {storage_key!r}")
+
+    candidates: list[Path] = []
+    if key_path.is_absolute():
+        candidates.append(key_path)
+    else:
+        for env_var in ("F6U_V3_UPLOAD_DIR", "F6U_V3_STORAGE_DIR", "F6U_UPLOAD_DIR"):
+            env_dir = os.getenv(env_var)
+            if env_dir and env_dir.strip():
+                candidates.append(Path(env_dir).expanduser() / key_path)
+        db_dir = db_mod.DB_PATH.parent
+        base_dir = db_mod.BASE
+        candidates.extend(
+            [
+                db_dir / key_path,
+                db_dir / "uploads" / key_path,
+                base_dir / key_path,
+                base_dir / "data" / key_path,
+                base_dir / "data" / "uploads" / key_path,
+                base_dir / "uploads" / key_path,
+            ]
+        )
+
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _verify_evidence_image_on_disk(img: sqlite3.Row, revision: int, inventory_service: Any) -> None:
+    """Verify metadata, on-disk existence, exact byte size, SHA-256 digest, and image magic header."""
+    if (
+        not img["storage_key"]
+        or img["mime_type"] not in ALLOWED_IMAGE_MIMES
+        or int(img["byte_size"]) <= 0
+        or len(str(img["sha256"])) != 64
+    ):
+        raise ReviewError(
+            422,
+            "INVALID_EVIDENCE_IMAGE",
+            f"Donation image {img['id']} has invalid metadata for revision {revision}",
+        )
+
+    file_path = _resolve_evidence_image_path(str(img["storage_key"]), inventory_service)
+    if file_path is None:
+        raise ReviewError(
+            422,
+            "MISSING_EVIDENCE_IMAGE_FILE",
+            f"Evidence image file is missing on disk for image {img['id']} ({img['storage_key']})",
+        )
+
+    try:
+        raw_bytes = file_path.read_bytes()
+    except OSError as exc:
+        raise ReviewError(
+            422,
+            "MISSING_EVIDENCE_IMAGE_FILE",
+            f"Cannot read evidence image {img['id']}: {exc}",
+        ) from exc
+
+    if len(raw_bytes) != int(img["byte_size"]):
+        raise ReviewError(
+            422,
+            "CORRUPT_EVIDENCE_IMAGE",
+            f"Image {img['id']} size mismatch: on-disk {len(raw_bytes)} != recorded {img['byte_size']}",
+        )
+    actual_sha = hashlib.sha256(raw_bytes).hexdigest()
+    if actual_sha != str(img["sha256"]).lower():
+        raise ReviewError(
+            422,
+            "CORRUPT_EVIDENCE_IMAGE",
+            f"Image {img['id']} SHA-256 mismatch on disk",
+        )
+    if not _has_valid_image_magic(str(img["mime_type"]), raw_bytes):
+        raise ReviewError(
+            422,
+            "CORRUPT_EVIDENCE_IMAGE",
+            f"Image {img['id']} file header does not match mime_type {img['mime_type']!r}",
+        )
+
+
 def _vn_now(clock: Callable[[], datetime] | None = None) -> datetime:
     if clock is not None:
         dt = clock()
@@ -98,7 +214,7 @@ def _read_setting(conn: sqlite3.Connection, key: str, default: Any = None) -> An
 
 
 class LocalInventoryPortAdapter:
-    """Protocol-compliant fallback for G3 ``InventoryService`` on isolated G6 branch."""
+    """Protocol-compliant fallback for G3 ``InventoryService`` until G3 merges."""
 
     def create_approved_lots(
         self,
@@ -557,17 +673,7 @@ class ReviewService:
                         f"Donation line {line_id} has no evidence image for revision {payload.revision}",
                     )
                 for img in img_rows:
-                    if (
-                        not img["storage_key"]
-                        or img["mime_type"] not in ALLOWED_IMAGE_MIMES
-                        or int(img["byte_size"]) <= 0
-                        or len(img["sha256"]) != 64
-                    ):
-                        raise ReviewError(
-                            422,
-                            "INVALID_EVIDENCE_IMAGE",
-                            f"Donation image {img['id']} has invalid metadata for revision {payload.revision}",
-                        )
+                    _verify_evidence_image_on_disk(img, payload.revision, self.inventory_service)
 
             conn.execute(
                 "INSERT INTO review_records(donation_id, revision, admin_id, source, decision, reason, created_at) "
@@ -653,39 +759,59 @@ class ReviewService:
             return _load_request_out(conn, form_id)
 
     @staticmethod
+    def _load_known_token_policy_versions(conn: sqlite3.Connection) -> set[int]:
+        """Match G4 token_service: active integer policy_version (default 1) + known_token_policy_versions."""
+        active_ver = _read_setting(conn, "policy_version", 1)
+        if type(active_ver) is not int or active_ver <= 0:
+            raise ReviewError(409, "INVALID_TOKEN_POLICY", "Token policy policy_version must be a positive integer")
+        known: set[int] = {active_ver}
+        raw_known = _read_setting(conn, "known_token_policy_versions", None)
+        if raw_known is not None:
+            if not isinstance(raw_known, list) or not raw_known or any(type(v) is not int or v <= 0 for v in raw_known):
+                raise ReviewError(409, "INVALID_TOKEN_POLICY", "Invalid known_token_policy_versions configuration")
+            known.update(raw_known)
+        return known
+
+    @classmethod
     def _has_valid_cost_provenance(
+        cls,
         conn: sqlite3.Connection,
         form_id: int,
         revision: int,
+        line_rows: list[sqlite3.Row],
         line_id: int,
         locked_cost: int,
     ) -> bool:
-        """Verify explicit server-owned TOKEN_COST_LOCKED provenance for grandfathered costs."""
-        known_versions = _read_setting(conn, "known_token_policy_versions", [])
-        if not isinstance(known_versions, list) or not known_versions:
-            return False
-        rows = conn.execute(
+        """Verify server-owned TOKEN_COST_LOCKED provenance aligned with G4 token_service."""
+        known_versions = cls._load_known_token_policy_versions(conn)
+        expected_keys = {str(int(r["id"])) for r in line_rows}
+        row = conn.execute(
             "SELECT detail_json FROM audit_events "
             "WHERE entity_type = 'request_form' AND entity_id = ? AND event = 'TOKEN_COST_LOCKED' "
-            "ORDER BY id DESC",
+            "ORDER BY id DESC LIMIT 1",
             (form_id,),
-        ).fetchall()
-        for r in rows:
-            try:
-                detail = json.loads(r["detail_json"])
-            except Exception:
-                continue
-            if (
-                detail.get("revision") == revision
-                and detail.get("policy_version") in known_versions
-                and isinstance(detail.get("line_costs"), dict)
-                and detail["line_costs"].get(str(line_id)) == locked_cost
-            ):
-                return True
-        return False
+        ).fetchone()
+        if row is None:
+            return False
+        try:
+            detail = json.loads(row["detail_json"])
+        except Exception:
+            return False
+        if not isinstance(detail, dict):
+            return False
+        locked_ver = detail.get("policy_version")
+        locked_costs = detail.get("line_costs")
+        return (
+            detail.get("revision") == revision
+            and type(locked_ver) is int
+            and locked_ver in known_versions
+            and isinstance(locked_costs, dict)
+            and set(locked_costs.keys()) == expected_keys
+            and locked_costs.get(str(line_id)) == locked_cost
+        )
 
     def _call_g4_precheck(self, conn: sqlite3.Connection, form_id: int, revision: int) -> None:
-        """Invoke real G4 RequestService precheck hook if exposed (supports G4's actual method name)."""
+        """Invoke real G4 RequestService precheck hook if exposed."""
         for attr in ("validate_request_ready_for_approval", "validate_for_manual_approval"):
             fn = getattr(self.request_service, attr, None)
             if callable(fn):
@@ -713,7 +839,7 @@ class ReviewService:
         form: sqlite3.Row,
         line_rows: list[sqlite3.Row],
     ) -> None:
-        """Fail-closed validation of policy, cost provenance, exact holds, allowance, and family caps."""
+        """Fail-closed validation of policy, cost provenance, exact holds, allowance, and ledger-based family caps."""
         policy_status = _read_setting(conn, "policy_status", "DRAFT")
         if policy_status != "ACTIVE":
             raise ReviewError(
@@ -731,20 +857,18 @@ class ReviewService:
             )
 
         family_caps = _read_setting(conn, "family_caps", None)
-        if family_caps is not None:
-            if not isinstance(family_caps, dict):
-                raise ReviewError(409, "INVALID_TOKEN_POLICY", "Token policy family_caps must be an object")
-            for fam, cap in family_caps.items():
-                if fam not in KNOWN_FAMILIES:
-                    raise ReviewError(409, "INVALID_TOKEN_POLICY", f"Unknown family {fam!r} in family_caps")
-                if type(cap) is not int or cap < 0:
-                    raise ReviewError(409, "INVALID_TOKEN_POLICY", f"Invalid cap {cap!r} for family {fam!r}")
+        if family_caps is None or not isinstance(family_caps, dict):
+            raise ReviewError(409, "INVALID_TOKEN_POLICY", "Token policy family_caps is missing or invalid")
+        for fam, cap in family_caps.items():
+            if fam not in KNOWN_FAMILIES:
+                raise ReviewError(409, "INVALID_TOKEN_POLICY", f"Unknown family {fam!r} in family_caps")
+            if type(cap) is not int or cap < 0:
+                raise ReviewError(409, "INVALID_TOKEN_POLICY", f"Invalid cap {cap!r} for family {fam!r}")
 
         recipient_id = int(form["recipient_id"])
         form_id = int(form["id"])
         revision = int(form["revision"])
         total_required_tokens = 0
-        family_qty_in_form: dict[str, int] = {}
 
         for row in line_rows:
             line_id = int(row["id"])
@@ -799,7 +923,9 @@ class ReviewService:
             if cost <= 0:
                 raise ReviewError(422, "INVALID_TOKEN_COST", f"Request line {line_id} has invalid token_cost {cost}")
 
-            if cost != catalog_cost and not self._has_valid_cost_provenance(conn, form_id, revision, line_id, cost):
+            if cost != catalog_cost and not self._has_valid_cost_provenance(
+                conn, form_id, revision, line_rows, line_id, cost
+            ):
                 raise ReviewError(
                     409,
                     "TOKEN_COST_PROVENANCE_UNVERIFIED",
@@ -828,11 +954,6 @@ class ReviewService:
                     f"Request line {line_id} holds {held} (raw {raw_held}) tokens; exact required is {required_hold} ({qty} x {cost})",
                 )
 
-            catalog_item = BY_ID.get(item_type_id)
-            if catalog_item is not None:
-                fam = catalog_item["family"]
-                family_qty_in_form[fam] = family_qty_in_form.get(fam, 0) + qty
-
         current_period = _vn_period_now(self.clock)
         total_held_row = conn.execute(
             "SELECT coalesce(sum(held), 0) AS total_held FROM v_token_held WHERE recipient_id = ?",
@@ -857,44 +978,54 @@ class ReviewService:
                 f"Recipient {recipient_id} token commitment ({total_held + total_used}) exceeds allowance ({monthly_allowance})",
             )
 
-        if isinstance(family_caps, dict):
+        # Ledger-based family_caps check aligned 1:1 with G4 token_service._check_family_caps
+        if family_caps:
+            fam_counts: dict[str, int] = {}
+            held_rows = conn.execute(
+                "SELECT l.item_type_id, l.token_cost, h.held "
+                "FROM v_token_held h "
+                "JOIN request_lines l ON l.id = h.request_line_id "
+                "WHERE h.recipient_id = ? AND h.held > 0",
+                (recipient_id,),
+            ).fetchall()
+            for hrow in held_rows:
+                item_spec = BY_ID.get(hrow["item_type_id"])
+                if item_spec is None:
+                    raise ReviewError(409, "INVALID_TOKEN_HOLD", f"Unknown item_type_id {hrow['item_type_id']!r} in held ledger")
+                h_cost = int(hrow["token_cost"])
+                h_val = int(hrow["held"])
+                if h_cost <= 0 or h_val % h_cost != 0:
+                    raise ReviewError(409, "INVALID_TOKEN_HOLD", "Held token ledger not divisible by token_cost")
+                fam = item_spec["family"]
+                fam_counts[fam] = fam_counts.get(fam, 0) + (h_val // h_cost)
+
+            consumed_rows = conn.execute(
+                "SELECT l.item_type_id, l.token_cost, coalesce(sum(e.amount), 0) AS consumed "
+                "FROM token_events e "
+                "JOIN request_lines l ON l.id = e.request_line_id "
+                "JOIN request_forms f ON f.id = l.request_id "
+                "WHERE f.recipient_id = ? AND e.kind = 'CONSUME' AND e.period = ? "
+                "GROUP BY l.id",
+                (recipient_id, current_period),
+            ).fetchall()
+            for crow in consumed_rows:
+                c_val = int(crow["consumed"])
+                if c_val > 0:
+                    item_spec = BY_ID.get(crow["item_type_id"])
+                    if item_spec is None:
+                        raise ReviewError(409, "INVALID_TOKEN_LEDGER", f"Unknown item_type_id {crow['item_type_id']!r} in consumed ledger")
+                    c_cost = int(crow["token_cost"])
+                    if c_cost <= 0 or c_val % c_cost != 0:
+                        raise ReviewError(409, "INVALID_TOKEN_LEDGER", "Consumed token ledger not divisible by token_cost")
+                    fam = item_spec["family"]
+                    fam_counts[fam] = fam_counts.get(fam, 0) + (c_val // c_cost)
+
             for fam, cap in family_caps.items():
-                if fam not in family_qty_in_form:
-                    continue
-                same_fam_ids = [iid for iid, spec in BY_ID.items() if spec["family"] == fam]
-                placeholders = ",".join("?" for _ in same_fam_ids)
-
-                open_other_row = conn.execute(
-                    f"SELECT coalesce(sum(ql.approved_quantity - ql.cancelled_quantity - coalesce(c.rec, 0)), 0) AS open_qty "
-                    f"FROM request_lines ql "
-                    f"JOIN request_forms rf ON rf.id = ql.request_id "
-                    f"LEFT JOIN (SELECT request_line_id, sum(received_quantity) AS rec "
-                    f"  FROM v_commitment_quantities GROUP BY request_line_id) c ON c.request_line_id = ql.id "
-                    f"WHERE rf.recipient_id = ? AND rf.id <> ? AND rf.status = 'APPROVED' "
-                    f"AND ql.item_type_id IN ({placeholders})",
-                    (recipient_id, form_id, *same_fam_ids),
-                ).fetchone()
-                open_other_qty = int(open_other_row["open_qty"]) if open_other_row else 0
-
-                received_month_row = conn.execute(
-                    f"SELECT coalesce(sum(he.quantity), 0) AS month_rec "
-                    f"FROM handover_events he "
-                    f"JOIN commitments cm ON cm.id = he.commitment_id "
-                    f"JOIN allocation_lines al ON al.id = cm.allocation_line_id "
-                    f"JOIN request_lines ql ON ql.id = al.request_line_id "
-                    f"JOIN request_forms rf ON rf.id = ql.request_id "
-                    f"JOIN token_events te ON te.event_key = ('handover-receive:' || he.event_key) "
-                    f"WHERE rf.recipient_id = ? AND rf.id <> ? AND he.kind = 'RECEIVED' "
-                    f"AND te.period = ? AND ql.item_type_id IN ({placeholders})",
-                    (recipient_id, form_id, current_period, *same_fam_ids),
-                ).fetchone()
-                received_month_qty = int(received_month_row["month_rec"]) if received_month_row else 0
-
-                if open_other_qty + received_month_qty + family_qty_in_form[fam] > cap:
+                if fam_counts.get(fam, 0) > cap:
                     raise ReviewError(
                         409,
                         "FAMILY_CAP_EXCEEDED",
-                        f"Family {fam!r} quantity exceeds cap {cap} for recipient {recipient_id}",
+                        f"Family {fam!r} quantity ({fam_counts[fam]}) exceeds cap {cap} for recipient {recipient_id}",
                     )
 
         self._call_g4_precheck(conn, form_id, revision)

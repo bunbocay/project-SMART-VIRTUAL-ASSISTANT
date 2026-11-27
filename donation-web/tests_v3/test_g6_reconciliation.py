@@ -34,6 +34,10 @@ def test_fresh_and_existing_db_initialization_and_reconciliation(tmp_path, monke
     # Activate test token policy in isolated DB
     with get_db(write=True) as conn:
         conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value_json) "
+            "VALUES('g5_policy_version', '\"g5-spec-1.0-rc1\"')"
+        )
 
     # 2. Populate realistic end-to-end records
     create_admin("admin_rec", "Admin Rec", "AdminPass123!")

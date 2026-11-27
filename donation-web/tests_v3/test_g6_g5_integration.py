@@ -25,34 +25,33 @@ def g5_g6_env(tmp_path, monkeypatch):
         )
 
     create_admin("admin_g5g6", "Admin E2E", "AdminPass123!")
-    client = TestClient(app)
+    with TestClient(app) as client:
+        for uname, role in [("donor_g5g6", "DONOR"), ("recip1_g5g6", "RECIPIENT"), ("recip2_g5g6", "RECIPIENT")]:
+            res = client.post(
+                "/api/v3/auth/register",
+                json={"username": uname, "display_name": uname, "password": "Password123!", "role": role},
+            )
+            assert res.status_code == 201
 
-    for uname, role in [("donor_g5g6", "DONOR"), ("recip1_g5g6", "RECIPIENT"), ("recip2_g5g6", "RECIPIENT")]:
-        res = client.post(
-            "/api/v3/auth/register",
-            json={"username": uname, "display_name": uname, "password": "Password123!", "role": role},
-        )
-        assert res.status_code == 201
+        def login(username: str, password: str):
+            res = client.post("/api/v3/auth/login", json={"username": username, "password": password})
+            assert res.status_code == 200
+            body = res.json()
+            return {"Authorization": f"Bearer {body['access_token']}"}, int(body["user"]["id"])
 
-    def login(username: str, password: str):
-        res = client.post("/api/v3/auth/login", json={"username": username, "password": password})
-        assert res.status_code == 200
-        body = res.json()
-        return {"Authorization": f"Bearer {body['access_token']}"}, int(body["user"]["id"])
+        admin_hdr, admin_id = login("admin_g5g6", "AdminPass123!")
+        _, donor_id = login("donor_g5g6", "Password123!")
+        _, r1_id = login("recip1_g5g6", "Password123!")
+        _, r2_id = login("recip2_g5g6", "Password123!")
 
-    admin_hdr, admin_id = login("admin_g5g6", "AdminPass123!")
-    _, donor_id = login("donor_g5g6", "Password123!")
-    _, r1_id = login("recip1_g5g6", "Password123!")
-    _, r2_id = login("recip2_g5g6", "Password123!")
-
-    return {
-        "client": client,
-        "admin_hdr": admin_hdr,
-        "admin_id": admin_id,
-        "donor_id": donor_id,
-        "r1_id": r1_id,
-        "r2_id": r2_id,
-    }
+        yield {
+            "client": client,
+            "admin_hdr": admin_hdr,
+            "admin_id": admin_id,
+            "donor_id": donor_id,
+            "r1_id": r1_id,
+            "r2_id": r2_id,
+        }
 
 
 @pytest.mark.parametrize(

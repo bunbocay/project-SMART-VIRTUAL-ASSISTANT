@@ -12,6 +12,7 @@ from app.v3.contracts import (
     RunOut,
     UserOut,
 )
+from app.v3.request_service import request_service as g4_request_service
 from app.v3.result_service import CancelMode, ResultError, ResultService
 from app.v3.review_service import ReviewError, ReviewService
 
@@ -20,8 +21,8 @@ A = require_role("ADMIN")
 D = require_role("DONOR")
 R = require_role("RECIPIENT")
 
-_review_service = ReviewService()
-_result_service = ResultService()
+_review_service = ReviewService(request_service=g4_request_service)
+_result_service = ResultService(request_service=g4_request_service, strict_ports=True)
 
 
 def configure_g6_services(

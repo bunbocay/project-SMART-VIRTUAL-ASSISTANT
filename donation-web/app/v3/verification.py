@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from app.v3.catalog import BY_ID, validate_attributes
 from app.v3.contracts import AllocationLine, Demand, Proposal, Snapshot, Supply
@@ -114,6 +114,19 @@ class IndependentMetrics:
         return out
 
 
+def _canonical_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _digest_canonical(value: Any) -> str:
+    return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
+
+
+def compute_catalog_hash() -> str:
+    """Canonical SHA-256 hash of server-owned BY_ID catalog (matches G5)."""
+    return _digest_canonical(BY_ID)
+
+
 def parse_utc_timestamp(iso_timestamp: str, *, field_name: str = "timestamp") -> datetime:
     if not isinstance(iso_timestamp, str) or not iso_timestamp.strip():
         raise VerificationError("INVALID_TIMESTAMP", f"{field_name} must be an ISO-8601 UTC timestamp")
@@ -163,14 +176,35 @@ def compute_snapshot_hash(snapshot: Snapshot) -> str:
             for d in sorted(snapshot.requests, key=lambda x: x.request_line_id)
         ],
     }
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return _digest_canonical(payload)
 
 
 def compute_snapshot_hash_raw_order(snapshot: Snapshot) -> str:
     """Exact SHA-256 hash preserving snapshot list order (compatibility with G5 871fc37)."""
-    raw = json.dumps(snapshot.model_dump(), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return _digest_canonical(snapshot.model_dump())
+
+
+def compute_state_hash(
+    snapshot: Snapshot,
+    *,
+    policy_version: str,
+    min_expiry_days: int,
+    active_item_ids: Iterable[str],
+    catalog_hash: str | None = None,
+) -> str:
+    """Canonical state hash for G5 batch_id = 'g5:' + state_hash."""
+    d = snapshot.model_dump()
+    d.pop("as_of", None)
+    d["items"].sort(key=lambda x: x["lot_id"])
+    d["requests"].sort(key=lambda x: x["request_line_id"])
+    day_vn = parse_utc_timestamp(snapshot.as_of, field_name="Snapshot.as_of").astimezone(VN_TZ).date().isoformat()
+    ctx_obj = {
+        "policy_version": policy_version,
+        "catalog_hash": catalog_hash if catalog_hash is not None else compute_catalog_hash(),
+        "active_item_ids": sorted(active_item_ids),
+        "min_expiry_days": min_expiry_days,
+    }
+    return _digest_canonical({"state": d, "day": day_vn, "context": ctx_obj})
 
 
 def _normalize_text(value: str) -> str:
@@ -1030,11 +1064,17 @@ class AllocationVerifier:
                         "UNKNOWN_POLICY_VERSION",
                         f"Policy version {policy_version!r} is not in supported registry {sorted(SUPPORTED_POLICY_VERSIONS)}",
                     )
-                if active_policy_version is not None and policy_version != active_policy_version:
-                    raise VerificationError(
-                        "OBSOLETE_POLICY_VERSION",
-                        f"Run policy_version {policy_version!r} != active {active_policy_version!r}",
-                    )
+                if active_policy_version is not None:
+                    if not isinstance(active_policy_version, str) or not active_policy_version.strip():
+                        raise VerificationError(
+                            "INVALID_ACTIVE_POLICY_VERSION",
+                            "Active policy version must be a non-empty string",
+                        )
+                    if policy_version != active_policy_version:
+                        raise VerificationError(
+                            "OBSOLETE_POLICY_VERSION",
+                            f"Run policy_version {policy_version!r} != active {active_policy_version!r}",
+                        )
             elif strict:
                 raise VerificationError("MISSING_POLICY_VERSION", "Strict approval requires policy_version")
 
@@ -1069,6 +1109,90 @@ class AllocationVerifier:
                             "CATALOG_ACTIVE_MISMATCH",
                             "Run active_item_ids does not match current active catalog",
                         )
+
+                # Tamper-evident provenance verification (config_hash, catalog_hash, catalog_context, state_hash, batch_id)
+                expected_cat_hash = compute_catalog_hash()
+                if "config_hash" in config:
+                    cfg_hash = config.get("config_hash")
+                    if not isinstance(cfg_hash, str) or len(cfg_hash) != 64:
+                        raise VerificationError("CONFIG_HASH_MISMATCH", "Run config_hash is missing or malformed")
+                    meta_without_hash = {k: v for k, v in config.items() if k != "config_hash"}
+                    try:
+                        expected_cfg_hash = _digest_canonical(meta_without_hash)
+                    except (TypeError, ValueError) as exc:
+                        raise VerificationError("CONFIG_HASH_MISMATCH", f"Non-canonical config_json: {exc}") from exc
+                    if cfg_hash != expected_cfg_hash:
+                        raise VerificationError(
+                            "CONFIG_HASH_MISMATCH",
+                            "Run config_hash does not match persisted config_json contents",
+                        )
+
+                if "catalog_hash" in config:
+                    cat_hash = config.get("catalog_hash")
+                    if not isinstance(cat_hash, str) or cat_hash != expected_cat_hash:
+                        raise VerificationError(
+                            "CATALOG_HASH_MISMATCH",
+                            "Run catalog_hash does not match canonical server catalog",
+                        )
+
+                if "catalog_context" in config and config["catalog_context"] is not None:
+                    if not isinstance(config["catalog_context"], Mapping):
+                        raise VerificationError("CATALOG_CONTEXT_MISMATCH", "catalog_context must be a JSON object")
+                    if _digest_canonical(config["catalog_context"]) != expected_cat_hash:
+                        raise VerificationError(
+                            "CATALOG_CONTEXT_MISMATCH",
+                            "Run catalog_context does not match canonical server catalog",
+                        )
+
+                is_g5_provenance = (
+                    "state_hash" in config
+                    or "config_hash" in config
+                    or "catalog_hash" in config
+                    or "trigger_key" in config
+                    or batch_id.startswith("g5:")
+                )
+                if is_g5_provenance:
+                    assert policy_version is not None
+                    ctx_active_ids = (
+                        config["active_item_ids"]
+                        if "active_item_ids" in config and config["active_item_ids"] is not None
+                        else (sorted(active_item_types) if active_item_types is not None else sorted(BY_ID))
+                    )
+                    ctx_min_exp = config.get("min_expiry_days")
+                    if type(ctx_min_exp) is not int or ctx_min_exp < 0:
+                        raise VerificationError(
+                            "INVALID_CONFIG",
+                            "G5 provenance run requires non-negative integer min_expiry_days",
+                        )
+                    expected_state = compute_state_hash(
+                        snapshot,
+                        policy_version=policy_version,
+                        min_expiry_days=ctx_min_exp,
+                        active_item_ids=ctx_active_ids,
+                        catalog_hash=expected_cat_hash,
+                    )
+                    if "state_hash" in config:
+                        if not isinstance(config.get("state_hash"), str) or config["state_hash"] != expected_state:
+                            raise VerificationError(
+                                "STATE_HASH_MISMATCH",
+                                "Run state_hash does not match snapshot and policy context",
+                            )
+                    expected_batch = f"g5:{expected_state}"
+                    if batch_id != expected_batch:
+                        raise VerificationError(
+                            "BATCH_ID_MISMATCH",
+                            f"Run batch_id {batch_id!r} does not match canonical state batch {expected_batch!r}",
+                        )
+                    trigger_key = config.get("trigger_key")
+                    if isinstance(trigger_key, str) and trigger_key.startswith("manual:"):
+                        expected_tk = "manual:" + _digest_canonical(
+                            [expected_batch, proposal.algorithm, config.get("alpha")]
+                        )
+                        if trigger_key != expected_tk:
+                            raise VerificationError(
+                                "TRIGGER_KEY_MISMATCH",
+                                "Run trigger_key does not match batch_id, algorithm, and alpha",
+                            )
 
                 if "attribute_operators" in config and config["attribute_operators"] is not None:
                     _validate_advisory_operators(config["attribute_operators"])

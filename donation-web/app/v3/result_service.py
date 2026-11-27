@@ -37,6 +37,7 @@ from app.v3.verification import (
     AllocationVerifier,
     VerificationError,
     check_pair_compatibility,
+    check_supply_safety,
 )
 
 CancelMode = Literal["REALLOCATE", "SUPPLY_WITHDRAWN", "DEMAND_WITHDRAWN", "BOTH_WITHDRAWN"]
@@ -118,9 +119,13 @@ def _row_to_result_out(row: sqlite3.Row) -> ResultOut:
 
 def _load_result_row(conn: sqlite3.Connection, commitment_id: int) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT v.*, l.item_type_id, df.donor_id, rf.recipient_id "
+        "SELECT v.*, l.item_type_id, l.status AS lot_status, l.subtype AS lot_subtype, "
+        "l.attributes_json AS lot_attributes_json, l.condition AS lot_condition, "
+        "l.expiry_date AS lot_expiry_date, l.approved_quantity AS lot_approved_quantity, "
+        "t.active AS item_active, df.donor_id, rf.recipient_id "
         "FROM v_commitment_quantities v "
         "JOIN inventory_lots l ON l.id = v.lot_id "
+        "JOIN item_types t ON t.id = l.item_type_id "
         "JOIN donation_lines dl ON dl.id = l.donation_line_id "
         "JOIN donation_forms df ON df.id = dl.donation_id "
         "JOIN request_lines rl ON rl.id = v.request_line_id "
@@ -128,6 +133,47 @@ def _load_result_row(conn: sqlite3.Connection, commitment_id: int) -> sqlite3.Ro
         "WHERE v.id = ?",
         (commitment_id,),
     ).fetchone()
+
+
+def _ensure_lot_safe_for_handover(
+    row: sqlite3.Row,
+    *,
+    clock: Callable[[], datetime] | None = None,
+) -> None:
+    """Block READY/RECEIVED handover when lot is BLOCKED, inactive, expired, or unsafe (ADR09)."""
+    if row["lot_status"] != "AVAILABLE":
+        raise ResultError(
+            409,
+            "LOT_BLOCKED_UNSAFE",
+            f"Lot {row['lot_id']} has status {row['lot_status']!r}; handover is blocked pending admin resolution",
+        )
+    if int(row["item_active"]) != 1:
+        raise ResultError(
+            409,
+            "INACTIVE_ITEM_TYPE",
+            f"Item type {row['item_type_id']!r} is inactive; handover is blocked",
+        )
+    today_vn = _vn_now(clock).date()
+    try:
+        check_supply_safety(
+            Supply(
+                lot_id=int(row["lot_id"]),
+                item_type_id=row["item_type_id"],
+                subtype=row["lot_subtype"],
+                attributes=json.loads(row["lot_attributes_json"]),
+                condition=row["lot_condition"],
+                expiry_date=row["lot_expiry_date"],
+                quantity=max(1, int(row["lot_approved_quantity"])),
+            ),
+            today_vn,
+            min_expiry_days=0,
+        )
+    except VerificationError as exc:
+        raise ResultError(
+            409,
+            "LOT_UNSAFE_FOR_HANDOVER",
+            f"Lot {row['lot_id']} failed live safety check for handover: {exc}",
+        ) from exc
 
 
 def _check_handover_idempotency(
@@ -314,7 +360,7 @@ class ResultService:
                         f"Cannot approve allocation run while policy_status is {policy_status!r}",
                     )
 
-                # Canonical G5 setting key is g5_policy_version (fall back to legacy key only if absent)
+                # Canonical G5 setting key is g5_policy_version; must exist and be non-empty string
                 g5_ver = _read_setting(conn, "g5_policy_version", None)
                 alloc_ver = _read_setting(conn, "allocation_policy_version", None)
                 for val in (g5_ver, alloc_ver):
@@ -327,6 +373,12 @@ class ResultService:
                         f"Conflicting g5_policy_version={g5_ver!r} and allocation_policy_version={alloc_ver!r}",
                     )
                 active_policy_ver = g5_ver if g5_ver is not None else alloc_ver
+                if not isinstance(active_policy_ver, str) or not active_policy_ver.strip():
+                    raise ResultError(
+                        409,
+                        "MISSING_ACTIVE_POLICY_VERSION",
+                        "Cannot approve allocation run without active g5_policy_version setting",
+                    )
 
                 line_rows = conn.execute(
                     "SELECT id, lot_id, request_line_id, quantity "
@@ -364,7 +416,7 @@ class ResultService:
                         snapshot,
                         proposal,
                         config=config,
-                        active_policy_version=active_policy_ver,
+                        active_policy_version=active_policy_ver.strip(),
                         active_item_types=active_types,
                     )
                 except VerificationError as exc:
@@ -583,6 +635,8 @@ class ResultService:
             ):
                 return _row_to_result_out(row)
 
+            _ensure_lot_safe_for_handover(row, clock=self.clock)
+
             reserved = int(row["reserved_quantity"])
             if reserved <= 0:
                 raise ResultError(409, "COMMITMENT_NOT_OPEN", "Commitment has no open reserved quantity")
@@ -640,6 +694,8 @@ class ResultService:
                 event_key=payload.event_key,
             ):
                 return _row_to_result_out(row)
+
+            _ensure_lot_safe_for_handover(row, clock=self.clock)
 
             if row["ready_at"] is None:
                 raise ResultError(409, "COMMITMENT_NOT_READY", "Commitment must be marked READY before receipt")
@@ -825,7 +881,6 @@ class ResultService:
                     (payload.quantity, now, req_line_id),
                 )
                 release_key = f"handover-cancel:{payload.event_key}"
-                # Pass item quantity (payload.quantity) to match G4 RequestService.release_tokens
                 try:
                     self.request_service.release_tokens(
                         conn,

@@ -28,7 +28,10 @@ def env(tmp_path, monkeypatch):
     db_mod.initialize()
     with get_db(write=True) as conn:
         conn.execute("UPDATE settings SET value_json = '\"ACTIVE\"' WHERE key = 'policy_status'")
-
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value_json) "
+            "VALUES('g5_policy_version', '\"g5-spec-1.0-rc1\"')"
+        )
     create_admin("admin1", "Admin One", "AdminPass123!")
     create_admin("admin2", "Admin Two", "AdminPass123!")
     client = TestClient(app)
