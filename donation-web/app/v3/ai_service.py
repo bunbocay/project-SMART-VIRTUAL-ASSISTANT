@@ -505,14 +505,16 @@ class V3AIService:
             for mime, b64 in images:
                 content_parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
 
-            completion = client.chat.completions.create(
-                model=model,
-                temperature=0,
-                response_format={"type": "json_object"},
-                messages=[
-                    {"role": "system", "content": build_v3_vision_prompt()},
-                    {"role": "user", "content": content_parts},
-                ],
+            completion = _call_with_retry(
+                lambda: client.chat.completions.create(
+                    model=model,
+                    temperature=0,
+                    response_format={"type": "json_object"},
+                    messages=[
+                        {"role": "system", "content": build_v3_vision_prompt()},
+                        {"role": "user", "content": content_parts},
+                    ],
+                )
             )
             raw_text = completion.choices[0].message.content
             raw = json.loads(raw_text)
@@ -531,7 +533,12 @@ class V3AIService:
                 summary = "Đã đối chiếu ảnh và phiếu quyên góp."
             return Assessment(status=status, summary=summary.strip(), flags=all_flags)
         except Exception as exc:
-            logger.warning("G2 assess_donation failed provider=groq model=%s err=%s", model, type(exc).__name__)
+            logger.warning(
+                "G2 assess_donation failed provider=groq model=%s err=%s detail=%s",
+                model,
+                type(exc).__name__,
+                redact_text(str(exc)),
+            )
             return Assessment(
                 status="UNAVAILABLE",
                 summary="Đánh giá ảnh AI tạm thời không khả dụng; chuyển Admin kiểm tra thủ công.",
@@ -564,14 +571,16 @@ class V3AIService:
                 "purpose": form.purpose,
                 "lines": _sanitized_request_summary(form),
             }
-            completion = client.chat.completions.create(
-                model=model,
-                temperature=0,
-                response_format={"type": "json_object"},
-                messages=[
-                    {"role": "system", "content": build_v3_request_assessment_prompt()},
-                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-                ],
+            completion = _call_with_retry(
+                lambda: client.chat.completions.create(
+                    model=model,
+                    temperature=0,
+                    response_format={"type": "json_object"},
+                    messages=[
+                        {"role": "system", "content": build_v3_request_assessment_prompt()},
+                        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                    ],
+                )
             )
             raw_text = completion.choices[0].message.content
             raw = json.loads(raw_text)
@@ -590,7 +599,12 @@ class V3AIService:
                 summary = "Đã đánh giá độ rõ ràng của phiếu nhu cầu."
             return Assessment(status=status, summary=summary.strip(), flags=all_flags)
         except Exception as exc:
-            logger.warning("G2 assess_request failed provider=groq model=%s err=%s", model, type(exc).__name__)
+            logger.warning(
+                "G2 assess_request failed provider=groq model=%s err=%s detail=%s",
+                model,
+                type(exc).__name__,
+                redact_text(str(exc)),
+            )
             return Assessment(
                 status="UNAVAILABLE",
                 summary="Đánh giá nhu cầu AI tạm thời không khả dụng; chuyển Admin xem xét.",
