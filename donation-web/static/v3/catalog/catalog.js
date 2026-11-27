@@ -176,7 +176,6 @@ function buildLinePayload() {
   if (mode === 'donation') {
     return {
       item_type_id: currentSpec.item_type_id,
-      category: currentSpec.category,
       subtype: subtypeEl.value,
       attributes: rawAttrs,
       quantity: Number.parseInt(qtyEl.value, 10),
@@ -186,7 +185,6 @@ function buildLinePayload() {
   }
   return {
     item_type_id: currentSpec.item_type_id,
-    category: currentSpec.category,
     subtype: subtypeEl.value || null,
     requirements: rawAttrs,
     quantity: Number.parseInt(qtyEl.value, 10),

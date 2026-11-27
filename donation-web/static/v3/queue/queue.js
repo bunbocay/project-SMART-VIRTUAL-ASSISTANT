@@ -1,7 +1,7 @@
-const ADMIN_TOKEN_KEY = 'f6u_v3_admin_token';
+const TOKEN_KEY = 'f6u_v3_token';
 
-const getToken = () => sessionStorage.getItem(ADMIN_TOKEN_KEY) || '';
-const setToken = (t) => (t ? sessionStorage.setItem(ADMIN_TOKEN_KEY, t) : sessionStorage.removeItem(ADMIN_TOKEN_KEY));
+const getToken = () => sessionStorage.getItem(TOKEN_KEY) || '';
+const setToken = (t) => (t ? sessionStorage.setItem(TOKEN_KEY, t) : sessionStorage.removeItem(TOKEN_KEY));
 
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };

@@ -331,8 +331,9 @@ def build_line_payload(
     quantity: int,
     condition: str,
     expiry_date: str | None = None,
+    include_metadata: bool = True,
 ) -> dict:
-    """Build normalized supply/demand line payload with auto-derived category."""
+    """Build normalized supply/demand line payload (set include_metadata=False for strict API schema)."""
     if mode not in ('donation', 'request'):
         raise ValueError('Unsupported mode')
     if not isinstance(raw_attrs, dict):
@@ -341,27 +342,31 @@ def build_line_payload(
     if is_supply:
         attrs = {k: (None if v == '' else v) for k, v in raw_attrs.items()}
         item = validate_attributes(item_type_id, subtype, attrs, supply=True)
-        return {
+        payload = {
             'item_type_id': item['id'],
-            'category': item['category'],
-            'unit': item['unit'],
             'subtype': subtype,
             'attributes': attrs,
             'quantity': quantity,
             'condition': condition,
             'expiry_date': expiry_date,
         }
+        if include_metadata:
+            payload['category'] = item['category']
+            payload['unit'] = item['unit']
+        return payload
     reqs = {k: v for k, v in raw_attrs.items() if v is not None and v != ''}
     item = validate_attributes(item_type_id, subtype, reqs, supply=False)
-    return {
+    payload = {
         'item_type_id': item['id'],
-        'category': item['category'],
-        'unit': item['unit'],
         'subtype': subtype,
         'requirements': reqs,
         'quantity': quantity,
         'min_condition': condition,
     }
+    if include_metadata:
+        payload['category'] = item['category']
+        payload['unit'] = item['unit']
+    return payload
 
 
 def get_catalog_fingerprint() -> str:

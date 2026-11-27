@@ -518,18 +518,22 @@ def run_ai_outside_lock(form_out: RequestOut, ai_service: AIService | None) -> t
         assessment = ai_service.assess_request(form_out)
         if not isinstance(assessment, Assessment):
             assessment = Assessment.model_validate(assessment)
-        provider = getattr(ai_service, 'provider', 'groq')
-        model = getattr(ai_service, 'model', 'configured')
+        meta = getattr(ai_service, 'last_metadata', None)
+        meta_dict = meta if isinstance(meta, dict) else {}
+        provider = str(meta_dict.get('provider') or getattr(ai_service, 'provider', 'groq'))
+        model = str(meta_dict.get('model') or getattr(ai_service, 'model', 'configured'))
         return assessment, provider, model
     except Exception:
+        meta = getattr(ai_service, 'last_metadata', None)
+        meta_dict = meta if isinstance(meta, dict) else {}
         return (
             Assessment(
                 status='UNAVAILABLE',
                 summary='AI assessment failed or timed out',
                 flags=['ai_unavailable'],
             ),
-            getattr(ai_service, 'provider', 'groq'),
-            getattr(ai_service, 'model', 'error'),
+            str(meta_dict.get('provider') or getattr(ai_service, 'provider', 'groq')),
+            str(meta_dict.get('model') or getattr(ai_service, 'model', 'error')),
         )
 
 

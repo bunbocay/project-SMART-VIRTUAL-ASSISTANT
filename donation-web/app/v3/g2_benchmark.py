@@ -66,7 +66,11 @@ def run_offline_benchmark() -> dict[str, float | int]:
 
     for case in SYNTHETIC_CASES:
         t0 = time.perf_counter()
-        out = parse_draft(AIDraftIn(mode=case.mode, text=case.text), allow_offline_fallback=True)
+        out = parse_draft(
+            AIDraftIn(mode=case.mode, text=case.text),
+            allow_offline_fallback=True,
+            force_offline=True,
+        )
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
 
         got_id = None

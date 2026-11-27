@@ -94,11 +94,15 @@ def _strip_accents(value: str) -> str:
 
 
 def _extract_quantity(text: str) -> int | None:
-    match = re.search(r"(?<!\d)(\d{1,6})(?!\d)", text)
-    if not match:
-        return None
-    qty = int(match.group(1))
-    return qty if qty > 0 else None
+    norm = _strip_accents(text)
+    for match in re.finditer(r"(?<!\d)(\d{1,6})(?!\d)", norm):
+        tail = norm[match.end():]
+        if re.match(r"^\s*(?:g|gram|kg|ml|l|lit|cm|mm|inch|inches|trang|pages?)\b", tail):
+            continue
+        qty = int(match.group(1))
+        if qty > 0:
+            return qty
+    return None
 
 
 _UNSUPPORTED_PHRASES = (
@@ -146,12 +150,27 @@ def _match_catalog_item(text: str) -> dict[str, Any] | None:
     return candidates[0][1]
 
 
+_USABLE_ACCENTED_RE = re.compile(
+    r"(?<!\w)(?:còn\s+dùng\s+tốt|còn\s+tốt|tạm\s+được|khá|đã\s+qua\s+sử\s+dụng|đã\s+sử\s+dụng|cũ|usable)(?!\w)"
+)
+_USABLE_ASCII_RE = re.compile(
+    r"(?<!\w)(?:con\s+dung\s+tot|con\s+tot|tam\s+duoc|da\s+qua\s+su\s+dung|da\s+su\s+dung|usable)(?!\w)"
+)
+_GOOD_ACCENTED_RE = re.compile(
+    r"(?<!\w)(?:mới|tốt|nguyên\s+vẹn|chưa\s+dùng|good|new)(?!\w)"
+)
+_GOOD_ASCII_RE = re.compile(
+    r"(?<!\w)(?:nguyen\s+ven|chua\s+dung|good|new)(?!\w)"
+)
+
+
 def _extract_condition(text: str, mode: str) -> str | None:
-    norm = _strip_accents(text)
-    if any(k in norm for k in ("moi", "tot", "nguyen ven", "chua dung", "good", "new")):
-        return "GOOD"
-    if any(k in norm for k in ("con dung tot", "kha", "usable", "tam duoc")):
+    lower_nfc = unicodedata.normalize("NFC", text).lower()
+    norm = _strip_accents(lower_nfc)
+    if _USABLE_ACCENTED_RE.search(lower_nfc) or _USABLE_ASCII_RE.search(norm):
         return "USABLE"
+    if _GOOD_ACCENTED_RE.search(lower_nfc) or _GOOD_ASCII_RE.search(norm):
+        return "GOOD"
     if mode == "request":
         return "USABLE"
     return None
@@ -355,10 +374,14 @@ def parse_draft(
     *,
     client_factory: Callable[..., Any] | None = None,
     allow_offline_fallback: bool = True,
+    force_offline: bool = False,
 ) -> AIDraftOut:
     """Parse user text into a V3 AIDraftOut (never writes DB; validates against DonationIn/RequestIn)."""
     if _is_unsupported_or_injection(payload.text):
         return _unavailable(payload.mode, "Không tìm thấy loại vật phẩm phù hợp trong danh mục chuẩn V3.")
+
+    if force_offline and client_factory is None:
+        return _offline_parse_draft(payload)
 
     api_key = (os.getenv("GROQ_API_KEY") or "").strip()
     model = (os.getenv("AI_MODEL") or DEFAULT_TEXT_MODEL).strip() or DEFAULT_TEXT_MODEL
@@ -473,6 +496,15 @@ class V3AIService:
         self._client_factory = client_factory
         self._timeout = timeout
         self.last_metadata: dict[str, Any] = {}
+
+    @property
+    def provider(self) -> str:
+        return str(self.last_metadata.get("provider") or "groq")
+
+    @property
+    def model(self) -> str:
+        default_model = (os.getenv("AI_MODEL") or DEFAULT_TEXT_MODEL).strip() or DEFAULT_TEXT_MODEL
+        return str(self.last_metadata.get("model") or default_model)
 
     def assess_donation(self, form: DonationOut, image_paths: list[str]) -> Assessment:
         det_flags = _collect_donation_flags(form)

@@ -1,4 +1,4 @@
-const TOKEN_KEY = 'f6u_v3_recipient_token';
+const TOKEN_KEY = 'f6u_v3_token';
 let catalogItems = [];
 
 const getToken = () => sessionStorage.getItem(TOKEN_KEY) || '';
