@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 
+from app.v3.ai_service import V3AIService
 from app.v3.auth import require_role
 from app.v3.contracts import Demand, RequestIn, RequestOut, TokenOut, UserOut
 from app.v3.database import get_db
@@ -25,8 +26,8 @@ A = require_role('ADMIN')
 
 
 def get_ai_service() -> AIService | None:
-    """Default AI service dependency (overridden in tests or wired by G2)."""
-    return None
+    """Default G2 AI service dependency (overridden in tests via dependency_overrides)."""
+    return V3AIService()
 
 
 @router.post('/requests', status_code=201, response_model=RequestOut)
