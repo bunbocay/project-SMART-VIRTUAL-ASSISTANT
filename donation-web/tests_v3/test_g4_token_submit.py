@@ -1,4 +1,5 @@
 import json
+import time
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -617,6 +618,7 @@ def test_r2_01_pending_ai_stale_recovery_and_attempt_guard(client):
     with db.get_db(write=True) as conn:
         attempt1 = prepare_submit(conn, 1, form2_id)
         conn.execute("UPDATE request_forms SET updated_at='2020-01-01T00:00:00.000000Z' WHERE id=?", (form2_id,))
+        time.sleep(0.02)
         attempt2 = prepare_submit(conn, 1, form2_id, timeout_seconds=60)
         assert attempt2.updated_at != attempt1.updated_at
 
