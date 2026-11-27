@@ -4,14 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>F6U • Danh mục chuẩn &amp; Thuộc tính động (G2-02)</title>
-  <link rel="stylesheet" href="/static/v3/styles.css">
+  <link rel="stylesheet" href="/static/v3/shared/shared.css">
   <link rel="stylesheet" href="/static/v3/catalog/catalog.css">
 </head>
 <body>
-  <main>
-    <p class="eyebrow">F6 UNLIMITED / G2 CATALOG &amp; DYNAMIC ATTRIBUTES</p>
-    <h1>Tra cứu Danh mục &amp; Form Thuộc tính Động</h1>
-    <p><a href="/">← Trang chủ V3</a> · <a href="/api/v3/catalog">Danh mục JSON</a></p>
+  <header id="f6u-header-mount"></header>
+  <div class="app-body">
+    <aside id="f6u-sidebar-mount" class="app-sidebar"></aside>
+    <main class="main-content">
+    <div class="page-header">
+      <div>
+        <p class="eyebrow">F6 UNLIMITED · G2 CATALOG &amp; DYNAMIC ATTRIBUTES</p>
+        <h1 class="page-title">Tra cứu Danh mục &amp; Thuộc tính Động</h1>
+      </div>
+    </div>
 
     <section>
       <h2>1. Chọn chế độ &amp; Tìm vật phẩm chuẩn</h2>
@@ -58,6 +64,10 @@
       <pre id="g2-output" class="g2-output">{}</pre>
     </section>
   </main>
+  </div>
+  <script src="/static/v3/shared/api.js" defer></script>
+  <script src="/static/v3/shared/layout.js" defer></script>
   <script type="module" src="/static/v3/catalog/catalog.js"></script>
+  <script>document.addEventListener('DOMContentLoaded', () => window.F6U && window.F6U.initHeader({ activeId: 'catalog' }));</script>
 </body>
 </html>
