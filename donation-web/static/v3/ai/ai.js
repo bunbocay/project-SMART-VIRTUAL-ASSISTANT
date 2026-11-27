@@ -20,9 +20,30 @@ function bannerClass(status) {
   return 'g2-banner unavailable';
 }
 
+function getSessionToken() {
+  return sessionStorage.getItem('f6u_v3_token') || '';
+}
+
+async function syncAuthSession() {
+  const token = tokenEl.value.trim() || getSessionToken();
+  if (!token) return;
+  try {
+    const res = await fetch('/api/v3/auth/me', { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) return;
+    const me = await res.json();
+    if (me.role === 'DONOR') modeEl.value = 'donation';
+    else if (me.role === 'RECIPIENT') modeEl.value = 'request';
+    statusLineEl.textContent = `Đang dùng phiên đăng nhập: ${me.display_name} (${me.role}).`;
+  } catch (_) {
+    // Ignore optional session prefill failures.
+  }
+}
+
+syncAuthSession();
+
 formEl.addEventListener('submit', async (event) => {
   event.preventDefault();
-  const token = tokenEl.value.trim();
+  const token = tokenEl.value.trim() || getSessionToken();
   const text = textEl.value.trim();
   const mode = modeEl.value;
 
