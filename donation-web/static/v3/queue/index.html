@@ -4,33 +4,34 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>F6U • Admin Request Queue</title>
-  <link rel="stylesheet" href="/static/v3/styles.css">
+  <link rel="stylesheet" href="/static/v3/shared/shared.css">
   <style>
-    .row { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; }
-    input, button { font: inherit; padding: .45rem .65rem; border: 1px solid #c5d1dc; border-radius: 6px; }
-    button { background: #17627a; color: #fff; border-color: #17627a; cursor: pointer; }
-    button.secondary { background: #fff; color: #14283a; border-color: #c5d1dc; }
-    table { width: 100%; border-collapse: collapse; margin-top: .75rem; font-size: .92rem; }
-    th, td { border-bottom: 1px solid #dce4eb; text-align: left; padding: .5rem; }
-    .muted { color: #526577; font-size: .9rem; }
+    .main-content button { background: var(--primary); color: #fff; border: 1px solid var(--primary); border-radius: 8px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+    .main-content button.secondary { background: #fff; color: var(--text); border-color: var(--border); }
   </style>
 </head>
 <body>
-<main>
-  <p class="eyebrow">F6U V3 • G4 ADMIN QUEUE</p>
-  <h1>Hàng đợi nhu cầu (Request Queue)</h1>
-  <p><a href="/">← Trang chủ V3</a> · <a href="/static/v3/recipient/index.html">Recipient UI</a></p>
+<header id="f6u-header-mount"></header>
+<div class="app-body">
+<aside id="f6u-sidebar-mount" class="app-sidebar"></aside>
+<main class="main-content">
+  <div class="page-header">
+    <div>
+      <p class="eyebrow">F6U V3 · G4 ADMIN QUEUE</p>
+      <h1 class="page-title">Hàng đợi nhu cầu (Request Queue)</h1>
+    </div>
+    <div id="auth-status" class="badge">Chưa đăng nhập.</div>
+  </div>
 
-  <section>
-    <h2>Đăng nhập Admin</h2>
-    <div id="auth-status" class="muted">Chưa đăng nhập.</div>
-    <form id="login-form" class="row" style="margin-top:.75rem">
-      <input id="username" placeholder="Admin username" required>
+  <details class="compact-auth">
+    <summary>Đăng nhập nhanh Admin (nếu chưa đăng nhập ở trang chung)</summary>
+    <form id="login-form" class="row">
+      <input id="username" type="text" placeholder="Admin username" required>
       <input id="password" type="password" placeholder="Password" required>
       <button type="submit">Đăng nhập</button>
       <button type="button" id="logout-btn" class="secondary" hidden>Đăng xuất</button>
     </form>
-  </section>
+  </details>
 
   <section>
     <div class="row" style="justify-content:space-between">
@@ -40,6 +41,9 @@
     <div id="queue-container" class="muted" style="margin-top:.75rem">Đăng nhập Admin để xem hàng đợi.</div>
   </section>
 </main>
+</div>
+<script src="/static/v3/shared/api.js" defer></script>
+<script src="/static/v3/shared/layout.js" defer></script>
 <script src="/static/v3/queue/queue.js" defer></script>
 </body>
 </html>
