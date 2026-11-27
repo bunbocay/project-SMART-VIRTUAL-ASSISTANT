@@ -212,7 +212,7 @@ def _similarity_score(q: str, term: str) -> float:
     return 0.6 * lev + 0.4 * jaccard
 
 
-def suggest_catalog(query: str, *, limit: int = 5) -> dict:
+def suggest_catalog(query: str, *, limit: int = 5, active_ids: set[str] | None = None) -> dict:
     """Intake autocomplete/lookup with ADR06 similarity threshold and explicit confirmation."""
     q = normalize_name(query)
     if not q:
@@ -229,6 +229,8 @@ def suggest_catalog(query: str, *, limit: int = 5) -> dict:
     exact_ids = []
     substring_ids = []
     for item in CATALOG:
+        if active_ids is not None and item["id"] not in active_ids:
+            continue
         terms = [normalize_name(item['id'].replace('_', ' ')), normalize_name(item['name']), *(normalize_name(a) for a in item['aliases'])]
         best = max(_similarity_score(q, t) for t in terms if t)
         is_exact = q == normalize_name(item['id']) or any(q == t for t in terms)
@@ -289,7 +291,7 @@ def suggest_catalog(query: str, *, limit: int = 5) -> dict:
             'candidates': [_to_candidate(*x) for x in scored[:limit] if x[0] >= 0.45],
         }
 
-    top_score = scored[0][0]
+    top_score = scored[0][0] if scored else 0.0
     second_score = scored[1][0] if len(scored) > 1 else 0.0
     if top_score >= 0.75 and (top_score - second_score) >= 0.10:
         return {
@@ -331,8 +333,9 @@ def build_line_payload(
     quantity: int,
     condition: str,
     expiry_date: str | None = None,
+    include_metadata: bool = True,
 ) -> dict:
-    """Build normalized supply/demand line payload with auto-derived category."""
+    """Build normalized supply/demand line payload (set include_metadata=False for strict API schema)."""
     if mode not in ('donation', 'request'):
         raise ValueError('Unsupported mode')
     if not isinstance(raw_attrs, dict):
@@ -341,27 +344,31 @@ def build_line_payload(
     if is_supply:
         attrs = {k: (None if v == '' else v) for k, v in raw_attrs.items()}
         item = validate_attributes(item_type_id, subtype, attrs, supply=True)
-        return {
+        payload = {
             'item_type_id': item['id'],
-            'category': item['category'],
-            'unit': item['unit'],
             'subtype': subtype,
             'attributes': attrs,
             'quantity': quantity,
             'condition': condition,
             'expiry_date': expiry_date,
         }
+        if include_metadata:
+            payload['category'] = item['category']
+            payload['unit'] = item['unit']
+        return payload
     reqs = {k: v for k, v in raw_attrs.items() if v is not None and v != ''}
     item = validate_attributes(item_type_id, subtype, reqs, supply=False)
-    return {
+    payload = {
         'item_type_id': item['id'],
-        'category': item['category'],
-        'unit': item['unit'],
         'subtype': subtype,
         'requirements': reqs,
         'quantity': quantity,
         'min_condition': condition,
     }
+    if include_metadata:
+        payload['category'] = item['category']
+        payload['unit'] = item['unit']
+    return payload
 
 
 def get_catalog_fingerprint() -> str:

@@ -45,6 +45,13 @@
   </section>
 
   <section>
+    <h2>AI hỗ trợ nhập nhu cầu</h2>
+    <p>Chỉ tạo bản nháp. Không tự gửi phiếu hoặc giữ token.</p>
+    <label>Mô tả các món cần nhận<textarea id="ai-request-text" rows="3" maxlength="4000" style="width:100%"></textarea></label>
+    <button id="parse-request-btn" type="button">Phân tích và điền bản nháp</button>
+    <p id="ai-request-msg" role="status"></p>
+  </section>
+  <section>
     <h2 id="form-title">Tạo phiếu nhu cầu (DRAFT)</h2>
     <form id="request-form" class="stack">
       <input type="hidden" id="editing-form-id">

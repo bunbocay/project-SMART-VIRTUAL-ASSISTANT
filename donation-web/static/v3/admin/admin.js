@@ -16,7 +16,7 @@
   }
 
   function getToken() {
-    return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || "";
+    return sessionStorage.getItem(TOKEN_KEY) || "";
   }
 
   function setToken(token) {
@@ -76,6 +76,37 @@
       throw err;
     }
     return body;
+  }
+
+  async function renderAssessment(box, kind, form) {
+    const view=el('p',{className:'notice',text:'Đang tải đánh giá AI của revision hiện tại...'});
+    box.appendChild(view);
+    try {
+      const data=await api(`/admin/reviews/${kind}/${form.id}/assessment`);
+      if(data.revision!==form.revision){view.textContent='Revision đã thay đổi. Hãy làm mới danh sách.';return;}
+      const a=data.assessment;
+      view.textContent=a?`AI ${a.status} · ${data.provider} / ${data.model} · ${a.summary} · Flags: ${a.flags.join(', ') || 'Không có'}`:'Chưa có đánh giá AI cho revision hiện tại.';
+    }catch(e){view.textContent=`Không tải được đánh giá AI: ${e.message}`;}
+  }
+
+  function imageEvidence(form,line) {
+    const td=el('td',{},[el('p',{text:`${line.image_ids.length} ảnh · rev ${form.revision}`})]);
+    for(const imageId of line.image_ids){
+      const button=el('button',{type:'button',className:'secondary',text:`Xem ảnh #${imageId}`});
+      const preview=el('div');td.append(button,preview);
+      button.addEventListener('click',async()=>{
+        button.disabled=true;preview.replaceChildren(el('p',{text:'Đang tải...'}));
+        let url;
+        try {
+          const response=await fetch(`/api/v3/donations/${form.id}/lines/${line.id}/images/${imageId}`,{headers:{Authorization:`Bearer ${getToken()}`}});
+          if(!response.ok)throw Error(`HTTP ${response.status}`);
+          const blob=await response.blob();if(!['image/png','image/jpeg','image/webp'].includes(blob.type)||blob.size>10*1024*1024)throw Error('Ảnh không hợp lệ');
+          url=URL.createObjectURL(blob);const img=el('img',{alt:`Minh chứng #${imageId}`,style:'max-width:180px;max-height:180px;object-fit:contain;'});
+          img.addEventListener('load',()=>URL.revokeObjectURL(url),{once:true});img.addEventListener('error',()=>{URL.revokeObjectURL(url);preview.textContent='Ảnh không giải mã được.';},{once:true});img.src=url;preview.replaceChildren(img);
+        }catch(e){if(url)URL.revokeObjectURL(url);preview.textContent=`Không xem được ảnh: ${e.message}. Nếu G3 chưa tích hợp, không thể duyệt chính thức.`;}finally{button.disabled=false;}
+      });
+    }
+    return td;
   }
 
   function deriveCommitmentState(r) {
@@ -233,13 +264,14 @@
               el("td", { text: `${JSON.stringify(line.attributes)}${line.expiry_date ? ` | HSD: ${line.expiry_date}` : ""}` }),
               el("td", { text: `${line.quantity} (${line.condition})` }),
               el("td", {}, [lotsContainer]),
-              el("td", { text: `${line.image_ids.length} ảnh` }),
+              imageEvidence(form,line),
             ])
           );
         });
         tbl.appendChild(tbody);
         wrap.appendChild(tbl);
         box.appendChild(wrap);
+        void renderAssessment(box,"donations",form);
 
         if (!isReviewable) {
           box.appendChild(
@@ -276,8 +308,8 @@
             for (const { line, rowsList } of lineLotGroups.values()) {
               let lineSum = 0;
               for (const { qtyInput, condSelect } of rowsList) {
-                const q = Number.parseInt(qtyInput.value, 10) || 0;
-                if (q < 0) {
+                const q = qtyInput.value.trim() === "" ? 0 : Number(qtyInput.value);
+                if (!Number.isSafeInteger(q) || q < 0) {
                   showBanner("err", `Dòng #${line.id}: số lượng lô không hợp lệ.`);
                   return;
                 }
@@ -417,6 +449,7 @@
           }
         }
 
+        void renderAssessment(box,"requests",form);
         btnApprove.addEventListener("click", () => submitReq("APPROVED"));
         btnReject.addEventListener("click", () => submitReq("REJECTED"));
 
@@ -696,4 +729,9 @@
   });
 
   refreshWhoAmI().then(() => switchTab("donations"));
+  document.getElementById('btn-reconcile').addEventListener('click', async()=>{
+    const btn=document.getElementById('btn-reconcile'), target=document.getElementById('reconcile-output');btn.disabled=true;
+    try{if(!currentUser||currentUser.role!=='ADMIN')throw Error('Cần Admin');const report=await api('/admin/reconciliation');target.replaceChildren(el('p',{text:`${report.ok?'OK':'Cần kiểm tra'} · schema ${report.schema_version} · ${report.issues.length} vấn đề`}));for(const issue of report.issues)target.appendChild(el('p',{text:issue}));}
+    catch(e){target.textContent=e.message;}finally{btn.disabled=false;}
+  });
 })();

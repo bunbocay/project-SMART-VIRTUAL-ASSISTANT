@@ -1,4 +1,7 @@
 import importlib
+import json
+from typing import Literal
+from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -15,7 +18,10 @@ from app.v3.contracts import (
     UserOut,
 )
 from app.v3.request_service import request_service as g4_request_service
-from app.v3.result_service import CancelMode, ResultError, ResultService
+from app.v3.result_service import CancelMode, ResultError, ResultService, reconcile_database
+from app.v3.database import get_db
+from app.v3.contracts import Assessment
+from app.v3.ai_service import redact_text
 from app.v3.review_service import ReviewError, ReviewService
 
 try:
@@ -191,3 +197,33 @@ def cancel(
         return svc.cancel_commitment(commitment_id, payload, admin_id=user.id, mode=mode)
     except ResultError as exc:
         _raise_http(exc)
+
+@router.get("/admin/reviews/{kind}/{form_id}/assessment")
+def current_assessment(kind: Literal["donations", "requests"], form_id: int, user: UserOut = Depends(A)):
+    """Read only: latest assessment of the current revision, never a decision."""
+    table, fk = ("donation_forms", "donation_id") if kind == "donations" else ("request_forms", "request_id")
+    with get_db() as conn:
+        form = conn.execute(f"SELECT revision FROM {table} WHERE id=?", (form_id,)).fetchone()
+        if form is None:
+            raise HTTPException(404, "Form not found")
+        revision = form["revision"]
+        row = conn.execute(f"SELECT status,provider,model,result_json,created_at FROM ai_assessments WHERE {fk}=? AND revision=? ORDER BY id DESC LIMIT 1", (form_id, revision)).fetchone()
+    if row is None:
+        return {"revision": revision, "assessment": None, "provider": None, "model": None, "created_at": None}
+    try:
+        raw = json.loads(row["result_json"])
+        if not isinstance(raw, dict) or set(raw) != {"status", "summary", "flags"}:
+            raise ValueError("Missing assessment fields")
+        assessment = Assessment.model_validate(raw)
+        if assessment.status != row["status"] or not assessment.summary.strip() or any(not f.strip() for f in assessment.flags):
+            raise ValueError("Invalid assessment provenance")
+        output = {"status": assessment.status, "summary": redact_text(assessment.summary), "flags": [redact_text(f) for f in assessment.flags]}
+    except (ValueError, TypeError):
+        output = {"status": "UNAVAILABLE", "summary": "Stored assessment is incomplete or inconsistent; manual review required.", "flags": ["INVALID_ASSESSMENT_RECORD"]}
+    return {"revision": revision, "assessment": output, "provider": redact_text(row["provider"]), "model": redact_text(row["model"]), "created_at": row["created_at"]}
+
+
+@router.get("/admin/reconciliation")
+def reconciliation(user: UserOut = Depends(A)):
+    """Admin-only, read-only integrity report. No repair or policy activation."""
+    return asdict(reconcile_database())

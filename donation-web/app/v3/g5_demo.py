@@ -11,6 +11,7 @@ def build_demo(path:Path,password:str):
     path=path.expanduser().resolve()
     if path.exists():raise ValueError('Choose a new database path; refusing existing DB')
     if len(password)<10:raise ValueError('Password must have at least 10 characters')
+    path.parent.mkdir(parents=True,exist_ok=True)
     # Exclusive creation; never race into an existing database.
     fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
     os.close(fd)

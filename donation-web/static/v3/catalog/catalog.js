@@ -16,6 +16,8 @@ const outputEl = document.getElementById('g2-output');
 
 let currentSpec = null;
 let debounceTimer = null;
+let queryGeneration=0;
+let fieldGeneration=0;
 
 function clearChildren(node) {
   while (node.firstChild) node.removeChild(node.firstChild);
@@ -88,11 +90,21 @@ function renderCandidates(data) {
 
 async function loadItemFields(itemTypeId) {
   const mode = modeEl.value;
-  currentSpec = await fetchFields(itemTypeId, mode);
+  const generation=++fieldGeneration;
+  currentSpec=null; formSection.hidden=true;
+  let spec;
+  try { spec=await fetchFields(itemTypeId,mode); }
+  catch(e){if(generation===fieldGeneration)statusEl.textContent=`Không tải được thuộc tính: ${e.message}`;return;}
+  if(generation!==fieldGeneration || mode!==modeEl.value)return;
+  currentSpec=spec;
   formSection.hidden = false;
   bannerEl.textContent = `${currentSpec.item_type_id} — ${currentSpec.name} | Nhóm tự suy: ${currentSpec.category} | Đơn vị: ${currentSpec.unit}`;
 
   clearChildren(subtypeEl);
+  if (!currentSpec.subtype.allow_null) {
+    const choose=document.createElement('option');choose.value='';choose.textContent='-- Chọn subtype thực tế --';subtypeEl.appendChild(choose);
+  }
+  subtypeEl.required=currentSpec.subtype.required;
   if (currentSpec.subtype.allow_null) {
     const anyOpt = document.createElement('option');
     anyOpt.value = '';
@@ -108,6 +120,7 @@ async function loadItemFields(itemTypeId) {
 
   condLabelEl.firstChild.textContent = mode === 'donation' ? 'Tình trạng (condition) ' : 'Tình trạng tối thiểu (min_condition) ';
   clearChildren(condEl);
+  const chooseCondition=document.createElement('option');chooseCondition.value='';chooseCondition.textContent='-- Chọn tình trạng --';condEl.appendChild(chooseCondition);condEl.required=true;
   for (const c of currentSpec.condition.options) {
     const opt = document.createElement('option');
     opt.value = c;
@@ -171,37 +184,37 @@ function buildLinePayload() {
       if (mode === 'donation') rawAttrs[el.name] = null;
       continue;
     }
-    rawAttrs[el.name] = el.dataset.kind === 'int' ? Number.parseInt(val, 10) : val;
+    rawAttrs[el.name] = el.dataset.kind === 'int' ? Number(val) : val;
   }
   if (mode === 'donation') {
     return {
       item_type_id: currentSpec.item_type_id,
-      category: currentSpec.category,
       subtype: subtypeEl.value,
       attributes: rawAttrs,
-      quantity: Number.parseInt(qtyEl.value, 10),
+      quantity: Number(qtyEl.value),
       condition: condEl.value,
       expiry_date: expiryEl.value || null,
     };
   }
   return {
     item_type_id: currentSpec.item_type_id,
-    category: currentSpec.category,
     subtype: subtypeEl.value || null,
     requirements: rawAttrs,
-    quantity: Number.parseInt(qtyEl.value, 10),
+    quantity: Number(qtyEl.value),
     min_condition: condEl.value,
   };
 }
 
 queryEl.addEventListener('input', () => {
   clearTimeout(debounceTimer);
+  const generation=++queryGeneration; ++fieldGeneration;currentSpec=null;formSection.hidden=true;
+  clearChildren(candidatesEl);
   debounceTimer = setTimeout(async () => {
     try {
       const data = await fetchLookup(queryEl.value);
-      renderCandidates(data);
+      if(generation===queryGeneration)renderCandidates(data);
     } catch (err) {
-      statusEl.textContent = `Lỗi tra cứu: ${err.message}`;
+      if(generation===queryGeneration)statusEl.textContent = `Lỗi tra cứu: ${err.message}`;
     }
   }, 180);
 });
