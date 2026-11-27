@@ -363,9 +363,10 @@ def test_g2_04_assess_donation_missing_invalid_and_unconfigured(tmp_path, monkey
     assert res_bad.status == "NEEDS_REVIEW"
     assert "IMAGE_MIME_INVALID_0" in res_bad.flags
 
-    # Valid PNG magic bytes, but AI_VISION_MODEL unset -> UNAVAILABLE (never guesses model)
+    # Valid decodable PNG, but AI_VISION_MODEL unset -> UNAVAILABLE (never guesses model)
     real_png = tmp_path / "valid.png"
-    real_png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    from PIL import Image
+    Image.new("RGB", (8, 8), "white").save(real_png)
     monkeypatch.delenv("AI_VISION_MODEL", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     res_unavail = svc.assess_donation(form, [str(real_png)])
@@ -374,7 +375,8 @@ def test_g2_04_assess_donation_missing_invalid_and_unconfigured(tmp_path, monkey
 
 def test_g2_04_assess_donation_vision_pass_conflict_and_no_path_leak(tmp_path):
     real_png = tmp_path / "secret_local_path_photo.png"
-    real_png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    from PIL import Image
+    Image.new("RGB", (8, 8), "white").save(real_png)
     captured_messages = []
 
     def capturing_factory(response_text: str):
@@ -491,14 +493,14 @@ def test_g2_06_bounded_retry_redacted_logging_and_benchmark(caplog, monkeypatch)
             )
         return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
 
-    out_retry = parse_draft(AIDraftIn(mode="donation", text="tặng 2 quyển vở mới"), client_factory=retry_then_ok)
+    out_retry = parse_draft(AIDraftIn(mode="donation", text="tặng 2 quyển vở ô ly mới"), client_factory=retry_then_ok)
     assert attempts["count"] == 2
     assert out_retry.status == "READY"
 
     # Redacted logging: secret key in exception message must never leak to logs
     with caplog.at_level("WARNING"):
         out_fail = parse_draft(
-            AIDraftIn(mode="donation", text="tặng 2 quyển vở mới"),
+            AIDraftIn(mode="donation", text="tặng 2 quyển vở ô ly mới"),
             client_factory=_mock_groq_factory(exc=RuntimeError("auth failed gsk_secret_token_12345")),
         )
     assert out_fail.status == "UNAVAILABLE"
@@ -549,7 +551,8 @@ def test_g2_07_catalog_db_sync_and_policy_status(tmp_path, monkeypatch):
 def test_g2_06_assessment_bounded_retry_and_redacted_logging(tmp_path, caplog, monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     real_png = tmp_path / "retry_photo.png"
-    real_png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    from PIL import Image
+    Image.new("RGB", (8, 8), "white").save(real_png)
 
     def retry_then_pass(response_text: str):
         attempts = {"count": 0}

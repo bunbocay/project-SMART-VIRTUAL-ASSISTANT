@@ -517,19 +517,30 @@ def run_ai_outside_lock(form_out: RequestOut, ai_service: AIService | None) -> t
     try:
         assessment = ai_service.assess_request(form_out)
         if not isinstance(assessment, Assessment):
+            # Boundary is strict even for custom/injected AI adapters.
+            if not isinstance(assessment, dict) or set(assessment) != {'status', 'summary', 'flags'}:
+                raise ValueError('Incomplete assessment')
             assessment = Assessment.model_validate(assessment)
-        provider = getattr(ai_service, 'provider', 'groq')
-        model = getattr(ai_service, 'model', 'configured')
+        else:
+            assessment = Assessment.model_validate(assessment.model_dump())
+        if not assessment.summary.strip() or any(not f.strip() for f in assessment.flags):
+            raise ValueError('Empty assessment summary or flag')
+        meta = getattr(ai_service, 'last_metadata', None)
+        meta_dict = meta if isinstance(meta, dict) else {}
+        provider = str(meta_dict.get('provider') or getattr(ai_service, 'provider', 'groq'))
+        model = str(meta_dict.get('model') or getattr(ai_service, 'model', 'configured'))
         return assessment, provider, model
     except Exception:
+        meta = getattr(ai_service, 'last_metadata', None)
+        meta_dict = meta if isinstance(meta, dict) else {}
         return (
             Assessment(
                 status='UNAVAILABLE',
                 summary='AI assessment failed or timed out',
                 flags=['ai_unavailable'],
             ),
-            getattr(ai_service, 'provider', 'groq'),
-            getattr(ai_service, 'model', 'error'),
+            str(meta_dict.get('provider') or getattr(ai_service, 'provider', 'groq')),
+            str(meta_dict.get('model') or getattr(ai_service, 'model', 'error')),
         )
 
 

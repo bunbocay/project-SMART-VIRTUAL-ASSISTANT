@@ -1,3 +1,4 @@
+const TOKEN_KEY = 'f6u_v3_token';
 const tokenEl = document.getElementById('ai-token');
 const modeEl = document.getElementById('ai-mode');
 const textEl = document.getElementById('ai-text');
@@ -9,6 +10,11 @@ const bannerEl = document.getElementById('ai-banner');
 const missingWrap = document.getElementById('ai-missing-wrap');
 const missingList = document.getElementById('ai-missing-list');
 const outputEl = document.getElementById('ai-output');
+
+const savedSessionToken = sessionStorage.getItem(TOKEN_KEY) || '';
+if (savedSessionToken && !tokenEl.value) {
+  tokenEl.value = savedSessionToken;
+}
 
 function clearChildren(node) {
   while (node.firstChild) node.removeChild(node.firstChild);

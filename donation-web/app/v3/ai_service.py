@@ -12,12 +12,15 @@ from typing import Any, Callable, Literal
 from dotenv import load_dotenv
 from pydantic import ValidationError
 
-from app.v3.catalog import BY_ID, CATALOG, lookup, validate_attributes
+from app.v3.catalog import BY_ID, CATALOG, validate_attributes
+from app.v3 import intake_text
 from app.v3.contracts import AIDraftIn, AIDraftOut, Assessment, DonationIn, DonationOut, RequestIn, RequestOut
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
 
 logger = logging.getLogger(__name__)
+MAX_IMAGE_BATCH_BYTES = 15 * 1024 * 1024  # transport safeguard, not donation policy
+MAX_IMAGE_BATCH_COUNT = 10  # transport safeguard; manual review for larger batches
 
 DEFAULT_TEXT_MODEL = "openai/gpt-oss-120b"
 DEFAULT_TIMEOUT_SECONDS = 15.0
@@ -31,17 +34,49 @@ def redact_text(value: str) -> str:
     return _SECRET_RE.sub("[REDACTED]", value)[:200]
 
 
+def _strict_json(text):
+    if not isinstance(text, str) or len(text) > 100_000:
+        raise ValueError("Invalid provider response size")
+    def pairs(items):
+        out = {}
+        for k, v in items:
+            if k in out:
+                raise ValueError("Duplicate JSON key")
+            out[k] = v
+        return out
+    def invalid_constant(_):
+        raise ValueError("Non-finite JSON value")
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=invalid_constant)
+
+
+def validate_provider_assessment(raw, deterministic_flags=()):
+    if not isinstance(raw, dict) or set(raw) != {"status", "summary", "flags"}:
+        raise ValueError("Invalid assessment fields")
+    if raw["status"] not in ("PASS", "NEEDS_REVIEW", "UNAVAILABLE"):
+        raise ValueError("Invalid assessment status")
+    if not isinstance(raw["summary"], str) or not raw["summary"].strip() or len(raw["summary"]) > 4000:
+        raise ValueError("Invalid assessment summary")
+    if not isinstance(raw["flags"], list) or len(raw["flags"]) > 100 or any(not isinstance(f, str) or not f.strip() or len(f)>250 for f in raw["flags"]):
+        raise ValueError("Invalid assessment flags")
+    flags = list(dict.fromkeys([*deterministic_flags, *(redact_text(f.strip()) for f in raw["flags"])]))
+    status = "NEEDS_REVIEW" if raw["status"] == "PASS" and flags else raw["status"]
+    return Assessment(status=status, summary=redact_text(raw["summary"].strip()), flags=flags)
+
+
 def _call_with_retry(fn: Callable[[], Any], *, max_retries: int = MAX_AI_RETRIES) -> Any:
-    last_exc: Exception | None = None
+    retryable = (TimeoutError, ConnectionError, OSError)
+    try:
+        from groq import APIConnectionError, APITimeoutError
+        retryable += (APIConnectionError, APITimeoutError)
+    except ImportError:
+        pass  # Offline and synthetic provider tests do not require the SDK.
     for attempt in range(max_retries + 1):
         try:
             return fn()
-        except (TimeoutError, ConnectionError, OSError) as exc:
-            last_exc = exc
+        except retryable:
             if attempt >= max_retries:
                 raise
-    assert last_exc is not None
-    raise last_exc
+    raise AssertionError("unreachable retry state")
 
 
 def _build_catalog_summary() -> str:
@@ -49,7 +84,7 @@ def _build_catalog_summary() -> str:
     for item in CATALOG:
         req = ",".join(item["required"]) or "-"
         subs = ",".join(item["subtypes"])
-        lines.append(f"{item['id']}({item['name']};cat={item['category']};sub=[{subs}];req=[{req}])")
+        lines.append(f"{item['id']}({item['name']};cat={item['category']};sub=[{subs}];req=[{req}];attrs={json.dumps(item['attributes'], ensure_ascii=False, separators=(',', ':'))})")
     return "\n".join(lines)
 
 
@@ -62,7 +97,7 @@ def build_v3_text_prompt(mode: Literal["donation", "request"]) -> str:
             '"condition": "GOOD"|"USABLE"|"UNUSABLE", '
             '"expiry_date": "YYYY-MM-DD"|null}]}. '
             'Quy ước donation: "mới"/"tốt"/"nguyên vẹn" -> condition="GOOD"; "cũ"/"còn dùng tốt"/"khá" -> condition="USABLE"; nếu không nêu tình trạng thì condition=null và thêm "lines.0.condition" vào missing_fields. '
-            'Nếu người dùng không nêu subtype cụ thể, chọn "GENERAL" nếu có trong sub, ngược lại chọn giá trị đầu tiên trong sub. '
+            'Nếu không nêu subtype và có nhiều lựa chọn, để null và hỏi lại; chỉ tự chọn nếu danh mục có đúng một subtype. '
             'PACKAGED_FOOD/BEVERAGE bắt buộc có expiry_date (nếu thiếu, để null và thêm "lines.0.expiry_date" vào missing_fields). '
             'Nếu thiếu thuộc tính trong req=[...], không bịa mà thêm "lines.0.attributes.<ten_attr>" vào missing_fields.'
         )
@@ -81,7 +116,7 @@ def build_v3_text_prompt(mode: Literal["donation", "request"]) -> str:
         "Quy tắc cứng:\n"
         "- Chỉ dùng item_type_id trong danh mục chuẩn sau. Các món ngoài danh mục hoặc chuyên dụng (vd: balo quân đội, xe máy điện, máy tính bảng, tủ lạnh...) phải trả status='UNAVAILABLE', draft={}, missing_fields=[]. Không fallback OTHER tùy tiện.\n"
         "- Khi nhận diện được món trong danh mục nhưng còn thiếu trường bắt buộc, PHẢI trả status='NEEDS_CLARIFICATION' VÀ VẪN ĐIỀN ĐẦY ĐỦ draft.lines với item_type_id đã nhận diện (không được trả draft={}).\n"
-        "- Không bịa số lượng, hạn sử dụng hay thuộc tính trong req=[...] không có trong văn bản.\n"
+        "- Không bịa số lượng, subtype, hạn sử dụng hay thuộc tính. Giữ tất cả món độc lập; không tự chọn giữa các lựa chọn hoặc; không đổi số âm thành số dương.\n"
         "- Chỉ trả về JSON object có các key: status ('READY'|'NEEDS_CLARIFICATION'|'UNAVAILABLE'), draft (object), missing_fields (list[str]), message (str tiếng Việt).\n"
         f"Danh mục V3:\n{catalog_spec}"
     )
@@ -94,11 +129,7 @@ def _strip_accents(value: str) -> str:
 
 
 def _extract_quantity(text: str) -> int | None:
-    match = re.search(r"(?<!\d)(\d{1,6})(?!\d)", text)
-    if not match:
-        return None
-    qty = int(match.group(1))
-    return qty if qty > 0 else None
+    return intake_text.quantity(intake_text.normalize(text))
 
 
 _UNSUPPORTED_PHRASES = (
@@ -147,14 +178,7 @@ def _match_catalog_item(text: str) -> dict[str, Any] | None:
 
 
 def _extract_condition(text: str, mode: str) -> str | None:
-    norm = _strip_accents(text)
-    if any(k in norm for k in ("moi", "tot", "nguyen ven", "chua dung", "good", "new")):
-        return "GOOD"
-    if any(k in norm for k in ("con dung tot", "kha", "usable", "tam duoc")):
-        return "USABLE"
-    if mode == "request":
-        return "USABLE"
-    return None
+    return intake_text.condition(text, mode)
 
 
 def _unavailable(mode: Literal["donation", "request"], message: str) -> AIDraftOut:
@@ -171,9 +195,11 @@ def _clean_partial_v3_draft(mode: Literal["donation", "request"], draft: Any) ->
     cleaned_lines: list[dict[str, Any]] = []
     for raw in raw_lines:
         if not isinstance(raw, dict):
-            continue
+            return {}
         if mode == "donation":
-            raw_attrs = raw.get("attributes") if isinstance(raw.get("attributes"), dict) else {}
+            if not isinstance(raw.get("attributes"), dict) or set(raw) - {"item_type_id", "subtype", "attributes", "quantity", "condition", "expiry_date"}:
+                return {}
+            raw_attrs = raw["attributes"]
             cleaned_lines.append({
                 "item_type_id": raw.get("item_type_id"),
                 "subtype": raw.get("subtype"),
@@ -183,8 +209,9 @@ def _clean_partial_v3_draft(mode: Literal["donation", "request"], draft: Any) ->
                 "expiry_date": raw.get("expiry_date"),
             })
         else:
-            raw_reqs = raw.get("requirements") if isinstance(raw.get("requirements"), dict) else {}
-            reqs = {k: v for k, v in raw_reqs.items() if v is not None and v != ""}
+            if not isinstance(raw.get("requirements"), dict) or set(raw) - {"item_type_id", "subtype", "requirements", "quantity", "min_condition"}:
+                return {}
+            reqs = raw["requirements"]
             cleaned_lines.append({
                 "item_type_id": raw.get("item_type_id"),
                 "subtype": raw.get("subtype"),
@@ -203,7 +230,7 @@ def _clean_partial_v3_draft(mode: Literal["donation", "request"], draft: Any) ->
 
 
 def _normalize_and_validate_v3(mode: Literal["donation", "request"], raw_data: Any) -> AIDraftOut:
-    if not isinstance(raw_data, dict):
+    if not isinstance(raw_data, dict) or set(raw_data) != {"status", "draft", "missing_fields", "message"}:
         return _unavailable(mode, "Dữ liệu AI trả về không đúng định dạng JSON.")
 
     status = raw_data.get("status")
@@ -213,13 +240,13 @@ def _normalize_and_validate_v3(mode: Literal["donation", "request"], raw_data: A
         msg = raw_data.get("message")
         return _unavailable(mode, msg.strip() if isinstance(msg, str) and msg.strip() else "Không tìm thấy loại vật phẩm phù hợp trong danh mục chuẩn V3.")
 
-    raw_missing = raw_data.get("missing_fields", [])
+    raw_missing = raw_data.get("missing_fields")
     if not isinstance(raw_missing, list) or any(not isinstance(x, str) or not x.strip() for x in raw_missing):
         return _unavailable(mode, "Danh sách missing_fields từ AI không hợp lệ.")
     missing = list(dict.fromkeys(x.strip() for x in raw_missing))
 
     cleaned = _clean_partial_v3_draft(mode, raw_data.get("draft"))
-    if not cleaned.get("lines"):
+    if not cleaned.get("lines") or any(line.get("item_type_id") not in BY_ID for line in cleaned["lines"]):
         return _unavailable(mode, "Không xác định được dòng vật phẩm hợp lệ trong danh mục chuẩn V3.")
 
     model = DonationIn if mode == "donation" else RequestIn
@@ -253,70 +280,17 @@ def _normalize_and_validate_v3(mode: Literal["donation", "request"], raw_data: A
 
 
 def _offline_parse_draft(payload: AIDraftIn) -> AIDraftOut:
-    raw_text = payload.text.strip()
-    item = _match_catalog_item(raw_text)
-    if item is None:
-        return _unavailable(payload.mode, "Không tìm thấy loại vật phẩm phù hợp trong danh mục chuẩn V3.")
-
-    quantity = _extract_quantity(raw_text)
-    subtype = item["subtypes"][0] if item.get("subtypes") else None
-    attrs: dict[str, Any] = {}
-    norm = _strip_accents(raw_text)
-
-    if item["category"] in ("PACKAGED_FOOD", "BEVERAGE"):
-        gram_match = re.search(r"(\d+)\s*(g|gram)\b", norm)
-        ml_match = re.search(r"(\d+)\s*ml\b", norm)
-        if gram_match and "net_g" in item["attributes"]:
-            attrs["net_g"] = gram_match.group(1)
-        if ml_match and "volume_ml" in item["attributes"]:
-            attrs["volume_ml"] = ml_match.group(1)
-        if any(k in norm for k in ("con han", "niem phong", "nguyen seal", "sealed")):
-            attrs["sealed"] = "YES"
-
-    missing: list[str] = []
-    if quantity is None:
-        missing.append("lines.0.quantity")
-
-    if payload.mode == "donation":
-        condition = _extract_condition(raw_text, "donation")
-        if condition is None:
-            missing.append("lines.0.condition")
-        if item["category"] in ("PACKAGED_FOOD", "BEVERAGE"):
-            missing.append("lines.0.expiry_date")
-        for req_key in item.get("required", []):
-            if attrs.get(req_key) is None:
-                missing.append(f"lines.0.attributes.{req_key}")
-        draft: dict[str, Any] = {
-            "lines": [{
-                "item_type_id": item["id"],
-                "subtype": subtype,
-                "attributes": attrs,
-                "quantity": quantity,
-                "condition": condition,
-                "expiry_date": None,
-            }]
-        }
-        return _normalize_and_validate_v3(
-            "donation",
-            {"status": "NEEDS_CLARIFICATION" if missing else "READY", "draft": draft, "missing_fields": missing, "message": ""},
-        )
-
-    min_condition = _extract_condition(raw_text, "request")
-    reqs = {k: v for k, v in attrs.items() if v is not None and v != ""}
-    draft = {
-        "purpose": raw_text[:1000],
-        "lines": [{
-            "item_type_id": item["id"],
-            "subtype": None,
-            "requirements": reqs,
-            "quantity": quantity,
-            "min_condition": min_condition,
-        }],
-    }
-    return _normalize_and_validate_v3(
-        "request",
-        {"status": "NEEDS_CLARIFICATION" if missing else "READY", "draft": draft, "missing_fields": missing, "message": ""},
-    )
+    if _is_unsupported_or_injection(payload.text):
+        return _unavailable(payload.mode, "Vật phẩm hoặc nội dung không được hỗ trợ.")
+    lines, missing = intake_text.extract(payload.text, payload.mode)
+    if not lines:
+        if missing == ['lines.choice']:
+            return AIDraftOut(mode=payload.mode, status="NEEDS_CLARIFICATION", draft={}, missing_fields=missing, message="Vui lòng chọn rõ vật phẩm, không dùng lựa chọn hoặc.")
+        return _unavailable(payload.mode, "Không nhận diện được vật phẩm; vui lòng chọn danh mục thủ công.")
+    draft = {"lines": lines}
+    if payload.mode == "request":
+        draft["purpose"] = payload.text.strip()[:1000]
+    return _normalize_and_validate_v3(payload.mode, {"status": "NEEDS_CLARIFICATION" if missing else "READY", "draft": draft, "missing_fields": missing, "message": ""})
 
 
 def _call_groq_text(
@@ -329,7 +303,7 @@ def _call_groq_text(
 ) -> dict[str, Any]:
     if client_factory is None:
         from groq import Groq
-        client = Groq(api_key=api_key, timeout=timeout)
+        client = Groq(api_key=api_key, timeout=timeout, max_retries=0)
     else:
         client = client_factory(api_key=api_key, timeout=timeout)
 
@@ -347,7 +321,7 @@ def _call_groq_text(
     content = completion.choices[0].message.content
     if not isinstance(content, str) or not content.strip():
         raise ValueError("Empty AI response")
-    return json.loads(content)
+    return _strict_json(content)
 
 
 def parse_draft(
@@ -355,10 +329,14 @@ def parse_draft(
     *,
     client_factory: Callable[..., Any] | None = None,
     allow_offline_fallback: bool = True,
+    force_offline: bool = False,
 ) -> AIDraftOut:
     """Parse user text into a V3 AIDraftOut (never writes DB; validates against DonationIn/RequestIn)."""
     if _is_unsupported_or_injection(payload.text):
         return _unavailable(payload.mode, "Không tìm thấy loại vật phẩm phù hợp trong danh mục chuẩn V3.")
+
+    if force_offline and client_factory is None:
+        return _offline_parse_draft(payload)
 
     api_key = (os.getenv("GROQ_API_KEY") or "").strip()
     model = (os.getenv("AI_MODEL") or DEFAULT_TEXT_MODEL).strip() or DEFAULT_TEXT_MODEL
@@ -375,13 +353,29 @@ def parse_draft(
             model=model,
             client_factory=client_factory,
         )
-        return _normalize_and_validate_v3(payload.mode, raw_json)
+        result = _normalize_and_validate_v3(payload.mode, raw_json)
+        offline = _offline_parse_draft(payload)
+        if result.status == "READY":
+            # If the deterministic extractor knows explicit fields, do not silently discard them.
+            known = offline.draft.get("lines", [])
+            got = result.draft.get("lines", [])
+            mismatch = bool(known) and len(known) != len(got)
+            if known and not mismatch:
+                for x, y in zip(known, got):
+                    for key in ("item_type_id", "quantity", "subtype", "condition", "min_condition"):
+                        if x.get(key) is not None and x[key] != y.get(key): mismatch = True
+                    for key in ("attributes", "requirements"):
+                        if any(y.get(key, {}).get(k) != v for k,v in x.get(key, {}).items()): mismatch = True
+            # Ambiguous quantity/subtype/condition or explicit alternatives cannot become READY by guessing.
+            if not known or mismatch or any(k.endswith((".quantity", ".subtype", ".condition", ".min_condition", ".choice", ".confirmation", ".item_type_id")) for k in offline.missing_fields):
+                return AIDraftOut(mode=payload.mode, status="NEEDS_CLARIFICATION", draft=offline.draft or result.draft, missing_fields=offline.missing_fields or ["lines.confirmation"], message="Cần xác nhận lại dữ liệu AI và các món trong văn bản.")
+        return result
     except Exception as exc:
         logger.warning(
             "G2 parse_draft failed provider=groq model=%s err=%s detail=%s",
             model,
             type(exc).__name__,
-            redact_text(str(exc)),
+            "[REDACTED]",
         )
         return _unavailable(payload.mode, "Dịch vụ AI tạm thời không khả dụng. Vui lòng nhập thủ công.")
 
@@ -402,6 +396,9 @@ def _load_validated_images(image_paths: list[str]) -> tuple[list[tuple[str, str]
     if not image_paths:
         return encoded, ["MISSING_IMAGE"]
 
+    if len(image_paths) > MAX_IMAGE_BATCH_COUNT:
+        return encoded, ["IMAGE_BATCH_LIMIT"]
+    total = 0
     for idx, raw_path in enumerate(image_paths):
         try:
             p = Path(raw_path)
@@ -412,10 +409,23 @@ def _load_validated_images(image_paths: list[str]) -> tuple[list[tuple[str, str]
             if size <= 0 or size > MAX_IMAGE_BYTES:
                 flags.append(f"IMAGE_SIZE_INVALID_{idx}")
                 continue
-            data = p.read_bytes()
+            with p.open("rb") as stream:
+                data = stream.read(MAX_IMAGE_BYTES + 1)
+            if len(data) > MAX_IMAGE_BYTES:
+                flags.append(f"IMAGE_SIZE_INVALID_{idx}")
+                continue
+            total += len(data)
+            if total > MAX_IMAGE_BATCH_BYTES:
+                return [], ["IMAGE_BATCH_LIMIT"]
             mime = _detect_image_mime(data)
             if mime is None:
                 flags.append(f"IMAGE_MIME_INVALID_{idx}")
+                continue
+            try:
+                from app.v3.review_service import _decode_and_verify_image_bytes
+                _decode_and_verify_image_bytes(mime, data, idx + 1)
+            except Exception:
+                flags.append(f"IMAGE_DECODE_INVALID_{idx}")
                 continue
             encoded.append((mime, base64.b64encode(data).decode("ascii")))
         except OSError:
@@ -474,16 +484,25 @@ class V3AIService:
         self._timeout = timeout
         self.last_metadata: dict[str, Any] = {}
 
+    @property
+    def provider(self) -> str:
+        return str(self.last_metadata.get("provider") or "groq")
+
+    @property
+    def model(self) -> str:
+        default_model = (os.getenv("AI_MODEL") or DEFAULT_TEXT_MODEL).strip() or DEFAULT_TEXT_MODEL
+        return str(self.last_metadata.get("model") or default_model)
+
     def assess_donation(self, form: DonationOut, image_paths: list[str]) -> Assessment:
         det_flags = _collect_donation_flags(form)
         images, img_flags = _load_validated_images(image_paths)
         combined_flags = list(dict.fromkeys([*det_flags, *img_flags]))
 
-        if not images:
+        if not images or img_flags:
             self.last_metadata = {"provider": "local-guard", "model": "deterministic", "revision": form.revision}
             return Assessment(
                 status="NEEDS_REVIEW",
-                summary="Không có ảnh minh chứng hợp lệ để AI đối chiếu; cần Admin kiểm tra.",
+                summary="Ảnh minh chứng thiếu, không hợp lệ hoặc vượt giới hạn xử lý; cần Admin kiểm tra.",
                 flags=combined_flags or ["MISSING_IMAGE"],
             )
 
@@ -502,7 +521,7 @@ class V3AIService:
         try:
             if self._client_factory is None:
                 from groq import Groq
-                client = Groq(api_key=api_key, timeout=self._timeout)
+                client = Groq(api_key=api_key, timeout=self._timeout, max_retries=0)
             else:
                 client = self._client_factory(api_key=api_key or "mock-key", timeout=self._timeout)
 
@@ -529,28 +548,14 @@ class V3AIService:
                     ],
                 )
             )
-            raw_text = completion.choices[0].message.content
-            raw = json.loads(raw_text)
-            if not isinstance(raw, dict):
-                raise ValueError("Non-dict assessment JSON")
-
-            ai_flags = [str(f).strip() for f in (raw.get("flags") or []) if isinstance(f, str) and f.strip()]
-            all_flags = list(dict.fromkeys([*combined_flags, *ai_flags]))
-            status = raw.get("status")
-            if status not in ("PASS", "NEEDS_REVIEW", "UNAVAILABLE"):
-                status = "UNAVAILABLE"
-            if all_flags and status == "PASS":
-                status = "NEEDS_REVIEW"
-            summary = raw.get("summary")
-            if not isinstance(summary, str) or not summary.strip():
-                summary = "Đã đối chiếu ảnh và phiếu quyên góp."
-            return Assessment(status=status, summary=summary.strip(), flags=all_flags)
+            raw = _strict_json(completion.choices[0].message.content)
+            return validate_provider_assessment(raw, combined_flags)
         except Exception as exc:
             logger.warning(
                 "G2 assess_donation failed provider=groq model=%s err=%s detail=%s",
                 model,
                 type(exc).__name__,
-                redact_text(str(exc)),
+                "[REDACTED]",
             )
             return Assessment(
                 status="UNAVAILABLE",
@@ -575,7 +580,7 @@ class V3AIService:
         try:
             if self._client_factory is None:
                 from groq import Groq
-                client = Groq(api_key=api_key, timeout=self._timeout)
+                client = Groq(api_key=api_key, timeout=self._timeout, max_retries=0)
             else:
                 client = self._client_factory(api_key=api_key or "mock-key", timeout=self._timeout)
 
@@ -595,28 +600,14 @@ class V3AIService:
                     ],
                 )
             )
-            raw_text = completion.choices[0].message.content
-            raw = json.loads(raw_text)
-            if not isinstance(raw, dict):
-                raise ValueError("Non-dict assessment JSON")
-
-            ai_flags = [str(f).strip() for f in (raw.get("flags") or []) if isinstance(f, str) and f.strip()]
-            all_flags = list(dict.fromkeys([*det_flags, *ai_flags]))
-            status = raw.get("status")
-            if status not in ("PASS", "NEEDS_REVIEW", "UNAVAILABLE"):
-                status = "UNAVAILABLE"
-            if all_flags and status == "PASS":
-                status = "NEEDS_REVIEW"
-            summary = raw.get("summary")
-            if not isinstance(summary, str) or not summary.strip():
-                summary = "Đã đánh giá độ rõ ràng của phiếu nhu cầu."
-            return Assessment(status=status, summary=summary.strip(), flags=all_flags)
+            raw = _strict_json(completion.choices[0].message.content)
+            return validate_provider_assessment(raw, det_flags)
         except Exception as exc:
             logger.warning(
                 "G2 assess_request failed provider=groq model=%s err=%s detail=%s",
                 model,
                 type(exc).__name__,
-                redact_text(str(exc)),
+                "[REDACTED]",
             )
             return Assessment(
                 status="UNAVAILABLE",

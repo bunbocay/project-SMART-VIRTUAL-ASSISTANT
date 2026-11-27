@@ -1,4 +1,4 @@
-const TOKEN_KEY = 'f6u_v3_recipient_token';
+const TOKEN_KEY = 'f6u_v3_token';
 let catalogItems = [];
 
 const getToken = () => sessionStorage.getItem(TOKEN_KEY) || '';
@@ -20,10 +20,19 @@ async function api(path, options = {}) {
   return data;
 }
 
-function escapeHtml(value) {
-  return String(value ?? '').replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[c]));
+function node(tag, text = '', className = '') {
+  const el = document.createElement(tag);
+  el.textContent = String(text ?? '');
+  if (className) el.className = className;
+  return el;
+}
+function tableWithHeaders(labels) {
+  const table = node('table'), head = node('thead'), row = node('tr'), body = node('tbody');
+  row.append(...labels.map(x => node('th', x))); head.append(row); table.append(head,body);
+  return [table,body];
+}
+function actionButton(label, cls) {
+  const b=node('button',label,cls); b.type='button'; return b;
 }
 
 async function loadCatalog() {
@@ -33,7 +42,7 @@ async function loadCatalog() {
 
 function populateSubtypes(itemSelect, subtypeSelect, selectedSubtype = '') {
   const item = catalogItems.find((x) => x.id === itemSelect.value);
-  subtypeSelect.innerHTML = '<option value="">Bất kỳ subtype (null)</option>';
+  const any = node("option", "Bất kỳ subtype (null)"); any.value=""; subtypeSelect.replaceChildren(any);
   if (item) {
     for (const sub of item.subtypes) {
       const opt = document.createElement('option');
@@ -46,7 +55,7 @@ function populateSubtypes(itemSelect, subtypeSelect, selectedSubtype = '') {
 }
 
 function renderAttributes(itemSelect, attrsContainer, initialReqs = {}) {
-  attrsContainer.innerHTML = '';
+  attrsContainer.replaceChildren();
   const item = catalogItems.find((x) => x.id === itemSelect.value);
   const attrs = item?.attributes || {};
   const keys = Object.keys(attrs);
@@ -106,23 +115,15 @@ function addLineRow(line = null) {
   const container = document.getElementById('lines-container');
   const card = document.createElement('div');
   card.className = 'line-card stack';
-  card.innerHTML = `
-    <div class="row">
-      <select class="item-type"></select>
-      <select class="subtype"></select>
-      <select class="min-condition">
-        <option value="USABLE">USABLE</option>
-        <option value="GOOD">GOOD</option>
-      </select>
-      <input class="quantity" type="number" min="1" max="100000" value="${line ? line.quantity : 1}" style="width:90px" title="Số lượng">
-      <button type="button" class="secondary remove-line">Xóa</button>
-    </div>
-    <div class="attrs-container row"></div>
-  `;
-  const itemSelect = card.querySelector('.item-type');
-  const subtypeSelect = card.querySelector('.subtype');
-  const condSelect = card.querySelector('.min-condition');
-  const attrsContainer = card.querySelector('.attrs-container');
+  const row = node('div','','row');
+  const itemSelect = node('select','','item-type'); itemSelect.setAttribute('aria-label','Vật phẩm');
+  const subtypeSelect = node('select','','subtype'); subtypeSelect.setAttribute('aria-label','Subtype');
+  const condSelect = node('select','','min-condition'); condSelect.setAttribute('aria-label','Tình trạng tối thiểu');
+  for(const c of ['USABLE','GOOD']) {const o=node('option',c);o.value=c;condSelect.append(o);}
+  const quantity=node('input','','quantity'); quantity.type='number';quantity.min='1';quantity.max='100000';quantity.step='1';quantity.required=true;quantity.value=line?.quantity ?? '';quantity.setAttribute('aria-label','Số lượng');
+  const remove=actionButton('Xóa','secondary remove-line');
+  row.append(itemSelect,subtypeSelect,condSelect,quantity,remove);
+  const attrsContainer=node('div','','attrs-container row');card.append(row,attrsContainer);
   for (const item of catalogItems) {
     const opt = document.createElement('option');
     opt.value = item.id;
@@ -148,7 +149,7 @@ function resetForm() {
   document.getElementById('form-title').textContent = 'Tạo phiếu nhu cầu (DRAFT)';
   document.getElementById('cancel-edit-btn').hidden = true;
   document.getElementById('purpose').value = '';
-  document.getElementById('lines-container').innerHTML = '';
+  document.getElementById('lines-container').replaceChildren();
   addLineRow();
 }
 
@@ -200,34 +201,17 @@ async function refreshRequests() {
       el.textContent = 'Chưa có phiếu nhu cầu nào.';
       return;
     }
-    const table = document.createElement('table');
-    table.innerHTML = '<thead><tr><th>ID</th><th>Trạng thái</th><th>Mục đích</th><th>Chi tiết dòng</th><th>Thao tác</th></tr></thead><tbody></tbody>';
-    const tbody = table.querySelector('tbody');
+    const [table,tbody] = tableWithHeaders(['ID','Trạng thái','Mục đích','Chi tiết dòng','Thao tác']);
     for (const f of forms) {
-      const tr = document.createElement('tr');
-      const linesHtml = f.lines.map((l) => (
-        `<div>#${l.line_order} <b>${escapeHtml(l.item_type_id)}</b> (${escapeHtml(l.subtype || 'ANY')}) × ${l.quantity} `
-        + `| duyệt: ${l.approved_quantity}, giữ: ${l.reserved_quantity}, nhận: ${l.received_quantity}, còn: ${l.remaining_quantity}</div>`
-      )).join('');
-      const actions = [];
-      if (f.status === 'DRAFT') {
-        actions.push(`<button type="button" class="secondary edit-btn" data-id="${f.id}">Sửa</button>`);
-        actions.push(`<button type="button" class="submit-btn" data-id="${f.id}">Gửi duyệt</button>`);
-      } else if (f.status === 'PENDING_AI') {
-        actions.push(`<button type="button" class="submit-btn" data-id="${f.id}">Thử lại duyệt</button>`);
-        actions.push(`<button type="button" class="secondary refresh-btn" data-id="${f.id}">Làm mới</button>`);
-      }
-      if (['DRAFT', 'PENDING_AI', 'NEEDS_REVIEW', 'APPROVED'].includes(f.status)) {
-        const cancelLabel = f.status === 'NEEDS_REVIEW' ? 'Hủy & tạo mới' : 'Hủy';
-        actions.push(`<button type="button" class="danger cancel-btn" data-id="${f.id}">${cancelLabel}</button>`);
-      }
-      tr.innerHTML = `
-        <td>#${f.id}<br><span class="muted">rev ${f.revision}</span></td>
-        <td><span class="badge">${escapeHtml(f.status)}</span></td>
-        <td>${escapeHtml(f.purpose)}</td>
-        <td>${linesHtml}</td>
-        <td class="row">${actions.join('')}</td>
-      `;
+      const tr=node('tr');
+      const id=node('td',`#${f.id} · rev ${f.revision}`);
+      const status=node('td');status.append(node('span',f.status,'badge'));
+      const purpose=node('td',f.purpose), lines=node('td'), actions=node('td','','row');
+      for(const l of f.lines) lines.append(node('div',`#${l.line_order} ${l.item_type_id} (${l.subtype || 'ANY'}) × ${l.quantity} | duyệt: ${l.approved_quantity}, giữ: ${l.reserved_quantity}, nhận: ${l.received_quantity}, còn: ${l.remaining_quantity}`));
+      if(f.status==='DRAFT') actions.append(actionButton('Sửa','secondary edit-btn'),actionButton('Gửi duyệt','submit-btn'));
+      else if(f.status==='PENDING_AI') actions.append(actionButton('Thử lại duyệt','submit-btn'),actionButton('Làm mới','secondary refresh-btn'));
+      if(['DRAFT','PENDING_AI','NEEDS_REVIEW','APPROVED'].includes(f.status)) actions.append(actionButton(f.status==='NEEDS_REVIEW'?'Hủy & tạo mới':'Hủy','danger cancel-btn'));
+      tr.append(id,status,purpose,lines,actions);
       const setRowBusy = (busy) => {
         for (const b of tr.querySelectorAll('button')) b.disabled = busy;
       };
@@ -245,7 +229,7 @@ async function refreshRequests() {
         document.getElementById('form-title').textContent = `Chỉnh sửa phiếu #${f.id}`;
         document.getElementById('cancel-edit-btn').hidden = false;
         document.getElementById('purpose').value = f.purpose;
-        document.getElementById('lines-container').innerHTML = '';
+        document.getElementById('lines-container').replaceChildren();
         for (const l of f.lines) addLineRow(l);
       });
       tr.querySelector('.submit-btn')?.addEventListener('click', async () => {
@@ -285,8 +269,7 @@ async function refreshRequests() {
       });
       tbody.appendChild(tr);
     }
-    el.innerHTML = '';
-    el.appendChild(table);
+    el.replaceChildren(table);
   } catch (err) {
     el.textContent = err.message;
   }
@@ -321,6 +304,10 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         password: document.getElementById('password').value,
       }),
     });
+    if (res.user.role !== "RECIPIENT") {
+      await fetch("/api/v3/auth/logout", {method:"POST",headers:{Authorization:`Bearer ${res.access_token}`}});
+      throw new Error("Cần tài khoản Recipient.");
+    }
     setToken(res.access_token);
     document.getElementById('password').value = '';
     await syncAuth();
@@ -362,9 +349,29 @@ document.getElementById('request-form').addEventListener('submit', async (e) => 
   }
 });
 
+
+document.getElementById('parse-request-btn').addEventListener('click', async () => {
+  const btn=document.getElementById('parse-request-btn'), msg=document.getElementById('ai-request-msg');
+  const text=document.getElementById('ai-request-text').value.trim();
+  if(!text || !getToken()) {msg.textContent='Nhập mô tả và đăng nhập Recipient trước.';return;}
+  btn.disabled=true;
+  try {
+    const data=await api('/api/v3/ai/parse',{method:'POST',body:JSON.stringify({mode:'request',text})});
+    msg.textContent=`${data.status}: ${data.message} ${data.missing_fields.join(', ')}`;
+    if(data.status!=='READY') return;
+    if(!window.confirm('Dùng bản nháp AI để thay nội dung form hiện tại? Chưa lưu hoặc gửi duyệt.')) return;
+    await loadCatalog();
+    if(data.draft.lines.some(l=>!catalogItems.some(i=>i.id===l.item_type_id))) throw Error('Danh mục đã thay đổi; hãy nhập lại.');
+    resetForm();document.getElementById('purpose').value=data.draft.purpose;
+    document.getElementById('lines-container').replaceChildren();
+    for(const l of data.draft.lines) addLineRow(l);
+    msg.textContent='Đã điền bản nháp. Hãy kiểm tra tất cả dòng/thuộc tính trước khi bấm Lưu DRAFT.';
+  } catch(e) {msg.textContent=e.message;} finally {btn.disabled=false;}
+});
+
 (async function init() {
-  await loadCatalog();
-  resetForm();
-  await syncAuth();
-  await Promise.all([refreshTokens(), refreshRequests()]);
+  try {
+    await loadCatalog(); resetForm(); await syncAuth();
+    await Promise.all([refreshTokens(), refreshRequests()]);
+  } catch(err) { document.getElementById("form-msg").textContent = err.message; }
 })();

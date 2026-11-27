@@ -1,7 +1,7 @@
-const ADMIN_TOKEN_KEY = 'f6u_v3_admin_token';
+const TOKEN_KEY = 'f6u_v3_token';
 
-const getToken = () => sessionStorage.getItem(ADMIN_TOKEN_KEY) || '';
-const setToken = (t) => (t ? sessionStorage.setItem(ADMIN_TOKEN_KEY, t) : sessionStorage.removeItem(ADMIN_TOKEN_KEY));
+const getToken = () => sessionStorage.getItem(TOKEN_KEY) || '';
+const setToken = (t) => (t ? sessionStorage.setItem(TOKEN_KEY, t) : sessionStorage.removeItem(TOKEN_KEY));
 
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
@@ -15,11 +15,7 @@ async function api(path, options = {}) {
   return data;
 }
 
-function escapeHtml(value) {
-  return String(value ?? '').replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[c]));
-}
+function node(tag,text='') { const el=document.createElement(tag);el.textContent=String(text);return el; }
 
 async function refreshQueue() {
   const el = document.getElementById('queue-container');
@@ -33,24 +29,13 @@ async function refreshQueue() {
       el.textContent = 'Hàng đợi hiện trống.';
       return;
     }
-    const table = document.createElement('table');
-    table.innerHTML = '<thead><tr><th>Request / Line</th><th>Approved At (UTC)</th><th>Item</th><th>Subtype</th><th>Min Cond</th><th>Remaining</th><th>Requirements</th></tr></thead><tbody></tbody>';
-    const tbody = table.querySelector('tbody');
-    for (const q of items) {
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td>#${q.request_id} / line ${q.line_order} (#${q.request_line_id})</td>
-        <td>${escapeHtml(q.approved_at)}</td>
-        <td><b>${escapeHtml(q.item_type_id)}</b></td>
-        <td>${escapeHtml(q.subtype || 'ANY')}</td>
-        <td>${escapeHtml(q.min_condition)}</td>
-        <td>${q.quantity}</td>
-        <td><code>${escapeHtml(JSON.stringify(q.requirements || {}))}</code></td>
-      `;
-      tbody.appendChild(tr);
+    const table=node('table'), head=node('thead'), header=node('tr'), tbody=node('tbody');
+    header.append(...['Request / Line','Approved At (UTC)','Item','Subtype','Min Cond','Remaining','Requirements'].map(x=>node('th',x)));
+    head.append(header);table.append(head,tbody);
+    for(const q of items) {
+      const tr=node('tr');tr.append(...[`#${q.request_id} / line ${q.line_order} (#${q.request_line_id})`,q.approved_at,q.item_type_id,q.subtype || 'ANY',q.min_condition,q.quantity,JSON.stringify(q.requirements || {})].map(x=>node('td',x)));tbody.append(tr);
     }
-    el.innerHTML = '';
-    el.appendChild(table);
+    el.replaceChildren(table);
   } catch (err) {
     el.textContent = err.message;
   }
@@ -85,6 +70,10 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         password: document.getElementById('password').value,
       }),
     });
+    if (res.user.role !== "ADMIN") {
+      await fetch("/api/v3/auth/logout", {method:"POST",headers:{Authorization:`Bearer ${res.access_token}`}});
+      throw new Error("Cần tài khoản Admin.");
+    }
     setToken(res.access_token);
     document.getElementById('password').value = '';
     await syncAuth();
