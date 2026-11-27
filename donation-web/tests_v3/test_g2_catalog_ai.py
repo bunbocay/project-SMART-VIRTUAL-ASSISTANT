@@ -544,3 +544,58 @@ def test_g2_07_catalog_db_sync_and_policy_status(tmp_path, monkeypatch):
     res_ver_drift = client.get("/api/v3/catalog/version")
     assert res_ver_drift.json()["in_sync"] is False
     assert "divergent:NOTEBOOK" in res_ver_drift.json()["mismatches"]
+
+
+def test_g2_06_assessment_bounded_retry_and_redacted_logging(tmp_path, caplog, monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    real_png = tmp_path / "retry_photo.png"
+    real_png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+
+    def retry_then_pass(response_text: str):
+        attempts = {"count": 0}
+
+        def factory(**_kwargs):
+            def create(**_call_kwargs):
+                attempts["count"] += 1
+                if attempts["count"] == 1:
+                    raise TimeoutError("transient timeout")
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=response_text))]
+                )
+
+            return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+        return factory, attempts
+
+    don_factory, don_attempts = retry_then_pass('{"status":"PASS","summary":"Khớp ảnh.","flags":[]}')
+    res_don = V3AIService(client_factory=don_factory).assess_donation(_sample_donation(), [str(real_png)])
+    assert don_attempts["count"] == 2
+    assert res_don.status == "PASS"
+
+    req_factory, req_attempts = retry_then_pass('{"status":"PASS","summary":"Rõ ràng.","flags":[]}')
+    res_req = V3AIService(client_factory=req_factory).assess_request(_sample_request())
+    assert req_attempts["count"] == 2
+    assert res_req.status == "PASS"
+
+    with caplog.at_level("WARNING"):
+        fail_don = V3AIService(
+            client_factory=_mock_groq_factory(exc=RuntimeError("vision err Bearer secret_jwt_token_999"))
+        ).assess_donation(_sample_donation(), [str(real_png)])
+        fail_req = V3AIService(
+            client_factory=_mock_groq_factory(exc=RuntimeError("req err gsk_secret_assess_777"))
+        ).assess_request(_sample_request())
+    assert fail_don.status == "UNAVAILABLE"
+    assert fail_req.status == "UNAVAILABLE"
+    assert "secret_jwt_token_999" not in caplog.text
+    assert "gsk_secret_assess_777" not in caplog.text
+    assert "[REDACTED]" in caplog.text
+
+
+def test_g2_frontend_static_pages_served():
+    from main import app as main_app
+
+    client = TestClient(main_app)
+    for path in ("/static/v3/catalog/index.html", "/static/v3/ai/index.html"):
+        res = client.get(path)
+        assert res.status_code == 200
+        assert "F6 UNLIMITED" in res.text
