@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>F6U · Phân bổ &amp; So sánh A/B/C (G5)</title>
+  <link rel="stylesheet" href="/static/v3/shared/shared.css">
+  <style>
+    .g5-main { max-width: 1180px; margin: 2rem auto; padding: 0 1.25rem 3rem; }
+    .g5-row { display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; }
+    .g5-table-wrap { overflow-x: auto; margin-top: 0.75rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.93rem; }
+    th, td { text-align: left; padding: 0.55rem 0.5rem; border-bottom: 1px solid var(--f6u-border); vertical-align: top; }
+    input, select { font: inherit; padding: 0.45rem 0.7rem; border: 1px solid #b9c7d4; border-radius: 8px; min-height: 40px; }
+    pre.g5-json { background: #f7fafc; border: 1px solid var(--f6u-border); border-radius: 8px; padding: 0.75rem; overflow-x: auto; font-size: 0.86rem; }
+  </style>
+</head>
+<body>
+  <header id="f6u-header-mount"></header>
+  <div class="app-body">
+    <aside id="f6u-sidebar-mount" class="app-sidebar"></aside>
+    <main class="main-content g5-main">
+    <p class="eyebrow">F6U V3 · G5 ALLOCATION ENGINE</p>
+    <h1>Đề xuất Phân bổ &amp; So sánh A / B / C</h1>
+    <p class="f6u-muted">
+      Chỉ Admin mới được chạy đề xuất. Kết quả tạo ra ở trạng thái <strong>PROPOSED</strong> (chưa giữ kho); việc phê duyệt chính thức thuộc cổng Admin (G6) tại
+      <a href="/static/v3/admin/index.html">Cổng Quản trị</a>.
+    </p>
+
+    <div id="g5-banner" class="f6u-banner" hidden></div>
+
+    <div id="g5-workspace" hidden>
+      <section class="f6u-card">
+        <div class="g5-row" style="justify-content:space-between;">
+          <h2 style="margin:0;">1. Snapshot Kho &amp; Nhu cầu</h2>
+          <button id="btn-refresh-snapshot" type="button" class="f6u-btn secondary">Tải lại Snapshot</button>
+        </div>
+        <p id="snapshot-summary" class="f6u-muted">Đang tải...</p>
+        <div class="g5-grid" style="margin-top:0.75rem;">
+          <div>
+            <h3>Nguồn cung khả dụng (Lots)</h3>
+            <div id="snapshot-lots" class="g5-table-wrap"></div>
+          </div>
+          <div>
+            <h3>Nhu cầu còn thiếu (Queue)</h3>
+            <div id="snapshot-demands" class="g5-table-wrap"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="f6u-card" style="margin-top:1.25rem;">
+        <h2>2. Chạy Proposal hoặc So sánh A / B / C</h2>
+        <div class="g5-row">
+          <label>Thuật toán
+            <select id="run-algo">
+              <option value="A">A — Baseline</option>
+              <option value="B">B — Constraint-aware</option>
+              <option value="C">C — Kết hợp (α)</option>
+            </select>
+          </label>
+          <label id="alpha-wrap" hidden>Alpha (0..1)
+            <input id="run-alpha" type="number" min="0" max="1" step="0.1" value="0.5">
+          </label>
+          <button id="btn-create-run" type="button" class="f6u-btn">Tạo Proposal (PROPOSED)</button>
+          <button id="btn-compare" type="button" class="f6u-btn secondary">So sánh A/B/C trên cùng Snapshot</button>
+        </div>
+        <div id="compare-output" style="margin-top:1rem;" hidden>
+          <h3>Kết quả so sánh</h3>
+          <div id="compare-table" class="g5-table-wrap"></div>
+        </div>
+      </section>
+
+      <section class="f6u-card" style="margin-top:1.25rem;">
+        <div class="g5-row" style="justify-content:space-between;">
+          <h2 style="margin:0;">3. Lịch sử Proposal Runs</h2>
+          <button id="btn-refresh-runs" type="button" class="f6u-btn secondary">Làm mới</button>
+        </div>
+        <div id="runs-table" class="g5-table-wrap"></div>
+        <div id="run-context-box" style="margin-top:1rem;" hidden>
+          <h3 id="run-context-title">Chi tiết Run</h3>
+          <pre id="run-context-json" class="g5-json"></pre>
+        </div>
+      </section>
+    </div>
+  </main>
+  </div>
+
+  <script src="/static/v3/shared/api.js" defer></script>
+  <script src="/static/v3/shared/layout.js" defer></script>
+  <script src="/static/v3/allocation/allocation.js" defer></script>
+</body>
+</html>
