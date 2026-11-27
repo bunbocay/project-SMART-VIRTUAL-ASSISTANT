@@ -474,6 +474,14 @@ class V3AIService:
         self._timeout = timeout
         self.last_metadata: dict[str, Any] = {}
 
+    @property
+    def provider(self) -> str:
+        return str(self.last_metadata.get("provider") or "groq")
+
+    @property
+    def model(self) -> str:
+        return str(self.last_metadata.get("model") or (os.getenv("AI_MODEL") or DEFAULT_TEXT_MODEL).strip() or DEFAULT_TEXT_MODEL)
+
     def assess_donation(self, form: DonationOut, image_paths: list[str]) -> Assessment:
         det_flags = _collect_donation_flags(form)
         images, img_flags = _load_validated_images(image_paths)
