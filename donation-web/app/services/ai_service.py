@@ -145,3 +145,6 @@ async def parse_natural_text(mode: Literal["donation", "request"], text: str) ->
         return _normalize_and_validate(mode, parsed_json)
     except Exception:
         return _fallback_unavailable(mode)
+    except Exception as exc:
+          print("AI_PARSE_ERROR:", repr(exc))
+          return _fallback_unavailable(mode)

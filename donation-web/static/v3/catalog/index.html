@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>F6U • Danh mục chuẩn &amp; Thuộc tính động (G2-02)</title>
+  <link rel="stylesheet" href="/static/v3/styles.css">
+  <link rel="stylesheet" href="/static/v3/catalog/catalog.css">
+</head>
+<body>
+  <main>
+    <p class="eyebrow">F6 UNLIMITED / G2 CATALOG &amp; DYNAMIC ATTRIBUTES</p>
+    <h1>Tra cứu Danh mục &amp; Form Thuộc tính Động</h1>
+    <p><a href="/">← Trang chủ V3</a> · <a href="/api/v3/catalog">Danh mục JSON</a></p>
+
+    <section>
+      <h2>1. Chọn chế độ &amp; Tìm vật phẩm chuẩn</h2>
+      <div class="g2-row">
+        <label>Chế độ phiếu
+          <select id="g2-mode">
+            <option value="donation">Donor (Nguồn cung)</option>
+            <option value="request">Recipient (Nhu cầu)</option>
+          </select>
+        </label>
+        <label class="g2-grow">Tìm tên vật phẩm hoặc alias (VD: ba lô, cặp học sinh, sách, quyển vở...)
+          <input id="g2-query" type="text" placeholder="Nhập tên vật phẩm..." autocomplete="off">
+        </label>
+      </div>
+      <p id="g2-lookup-status" class="g2-hint">Nhập từ khóa để tra cứu danh mục chuẩn V3.</p>
+      <div id="g2-candidates" class="g2-candidates"></div>
+    </section>
+
+    <section id="g2-form-section" hidden>
+      <h2>2. Thông tin chuẩn &amp; Thuộc tính động</h2>
+      <div id="g2-item-banner" class="g2-banner"></div>
+      <form id="g2-dynamic-form" class="g2-form">
+        <div class="g2-grid">
+          <label>Phân loại phụ (Subtype)
+            <select id="g2-subtype"></select>
+          </label>
+          <label id="g2-condition-label">Tình trạng
+            <select id="g2-condition"></select>
+          </label>
+          <label>Số lượng
+            <input id="g2-quantity" type="number" min="1" max="100000" value="1" required>
+          </label>
+          <label id="g2-expiry-wrap" hidden>Hạn sử dụng (YYYY-MM-DD)
+            <input id="g2-expiry" type="date">
+          </label>
+        </div>
+        <h3>Thuộc tính theo loại vật phẩm</h3>
+        <div id="g2-attrs-container" class="g2-grid"></div>
+        <div class="g2-actions">
+          <button type="submit">Tạo payload kiểm thử</button>
+        </div>
+      </form>
+      <h3>Payload chuẩn hóa (không tự lưu DB)</h3>
+      <pre id="g2-output" class="g2-output">{}</pre>
+    </section>
+  </main>
+  <script type="module" src="/static/v3/catalog/catalog.js"></script>
+</body>
+</html>
