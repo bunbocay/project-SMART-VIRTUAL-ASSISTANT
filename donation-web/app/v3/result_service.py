@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any, Callable, Literal
 
 from app.v3.auth import utc
+from app.v3.catalog import BY_ID
 from app.v3.contracts import (
     AllocationLine,
     DecisionIn,
@@ -32,12 +33,16 @@ from app.v3.review_service import (
     _vn_now,
     _write_audit,
     translate_port_error,
+    audit_approved_donation_evidence_readonly,
 )
 from app.v3.verification import (
+    HEX64_RE,
     AllocationVerifier,
     VerificationError,
+    _digest_canonical,
     check_pair_compatibility,
     check_supply_safety,
+    compute_catalog_hash,
 )
 
 CancelMode = Literal["REALLOCATE", "SUPPLY_WITHDRAWN", "DEMAND_WITHDRAWN", "BOTH_WITHDRAWN"]
@@ -69,6 +74,48 @@ class _StaleRunError(Exception):
         self.code = code
         self.message = message
         super().__init__(message)
+
+
+def _verify_live_catalog_and_expiry(conn: sqlite3.Connection) -> tuple[frozenset[str], int]:
+    """Independently verify live DB item_types definitions and min_expiry_days under write lock (R5-04)."""
+    rows = conn.execute(
+        "SELECT id, name, category, unit, active, definition_json FROM item_types ORDER BY id"
+    ).fetchall()
+    if {r["id"] for r in rows} != set(BY_ID.keys()):
+        raise ResultError(
+            409,
+            "CATALOG_DRIFT",
+            "Live item_types ID set differs from approved canonical catalog",
+        )
+    active_ids: set[str] = set()
+    for row in rows:
+        item_id = row["id"]
+        expected = BY_ID[item_id]
+        try:
+            parsed_def = json.loads(row["definition_json"])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ResultError(
+                409,
+                "CATALOG_DRIFT",
+                f"Live item_types[{item_id!r}] has malformed definition_json",
+            ) from exc
+        if parsed_def != expected or any(row[k] != expected[k] for k in ("name", "category", "unit")):
+            raise ResultError(
+                409,
+                "CATALOG_DRIFT",
+                f"Live item_types[{item_id!r}] drifted from canonical catalog definition",
+            )
+        if int(row["active"]) == 1:
+            active_ids.add(item_id)
+
+    db_expiry = _read_setting(conn, "min_expiry_days", None)
+    if type(db_expiry) is not int or not (0 <= db_expiry <= 36500):
+        raise ResultError(
+            409,
+            "INVALID_POLICY_CONFIG",
+            "Approved integer min_expiry_days setting is missing or invalid",
+        )
+    return frozenset(active_ids), db_expiry
 
 
 def _load_run_out(conn: sqlite3.Connection, run_id: int) -> RunOut:
@@ -321,11 +368,18 @@ class ResultService:
                 if run is None:
                     raise ResultError(404, "RUN_NOT_FOUND", f"Allocation run {run_id} not found")
 
-                if run["triggered_by"] == "BENCHMARK":
+                triggered_by = run["triggered_by"]
+                if triggered_by == "BENCHMARK":
                     raise ResultError(
                         409,
                         "BENCHMARK_NOT_APPROVABLE",
                         f"Benchmark run {run_id} cannot be decided as an operational allocation",
+                    )
+                if triggered_by not in ("MANUAL", "SCHEDULED"):
+                    raise ResultError(
+                        422,
+                        "INVALID_TRIGGER",
+                        f"Allocation run {run_id} has unsupported trigger {triggered_by!r}",
                     )
 
                 if run["status"] != "PROPOSED":
@@ -360,25 +414,24 @@ class ResultService:
                         f"Cannot approve allocation run while policy_status is {policy_status!r}",
                     )
 
-                # Canonical G5 setting key is g5_policy_version; must exist and be non-empty string
+                # R5-01/R5-02: require canonical g5_policy_version (no silent alias fallback)
                 g5_ver = _read_setting(conn, "g5_policy_version", None)
                 alloc_ver = _read_setting(conn, "allocation_policy_version", None)
-                for val in (g5_ver, alloc_ver):
-                    if val is not None and not isinstance(val, str):
-                        raise ResultError(409, "INVALID_POLICY_CONFIG", "Policy version setting must be a string")
-                if g5_ver is not None and alloc_ver is not None and g5_ver != alloc_ver:
-                    raise ResultError(
-                        409,
-                        "INVALID_POLICY_CONFIG",
-                        f"Conflicting g5_policy_version={g5_ver!r} and allocation_policy_version={alloc_ver!r}",
-                    )
-                active_policy_ver = g5_ver if g5_ver is not None else alloc_ver
-                if not isinstance(active_policy_ver, str) or not active_policy_ver.strip():
+                if not isinstance(g5_ver, str) or not g5_ver.strip():
                     raise ResultError(
                         409,
                         "MISSING_ACTIVE_POLICY_VERSION",
                         "Cannot approve allocation run without active g5_policy_version setting",
                     )
+                if alloc_ver is not None and (not isinstance(alloc_ver, str) or alloc_ver != g5_ver):
+                    raise ResultError(
+                        409,
+                        "INVALID_POLICY_CONFIG",
+                        f"Conflicting g5_policy_version={g5_ver!r} and allocation_policy_version={alloc_ver!r}",
+                    )
+
+                # R5-04: verify live DB catalog integrity & approved min_expiry_days under same write lock
+                active_types, db_expiry = _verify_live_catalog_and_expiry(conn)
 
                 line_rows = conn.execute(
                     "SELECT id, lot_id, request_line_id, quantity "
@@ -407,20 +460,41 @@ class ResultService:
                 except Exception as exc:
                     raise ResultError(422, "CORRUPT_RUN_PAYLOAD", f"Invalid persisted run data: {exc}") from exc
 
-                # 1. Strict independent policy & metadata verification
-                active_types = frozenset(
-                    r["id"] for r in conn.execute("SELECT id FROM item_types WHERE active = 1").fetchall()
-                )
+                # 1. Strict independent policy, solver trace, trigger & RC1 provenance verification
                 try:
                     verified_metrics = self.verifier.verify_strict(
                         snapshot,
                         proposal,
                         config=config,
-                        active_policy_version=active_policy_ver.strip(),
+                        active_policy_version=g5_ver.strip(),
                         active_item_types=active_types,
+                        triggered_by=triggered_by,
                     )
                 except VerificationError as exc:
                     raise ResultError(422, exc.code, str(exc)) from exc
+
+                # 1b. Persisted trigger provenance for SCHEDULED runs (no current wall-clock dependency)
+                if triggered_by == "SCHEDULED":
+                    if run["created_by"] is not None:
+                        raise ResultError(
+                            422,
+                            "INVALID_SCHEDULED_ACTOR",
+                            "Scheduled run must not record a user created_by actor",
+                        )
+                    receipt = _read_setting(conn, f"g5_receipt:{config['trigger_key']}", None)
+                    if receipt != run_id:
+                        raise ResultError(
+                            422,
+                            "MISSING_SCHEDULED_RECEIPT",
+                            f"Scheduled run {run_id} lacks matching persisted receipt for {config['trigger_key']!r}",
+                        )
+
+                # 1c. Live min_expiry_days drift check (R5-04)
+                if config["min_expiry_days"] != db_expiry:
+                    raise _StaleRunError(
+                        "STALE_POLICY_EXPIRY",
+                        f"Run min_expiry_days={config['min_expiry_days']} differs from live setting {db_expiry}",
+                    )
 
                 # 2. Prevent approving two competing runs from the same batch_id
                 batch_id = config["batch_id"]
@@ -462,12 +536,6 @@ class ResultService:
                     needed_supply[lid] = needed_supply.get(lid, 0) + qty
                     needed_demand[rlid] = needed_demand.get(rlid, 0) + qty
 
-                cfg_expiry = config.get("min_expiry_days")
-                db_expiry = _read_setting(conn, "min_expiry_days", 0)
-                min_expiry_days = max(
-                    int(cfg_expiry) if type(cfg_expiry) is int and cfg_expiry > 0 else 0,
-                    int(db_expiry) if type(db_expiry) is int and db_expiry > 0 else 0,
-                )
                 today_vn = _vn_now(self.clock).date()
 
                 live_supplies: dict[int, Supply] = {}
@@ -551,7 +619,7 @@ class ResultService:
                             live_supplies[int(row["lot_id"])],
                             live_demands[int(row["request_line_id"])],
                             today_vn,
-                            min_expiry_days=min_expiry_days,
+                            min_expiry_days=db_expiry,
                             active_item_types=active_types,
                         )
                     except VerificationError as exc:
@@ -988,8 +1056,53 @@ class ReconciliationReport:
     issues: list[str]
 
 
+def _check_approved_run_provenance_readonly(conn: sqlite3.Connection) -> list[str]:
+    """Read-only provenance audit for APPROVED allocation_runs (never mutates DB)."""
+    issues: list[str] = []
+    expected_cat_hash = compute_catalog_hash()
+    rows = conn.execute(
+        "SELECT id, algorithm, triggered_by, config_json FROM allocation_runs WHERE status = 'APPROVED'"
+    ).fetchall()
+    for row in rows:
+        rid = int(row["id"])
+        try:
+            cfg = json.loads(row["config_json"])
+        except (TypeError, json.JSONDecodeError):
+            issues.append(f"APPROVED allocation_run {rid} has malformed config_json")
+            continue
+        if not isinstance(cfg, dict):
+            issues.append(f"APPROVED allocation_run {rid} config_json is not a JSON object")
+            continue
+        req_fields = (
+            "config_hash",
+            "catalog_hash",
+            "state_hash",
+            "snapshot_hash",
+            "batch_id",
+            "trigger_key",
+            "policy_version",
+            "active_item_ids",
+        )
+        missing_fields = [k for k in req_fields if k not in cfg]
+        if missing_fields:
+            issues.append(f"APPROVED allocation_run {rid} missing provenance fields: {', '.join(missing_fields)}")
+            continue
+        cfg_hash = cfg.get("config_hash")
+        meta_wo = {k: v for k, v in cfg.items() if k != "config_hash"}
+        try:
+            recomputed = _digest_canonical(meta_wo)
+        except (TypeError, ValueError):
+            issues.append(f"APPROVED allocation_run {rid} has non-canonical config_json")
+            continue
+        if not isinstance(cfg_hash, str) or not HEX64_RE.match(cfg_hash) or cfg_hash != recomputed:
+            issues.append(f"APPROVED allocation_run {rid} has config_hash mismatch")
+        if cfg.get("catalog_hash") != expected_cat_hash:
+            issues.append(f"APPROVED allocation_run {rid} has catalog_hash mismatch")
+    return issues
+
+
 def reconcile_database(conn: sqlite3.Connection | None = None) -> ReconciliationReport:
-    """Read-only reconciliation of schema, raw balances, batches, handover events, and bidirectional token ledger."""
+    """Read-only reconciliation of schema, raw balances, provenance, handover events, and bidirectional token ledger."""
     if conn is None:
         with get_db() as owned_conn:
             return reconcile_database(owned_conn)
@@ -1019,7 +1132,7 @@ def reconcile_database(conn: sqlite3.Connection | None = None) -> Reconciliation
         issues.append(f"Missing V3 tables/views: {', '.join(missing)}")
         return ReconciliationReport(ok=False, schema_version=version, issues=issues)
 
-    # 1. Approved allocation runs <-> commitments & batch uniqueness
+    # 1. Approved allocation runs <-> commitments, batch uniqueness & provenance
     missing_commitments = conn.execute(
         "SELECT al.id FROM allocation_lines al "
         "JOIN allocation_runs r ON r.id = al.run_id "
@@ -1048,6 +1161,9 @@ def reconcile_database(conn: sqlite3.Connection | None = None) -> Reconciliation
     ).fetchall()
     if dup_batches:
         issues.append(f"Multiple APPROVED runs share batch_id: {[r[0] for r in dup_batches]}")
+
+    issues.extend(_check_approved_run_provenance_readonly(conn))
+    issues.extend(audit_approved_donation_evidence_readonly(conn))
 
     # 2. Approved donor forms <-> review_records & lot sums
     unreviewed_donors = conn.execute(

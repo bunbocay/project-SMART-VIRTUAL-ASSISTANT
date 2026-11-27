@@ -6,12 +6,17 @@ and pass the active ``sqlite3.Connection`` directly to G3/G4 service ports.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import inspect
+import io
 import json
 import os
+import re
 import sqlite3
+import struct
+import zlib
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from fastapi import HTTPException
@@ -33,6 +38,15 @@ from app.v3.ports import InventoryService, RequestService
 from app.v3.verification import CONDITION_RANK, VN_TZ, VerificationError, check_supply_safety
 
 ALLOWED_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
+EXPECTED_PIL_FORMAT: dict[str, str] = {
+    "image/png": "PNG",
+    "image/jpeg": "JPEG",
+    "image/webp": "WEBP",
+}
+MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MiB
+MAX_IMAGE_DIMENSION = 10_000
+MAX_IMAGE_PIXELS = 25_000_000
+SAFE_KEY_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 KNOWN_FAMILIES = frozenset(spec["family"] for spec in BY_ID.values())
 
 
@@ -68,86 +82,346 @@ def translate_port_error(exc: Exception, default_code: str) -> ReviewError | Non
     return None
 
 
-def _has_valid_image_magic(mime_type: str, data: bytes) -> bool:
-    if mime_type == "image/png":
-        return data.startswith(b"\x89PNG\r\n\x1a\n")
-    if mime_type == "image/jpeg":
-        return data.startswith(b"\xff\xd8\xff")
-    if mime_type == "image/webp":
-        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
-    return False
+def _get_trusted_upload_root(
+    inventory_service: Any = None,
+    upload_dir_override: Path | None = None,
+) -> Path:
+    """Return the single trusted upload root directory (no multi-root guessing)."""
+    if upload_dir_override is not None:
+        return Path(upload_dir_override)
+
+    if inventory_service is not None:
+        for attr in ("UPLOAD_DIR", "upload_dir"):
+            val = getattr(inventory_service, attr, None)
+            if val is not None:
+                return Path(val)
+
+    try:
+        media_mod = importlib.import_module("app.v3.donation_media")
+        media_root = getattr(media_mod, "UPLOAD_DIR", None)
+        if media_root is not None:
+            return Path(media_root)
+    except ImportError:
+        pass
+
+    env_dir = os.getenv("F6U_V3_UPLOAD_DIR")
+    if env_dir and env_dir.strip():
+        return Path(env_dir).expanduser()
+
+    return db_mod.DB_PATH.parent / "uploads"
 
 
-def _resolve_evidence_image_path(storage_key: str, inventory_service: Any) -> Path | None:
-    """Resolve storage_key to an existing regular file on disk without allowing path traversal."""
-    for resolver_name in ("resolve_image_path", "get_image_path"):
-        resolver = getattr(inventory_service, resolver_name, None)
-        if callable(resolver):
-            try:
-                candidate = Path(resolver(storage_key))
-                if candidate.is_file():
-                    return candidate
-            except Exception:
-                pass
+def _parse_safe_storage_key(storage_key: str, image_id: int) -> tuple[str, ...]:
+    """Validate strict relative storage_key format (reject absolute, traversal, backslashes, control chars)."""
+    if not isinstance(storage_key, str) or not storage_key or storage_key.strip() != storage_key:
+        raise ReviewError(422, "INVALID_EVIDENCE_IMAGE", f"Image {image_id} has invalid storage key format")
+    if (
+        "\x00" in storage_key
+        or "\\" in storage_key
+        or ":" in storage_key
+        or storage_key.startswith("/")
+        or "//" in storage_key
+    ):
+        raise ReviewError(422, "INVALID_EVIDENCE_IMAGE", f"Image {image_id} storage key is outside trusted storage")
+    if Path(storage_key).is_absolute():
+        raise ReviewError(422, "INVALID_EVIDENCE_IMAGE", f"Image {image_id} storage key must be relative")
+    parts = PurePosixPath(storage_key).parts
+    if not parts or any(seg in ("", ".", "..") or not SAFE_KEY_SEGMENT_RE.match(seg) for seg in parts):
+        raise ReviewError(422, "INVALID_EVIDENCE_IMAGE", f"Image {image_id} storage key contains disallowed segments")
+    return parts
 
-    raw_key = storage_key.strip()
-    if not raw_key:
-        return None
-    key_path = Path(raw_key)
-    if ".." in key_path.parts:
-        raise ReviewError(422, "INVALID_EVIDENCE_IMAGE", f"Unsafe storage_key path: {storage_key!r}")
 
-    candidates: list[Path] = []
-    if key_path.is_absolute():
-        candidates.append(key_path)
+def _resolve_evidence_image_path(
+    storage_key: str,
+    image_id: int,
+    *,
+    inventory_service: Any = None,
+    upload_dir_override: Path | None = None,
+) -> Path:
+    """Resolve storage_key strictly inside the single trusted root with symlink containment checks."""
+    parts = _parse_safe_storage_key(storage_key, image_id)
+    raw_root = _get_trusted_upload_root(
+        inventory_service=inventory_service,
+        upload_dir_override=upload_dir_override,
+    )
+    trusted_root = raw_root.resolve(strict=False)
+
+    candidate: Path | None = None
+    if inventory_service is not None:
+        for resolver_name in ("resolve_image_path", "get_image_path"):
+            resolver = getattr(inventory_service, resolver_name, None)
+            if callable(resolver):
+                try:
+                    candidate = Path(resolver(storage_key))
+                except Exception as exc:
+                    raise ReviewError(
+                        422,
+                        "INVALID_EVIDENCE_IMAGE",
+                        f"Image {image_id} rejected by media resolver",
+                    ) from exc
+                break
+
+    if candidate is None:
+        candidate = trusted_root.joinpath(*parts)
+        walk = trusted_root
+        for seg in parts:
+            walk = walk / seg
+            if walk.is_symlink():
+                raise ReviewError(
+                    422,
+                    "INVALID_EVIDENCE_IMAGE",
+                    f"Image {image_id} symlink path is not permitted",
+                )
     else:
-        for env_var in ("F6U_V3_UPLOAD_DIR", "F6U_V3_STORAGE_DIR", "F6U_UPLOAD_DIR"):
-            env_dir = os.getenv(env_var)
-            if env_dir and env_dir.strip():
-                candidates.append(Path(env_dir).expanduser() / key_path)
-        db_dir = db_mod.DB_PATH.parent
-        base_dir = db_mod.BASE
-        candidates.extend(
-            [
-                db_dir / key_path,
-                db_dir / "uploads" / key_path,
-                base_dir / key_path,
-                base_dir / "data" / key_path,
-                base_dir / "data" / "uploads" / key_path,
-                base_dir / "uploads" / key_path,
-            ]
+        if candidate.is_symlink():
+            raise ReviewError(
+                422,
+                "INVALID_EVIDENCE_IMAGE",
+                f"Image {image_id} symlink path is not permitted",
+            )
+
+    if not candidate.exists():
+        raise ReviewError(
+            422,
+            "MISSING_EVIDENCE_IMAGE_FILE",
+            f"Evidence image file is missing on disk for image {image_id}",
         )
 
-    for candidate in candidates:
-        try:
-            if candidate.is_file():
-                return candidate
-        except OSError:
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise ReviewError(
+            422,
+            "MISSING_EVIDENCE_IMAGE_FILE",
+            f"Cannot resolve evidence image file for image {image_id}",
+        ) from exc
+
+    try:
+        inside = resolved.is_relative_to(trusted_root)
+    except ValueError:
+        inside = False
+    if not inside:
+        raise ReviewError(
+            422,
+            "INVALID_EVIDENCE_IMAGE",
+            f"Image {image_id} resolves outside trusted upload root",
+        )
+    if not resolved.is_file():
+        raise ReviewError(
+            422,
+            "MISSING_EVIDENCE_IMAGE_FILE",
+            f"Evidence image {image_id} is not a regular file",
+        )
+    return resolved
+
+
+def _check_dimensions(width: int, height: int, image_id: int) -> None:
+    if (
+        width <= 0
+        or height <= 0
+        or width > MAX_IMAGE_DIMENSION
+        or height > MAX_IMAGE_DIMENSION
+        or width * height > MAX_IMAGE_PIXELS
+    ):
+        raise ReviewError(
+            422,
+            "CORRUPT_EVIDENCE_IMAGE",
+            f"Image {image_id} dimensions are out of allowed safety bounds",
+        )
+
+
+def _validate_png_structure(raw: bytes, image_id: int) -> None:
+    if len(raw) < 33 or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} is not a valid PNG")
+    pos = 8
+    seen_ihdr = False
+    seen_iend = False
+    idat_chunks: list[bytes] = []
+    while pos + 12 <= len(raw):
+        chunk_len = struct.unpack(">I", raw[pos : pos + 4])[0]
+        chunk_type = raw[pos + 4 : pos + 8]
+        data_start = pos + 8
+        data_end = data_start + chunk_len
+        crc_end = data_end + 4
+        if crc_end > len(raw):
+            raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} PNG chunk is truncated")
+        chunk_data = raw[data_start:data_end]
+        expected_crc = struct.unpack(">I", raw[data_end:crc_end])[0]
+        actual_crc = zlib.crc32(chunk_type + chunk_data) & 0xFFFFFFFF
+        if actual_crc != expected_crc:
+            raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} PNG CRC check failed")
+        if not seen_ihdr:
+            if chunk_type != b"IHDR" or chunk_len != 13:
+                raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} PNG missing valid IHDR")
+            width, height = struct.unpack(">II", chunk_data[:8])
+            _check_dimensions(width, height, image_id)
+            seen_ihdr = True
+        elif chunk_type == b"IDAT":
+            idat_chunks.append(chunk_data)
+        elif chunk_type == b"IEND":
+            if chunk_len != 0 or crc_end != len(raw):
+                raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} PNG has malformed IEND")
+            seen_iend = True
+            pos = crc_end
+            break
+        pos = crc_end
+    if not seen_ihdr or not seen_iend or not idat_chunks or pos != len(raw):
+        raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} PNG stream is incomplete")
+    try:
+        zlib.decompress(b"".join(idat_chunks))
+    except zlib.error as exc:
+        raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} PNG compressed payload is corrupt") from exc
+
+
+def _validate_jpeg_structure(raw: bytes, image_id: int) -> None:
+    if len(raw) < 16 or not raw.startswith(b"\xff\xd8") or not raw.endswith(b"\xff\xd9"):
+        raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} is not a valid JPEG")
+    pos = 2
+    seen_sof = False
+    seen_sos = False
+    sof_markers = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+    standalone = {0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9}
+    while pos + 2 <= len(raw):
+        if raw[pos] != 0xFF:
+            raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} JPEG marker stream is corrupt")
+        while pos < len(raw) and raw[pos] == 0xFF:
+            pos += 1
+        if pos >= len(raw):
+            break
+        marker = raw[pos]
+        pos += 1
+        if marker == 0xD9:
+            break
+        if marker in standalone:
             continue
-    return None
+        if pos + 2 > len(raw):
+            raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} JPEG segment header is truncated")
+        seg_len = struct.unpack(">H", raw[pos : pos + 2])[0]
+        if seg_len < 2 or pos + seg_len > len(raw):
+            raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} JPEG segment is truncated")
+        if marker in sof_markers:
+            if seg_len < 7:
+                raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} JPEG SOF header is truncated")
+            height, width = struct.unpack(">HH", raw[pos + 3 : pos + 7])
+            _check_dimensions(width, height, image_id)
+            seen_sof = True
+        if marker == 0xDA:
+            seen_sos = True
+            break
+        pos += seg_len
+    if not seen_sof or not seen_sos:
+        raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} JPEG missing frame or scan data")
 
 
-def _verify_evidence_image_on_disk(img: sqlite3.Row, revision: int, inventory_service: Any) -> None:
-    """Verify metadata, on-disk existence, exact byte size, SHA-256 digest, and image magic header."""
+def _validate_webp_structure(raw: bytes, image_id: int) -> None:
+    if len(raw) < 20 or raw[:4] != b"RIFF" or raw[8:12] != b"WEBP":
+        raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} is not a valid WebP")
+    riff_size = struct.unpack("<I", raw[4:8])[0]
+    if riff_size + 8 != len(raw):
+        raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} WebP RIFF size mismatch")
+    chunk_fourcc = raw[12:16]
+    chunk_size = struct.unpack("<I", raw[16:20])[0]
+    if 20 + chunk_size > len(raw):
+        raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} WebP chunk is truncated")
+    if chunk_fourcc == b"VP8 " and chunk_size >= 10:
+        if raw[23:26] != b"\x9d\x01\x2a":
+            raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} WebP VP8 start code invalid")
+        width = struct.unpack("<H", raw[26:28])[0] & 0x3FFF
+        height = struct.unpack("<H", raw[28:30])[0] & 0x3FFF
+        _check_dimensions(width, height, image_id)
+    elif chunk_fourcc == b"VP8L" and chunk_size >= 5:
+        if raw[20] != 0x2F:
+            raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} WebP VP8L signature invalid")
+        bits = struct.unpack("<I", raw[21:25])[0]
+        width = (bits & 0x3FFF) + 1
+        height = ((bits >> 14) & 0x3FFF) + 1
+        _check_dimensions(width, height, image_id)
+    elif chunk_fourcc == b"VP8X" and chunk_size >= 10:
+        width = 1 + int.from_bytes(raw[24:27], "little")
+        height = 1 + int.from_bytes(raw[27:30], "little")
+        _check_dimensions(width, height, image_id)
+    else:
+        raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} WebP chunk format unsupported")
+
+
+def _decode_and_verify_image_bytes(mime_type: str, raw_bytes: bytes, image_id: int) -> None:
+    """Strictly verify real image decodability, format match, and bounded dimensions (R5-05)."""
+    if len(raw_bytes) <= 0 or len(raw_bytes) > MAX_IMAGE_BYTES:
+        raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} exceeds allowed byte size bounds")
+
+    if mime_type == "image/png":
+        _validate_png_structure(raw_bytes, image_id)
+    elif mime_type == "image/jpeg":
+        _validate_jpeg_structure(raw_bytes, image_id)
+    elif mime_type == "image/webp":
+        _validate_webp_structure(raw_bytes, image_id)
+    else:
+        raise ReviewError(422, "INVALID_EVIDENCE_IMAGE", f"Image {image_id} has unsupported mime_type")
+
+    # Full pixel decode with Pillow when available (fail closed on truncated/corrupt streams)
+    try:
+        from PIL import Image, ImageFile
+    except ImportError:
+        return
+
+    prev_trunc = ImageFile.LOAD_TRUNCATED_IMAGES
+    prev_max_pixels = Image.MAX_IMAGE_PIXELS
+    try:
+        ImageFile.LOAD_TRUNCATED_IMAGES = False
+        Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            if img.format != EXPECTED_PIL_FORMAT[mime_type]:
+                raise ReviewError(
+                    422,
+                    "CORRUPT_EVIDENCE_IMAGE",
+                    f"Image {image_id} decoded format does not match declared mime_type",
+                )
+            _check_dimensions(img.width, img.height, image_id)
+            img.verify()
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            _check_dimensions(img.width, img.height, image_id)
+            img.load()
+    except ReviewError:
+        raise
+    except Exception as exc:
+        raise ReviewError(
+            422,
+            "CORRUPT_EVIDENCE_IMAGE",
+            f"Image {image_id} failed full image decode verification",
+        ) from exc
+    finally:
+        ImageFile.LOAD_TRUNCATED_IMAGES = prev_trunc
+        Image.MAX_IMAGE_PIXELS = prev_max_pixels
+
+
+def _verify_evidence_image_on_disk(
+    img: sqlite3.Row,
+    revision: int,
+    *,
+    inventory_service: Any = None,
+    upload_dir_override: Path | None = None,
+) -> None:
+    """Verify metadata, trusted-root containment, byte size, SHA-256, and real image decode."""
+    image_id = int(img["id"])
     if (
         not img["storage_key"]
         or img["mime_type"] not in ALLOWED_IMAGE_MIMES
         or int(img["byte_size"]) <= 0
+        or int(img["byte_size"]) > MAX_IMAGE_BYTES
         or len(str(img["sha256"])) != 64
     ):
         raise ReviewError(
             422,
             "INVALID_EVIDENCE_IMAGE",
-            f"Donation image {img['id']} has invalid metadata for revision {revision}",
+            f"Donation image {image_id} has invalid metadata for revision {revision}",
         )
 
-    file_path = _resolve_evidence_image_path(str(img["storage_key"]), inventory_service)
-    if file_path is None:
-        raise ReviewError(
-            422,
-            "MISSING_EVIDENCE_IMAGE_FILE",
-            f"Evidence image file is missing on disk for image {img['id']} ({img['storage_key']})",
-        )
+    file_path = _resolve_evidence_image_path(
+        str(img["storage_key"]),
+        image_id,
+        inventory_service=inventory_service,
+        upload_dir_override=upload_dir_override,
+    )
 
     try:
         raw_bytes = file_path.read_bytes()
@@ -155,28 +429,52 @@ def _verify_evidence_image_on_disk(img: sqlite3.Row, revision: int, inventory_se
         raise ReviewError(
             422,
             "MISSING_EVIDENCE_IMAGE_FILE",
-            f"Cannot read evidence image {img['id']}: {exc}",
+            f"Cannot read evidence image {image_id} from trusted storage",
         ) from exc
 
     if len(raw_bytes) != int(img["byte_size"]):
         raise ReviewError(
             422,
             "CORRUPT_EVIDENCE_IMAGE",
-            f"Image {img['id']} size mismatch: on-disk {len(raw_bytes)} != recorded {img['byte_size']}",
+            f"Image {image_id} size mismatch: on-disk {len(raw_bytes)} != recorded {img['byte_size']}",
         )
     actual_sha = hashlib.sha256(raw_bytes).hexdigest()
     if actual_sha != str(img["sha256"]).lower():
         raise ReviewError(
             422,
             "CORRUPT_EVIDENCE_IMAGE",
-            f"Image {img['id']} SHA-256 mismatch on disk",
+            f"Image {image_id} SHA-256 mismatch on disk",
         )
-    if not _has_valid_image_magic(str(img["mime_type"]), raw_bytes):
-        raise ReviewError(
-            422,
-            "CORRUPT_EVIDENCE_IMAGE",
-            f"Image {img['id']} file header does not match mime_type {img['mime_type']!r}",
-        )
+    _decode_and_verify_image_bytes(str(img["mime_type"]), raw_bytes, image_id)
+
+
+def audit_approved_donation_evidence_readonly(
+    conn: sqlite3.Connection,
+    *,
+    inventory_service: Any = None,
+    upload_dir_override: Path | None = None,
+) -> list[str]:
+    """Read-only evidence audit for persisted donation_images of APPROVED forms (G6-07)."""
+    issues: list[str] = []
+    rows = conn.execute(
+        "SELECT di.id, di.revision, di.storage_key, di.mime_type, di.byte_size, di.sha256 "
+        "FROM donation_images di "
+        "JOIN donation_lines dl ON dl.id = di.donation_line_id "
+        "JOIN donation_forms df ON df.id = dl.donation_id "
+        "WHERE df.status = 'APPROVED' AND di.revision = df.revision "
+        "ORDER BY di.id"
+    ).fetchall()
+    for row in rows:
+        try:
+            _verify_evidence_image_on_disk(
+                row,
+                int(row["revision"]),
+                inventory_service=inventory_service,
+                upload_dir_override=upload_dir_override,
+            )
+        except ReviewError as exc:
+            issues.append(f"Approved evidence image {row['id']} invalid ({exc.code}): {exc.message}")
+    return issues
 
 
 def _vn_now(clock: Callable[[], datetime] | None = None) -> datetime:
@@ -214,7 +512,7 @@ def _read_setting(conn: sqlite3.Connection, key: str, default: Any = None) -> An
 
 
 class LocalInventoryPortAdapter:
-    """Protocol-compliant fallback for G3 ``InventoryService`` until G3 merges."""
+    """Explicit test-only fallback for G3 ``InventoryService``. Never wired automatically in production."""
 
     def create_approved_lots(
         self,
@@ -248,7 +546,7 @@ class LocalInventoryPortAdapter:
 
 
 class LocalRequestPortAdapter:
-    """Protocol-compliant fallback for G4 ``RequestService`` matching G4 item-quantity semantics."""
+    """Explicit test-only fallback for G4 ``RequestService`` matching G4 item-quantity semantics."""
 
     def __init__(self, *, clock: Callable[[], datetime] | None = None) -> None:
         self.clock = clock
@@ -473,11 +771,14 @@ class ReviewService:
         *,
         strict_ports: bool = False,
         clock: Callable[[], datetime] | None = None,
+        upload_dir: Path | str | None = None,
     ) -> None:
         if strict_ports and (inventory_service is None or request_service is None):
             raise RuntimeError("Real G3 InventoryService and G4 RequestService are required when strict_ports=True")
         self.clock = clock
-        self.inventory_service: InventoryService = inventory_service or LocalInventoryPortAdapter()
+        self.upload_dir: Path | None = Path(upload_dir) if upload_dir is not None else None
+        # R5-06: never silently fall back to LocalInventoryPortAdapter for operational stock creation
+        self.inventory_service: InventoryService | None = inventory_service
         self.request_service: RequestService = request_service or LocalRequestPortAdapter(clock=clock)
 
     # ------------------------------------------------------------------
@@ -673,7 +974,20 @@ class ReviewService:
                         f"Donation line {line_id} has no evidence image for revision {payload.revision}",
                     )
                 for img in img_rows:
-                    _verify_evidence_image_on_disk(img, payload.revision, self.inventory_service)
+                    _verify_evidence_image_on_disk(
+                        img,
+                        payload.revision,
+                        inventory_service=self.inventory_service,
+                        upload_dir_override=self.upload_dir,
+                    )
+
+            # R5-06: fail closed if real G3 InventoryService is not wired (zero stock created)
+            if self.inventory_service is None:
+                raise ReviewError(
+                    503,
+                    "INVENTORY_SERVICE_UNAVAILABLE",
+                    "Real G3 InventoryService is not configured; operational Donor approval is disabled",
+                )
 
             conn.execute(
                 "INSERT INTO review_records(donation_id, revision, admin_id, source, decision, reason, created_at) "

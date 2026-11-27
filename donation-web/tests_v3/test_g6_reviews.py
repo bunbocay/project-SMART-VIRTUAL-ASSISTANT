@@ -1,12 +1,21 @@
 import hashlib
 import json
+import struct
+import zlib
 
 import pytest
-_MINIMAL_PNG = (
-    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
-    b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
-)
+
+
+def _make_valid_png() -> bytes:
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    idat = zlib.compress(b"\x00\xff\xff\xff")
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+
+
+_MINIMAL_PNG = _make_valid_png()
 from fastapi.testclient import TestClient
 
 import app.v3.database as db_mod
@@ -20,44 +29,66 @@ from main import app
 @pytest.fixture()
 def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setattr(db_mod, "DB_PATH", tmp_path / "test_g6_reviews.db")
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("F6U_V3_UPLOAD_DIR", str(upload_dir))
+    try:
+        import app.v3.donation_media as media_mod
+        monkeypatch.setattr(media_mod, "UPLOAD_DIR", upload_dir)
+    except ImportError:
+        pass
     db_mod.initialize()
     create_admin("admin_g6", "Admin G6", "AdminPass123!")
-    client = TestClient(app)
 
-    r_d = client.post(
-        "/api/v3/auth/register",
-        json={"username": "donor_g6", "display_name": "Donor G6", "password": "DonorPass123!", "role": "DONOR"},
+    from app.v3.request_service import request_service as g4_request_service
+    from app.v3.routers.admin import configure_g6_services, get_review_service
+
+    prev_review_svc = get_review_service()
+    configure_g6_services(
+        review_service=ReviewService(
+            inventory_service=LocalInventoryPortAdapter(),
+            request_service=g4_request_service,
+            upload_dir=upload_dir,
+        )
     )
-    assert r_d.status_code == 201
-    r_r = client.post(
-        "/api/v3/auth/register",
-        json={
-            "username": "recip_g6",
-            "display_name": "Recipient G6",
-            "password": "RecipPass123!",
-            "role": "RECIPIENT",
-        },
-    )
-    assert r_r.status_code == 201
+    try:
+        with TestClient(app) as client:
+            r_d = client.post(
+                "/api/v3/auth/register",
+                json={"username": "donor_g6", "display_name": "Donor G6", "password": "DonorPass123!", "role": "DONOR"},
+            )
+            assert r_d.status_code == 201
+            r_r = client.post(
+                "/api/v3/auth/register",
+                json={
+                    "username": "recip_g6",
+                    "display_name": "Recipient G6",
+                    "password": "RecipPass123!",
+                    "role": "RECIPIENT",
+                },
+            )
+            assert r_r.status_code == 201
 
-    def login(username, password):
-        res = client.post("/api/v3/auth/login", json={"username": username, "password": password})
-        assert res.status_code == 200
-        return {"Authorization": f"Bearer {res.json()['access_token']}"}, res.json()["user"]["id"]
+            def login(username, password):
+                res = client.post("/api/v3/auth/login", json={"username": username, "password": password})
+                assert res.status_code == 200
+                return {"Authorization": f"Bearer {res.json()['access_token']}"}, res.json()["user"]["id"]
 
-    admin_hdr, admin_id = login("admin_g6", "AdminPass123!")
-    donor_hdr, donor_id = login("donor_g6", "DonorPass123!")
-    recip_hdr, recip_id = login("recip_g6", "RecipPass123!")
+            admin_hdr, admin_id = login("admin_g6", "AdminPass123!")
+            donor_hdr, donor_id = login("donor_g6", "DonorPass123!")
+            recip_hdr, recip_id = login("recip_g6", "RecipPass123!")
 
-    return {
-        "client": client,
-        "admin_hdr": admin_hdr,
-        "admin_id": admin_id,
-        "donor_hdr": donor_hdr,
-        "donor_id": donor_id,
-        "recip_hdr": recip_hdr,
-        "recip_id": recip_id,
-    }
+            yield {
+                "client": client,
+                "admin_hdr": admin_hdr,
+                "admin_id": admin_id,
+                "donor_hdr": donor_hdr,
+                "donor_id": donor_id,
+                "recip_hdr": recip_hdr,
+                "recip_id": recip_id,
+            }
+    finally:
+        configure_g6_services(review_service=prev_review_svc)
 
 
 def _seed_donation(
@@ -97,8 +128,8 @@ def _seed_donation(
             )
             line_ids.append(lid)
             if attach_images:
-                storage_key = f"uploads/dev/{form_id}_{lid}_r{revision}.png"
-                img_path = db_mod.DB_PATH.parent / storage_key
+                storage_key = f"dev/{form_id}_{lid}_r{revision}.png"
+                img_path = db_mod.DB_PATH.parent / "uploads" / storage_key
                 img_path.parent.mkdir(parents=True, exist_ok=True)
                 img_path.write_bytes(_MINIMAL_PNG)
                 digest = hashlib.sha256(_MINIMAL_PNG).hexdigest()

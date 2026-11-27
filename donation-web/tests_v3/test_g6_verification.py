@@ -5,8 +5,8 @@ from app.v3.contracts import AllocationLine, Demand, Proposal, Snapshot, Supply
 from app.v3.verification import (
     AllocationVerifier,
     VerificationError,
-    build_strict_run_config,
     build_compatibility_graph,
+    build_strict_run_config,
     compute_independent_metrics,
     parse_vn_date,
 )
@@ -18,9 +18,6 @@ def _strict_verify(
     pairs: list[tuple[int, int, int]],
     *,
     alpha: float | None = None,
-    batch_id: str = "batch-test",
-    empty_reason: str | None = None,
-    solver: dict | None = None,
     verifier: AllocationVerifier | None = None,
 ):
     proposal = Proposal(
@@ -42,22 +39,12 @@ def _strict_verify(
         lines=proposal.lines,
         metrics=computed.to_reported_dict(),
     )
-    if algorithm == "C" and solver is None and comp_pairs > 0:
-        solver = {
-            "name": "scipy-highs",
-            "version": "1.17.0",
-            "status": "OPTIMAL",
-            "tie_stages_optimal": True,
-            "bound": computed.J,
-            "gap": 0.0,
-        }
     cfg = build_strict_run_config(
         snap,
         algorithm=algorithm,
-        batch_id=batch_id,
         alpha=alpha,
-        solver=solver,
-        empty_reason=empty_reason,
+        min_expiry_days=0,
+        metrics=computed.to_reported_dict(),
     )
     return (verifier or AllocationVerifier()).verify_strict(snap, proposal, config=cfg)
 

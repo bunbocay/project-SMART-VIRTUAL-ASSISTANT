@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import datetime, timezone
 
@@ -5,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.v3.database as db_mod
+from app.v3.allocation_service import create_run, put_setting
 from app.v3.auth import create_admin
 from app.v3.catalog import BY_ID
 from app.v3.contracts import (
@@ -18,13 +20,24 @@ from app.v3.contracts import (
     RequestIn,
     RequestLineIn,
     ReviewIn,
+    RunIn,
     Snapshot,
     Supply,
 )
 from app.v3.database import get_db
-from app.v3.request_service import create_request, finalize_ai_assessment, prepare_submit
+from app.v3.request_service import (
+    create_request,
+    finalize_ai_assessment,
+    prepare_submit,
+    request_service as g4_request_service,
+)
 from app.v3.result_service import ResultError, ResultService, reconcile_database
-from app.v3.review_service import LocalRequestPortAdapter, ReviewError, ReviewService
+from app.v3.review_service import (
+    LocalInventoryPortAdapter,
+    LocalRequestPortAdapter,
+    ReviewError,
+    ReviewService,
+)
 from app.v3.snapshot import read_snapshot
 from app.v3.verification import (
     AllocationVerifier,
@@ -34,8 +47,6 @@ from app.v3.verification import (
     check_pair_compatibility,
     check_supply_safety,
     compute_independent_metrics,
-    compute_snapshot_hash,
-    compute_state_hash,
     parse_vn_date,
 )
 from main import app
@@ -47,37 +58,53 @@ from tests_v3.test_g6_allocation_handover import (
 from tests_v3.test_g6_reviews import _seed_donation, _seed_request
 
 
+def _rehash_config(cfg: dict) -> dict:
+    out = {k: v for k, v in cfg.items() if k != "config_hash"}
+    out["config_hash"] = _digest_canonical(out)
+    return out
+
+
 @pytest.fixture()
 def reg_env(tmp_path, monkeypatch):
     monkeypatch.setattr(db_mod, "DB_PATH", tmp_path / "test_g6_regression.db")
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("F6U_V3_UPLOAD_DIR", str(upload_dir))
+    try:
+        import app.v3.donation_media as media_mod
+
+        monkeypatch.setattr(media_mod, "UPLOAD_DIR", upload_dir)
+    except ImportError:
+        pass
+
     db_mod.initialize()
     create_admin("admin_reg", "Admin Reg", "AdminPass123!")
-    client = TestClient(app)
 
-    for uname, role in [("donor_reg", "DONOR"), ("recip_reg", "RECIPIENT")]:
-        r = client.post(
-            "/api/v3/auth/register",
-            json={"username": uname, "display_name": uname.title(), "password": "Password123!", "role": role},
-        )
-        assert r.status_code == 201
+    with TestClient(app) as client:
+        for uname, role in [("donor_reg", "DONOR"), ("recip_reg", "RECIPIENT")]:
+            r = client.post(
+                "/api/v3/auth/register",
+                json={"username": uname, "display_name": uname.title(), "password": "Password123!", "role": role},
+            )
+            assert r.status_code == 201
 
-    def login(username, password):
-        res = client.post("/api/v3/auth/login", json={"username": username, "password": password})
-        assert res.status_code == 200
-        return {"Authorization": f"Bearer {res.json()['access_token']}"}, res.json()["user"]["id"]
+        def login(username, password):
+            res = client.post("/api/v3/auth/login", json={"username": username, "password": password})
+            assert res.status_code == 200
+            return {"Authorization": f"Bearer {res.json()['access_token']}"}, res.json()["user"]["id"]
 
-    admin_hdr, admin_id = login("admin_reg", "AdminPass123!")
-    donor_hdr, donor_id = login("donor_reg", "Password123!")
-    recip_hdr, recip_id = login("recip_reg", "Password123!")
-    return {
-        "client": client,
-        "admin_hdr": admin_hdr,
-        "admin_id": admin_id,
-        "donor_hdr": donor_hdr,
-        "donor_id": donor_id,
-        "recip_hdr": recip_hdr,
-        "recip_id": recip_id,
-    }
+        admin_hdr, admin_id = login("admin_reg", "AdminPass123!")
+        donor_hdr, donor_id = login("donor_reg", "Password123!")
+        recip_hdr, recip_id = login("recip_reg", "Password123!")
+        yield {
+            "client": client,
+            "admin_hdr": admin_hdr,
+            "admin_id": admin_id,
+            "donor_hdr": donor_hdr,
+            "donor_id": donor_id,
+            "recip_hdr": recip_hdr,
+            "recip_id": recip_id,
+        }
 
 
 def test_t01_t02_t03_exact_token_hold_and_postcondition_rollback(reg_env):
@@ -280,6 +307,7 @@ def test_t08_t09_t10_t14_t15_t16_t18_t19_t20_strict_metadata_and_policy_guards(r
             "INSERT OR REPLACE INTO settings(key, value_json) "
             "VALUES('g5_policy_version', '\"g5-spec-1.0-rc1\"')"
         )
+        conn.execute("INSERT OR REPLACE INTO settings(key, value_json) VALUES('min_expiry_days', '7')")
 
     lot_id = _seed_approved_lot(env_d := reg_env["donor_id"], reg_env["admin_id"], quantity=5)
     rl1 = _seed_approved_demand(reg_env["recip_id"], reg_env["admin_id"], quantity=5, approved_at="2026-11-20T07:00:00Z")
@@ -305,28 +333,33 @@ def test_t08_t09_t10_t14_t15_t16_t18_t19_t20_strict_metadata_and_policy_guards(r
     assert "POLICY_A_MISMATCH" in res_t09.json()["detail"]
 
     # T20: Missing batch_id -> 422 MISSING_BATCH_ID
-    cfg_no_batch = build_strict_run_config(snap, algorithm="A", batch_id="tmp")
+    cfg_no_batch = build_strict_run_config(snap, algorithm="A", min_expiry_days=7)
     cfg_no_batch.pop("batch_id")
+    cfg_no_batch = _rehash_config(cfg_no_batch)
     r_no_batch = _seed_proposed_run(reg_env["admin_id"], [(lot_id, rl1, 5)], algorithm="A", config_override=cfg_no_batch, snapshot_override=snap)
     res_t20 = c.post(f"/api/v3/admin/allocation/runs/{r_no_batch}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
     assert res_t20.status_code == 422
     assert "MISSING_BATCH_ID" in res_t20.json()["detail"]
 
     # T19: Snapshot hash mismatch -> 422 SNAPSHOT_HASH_MISMATCH
-    cfg_bad_hash = build_strict_run_config(snap, algorithm="A", batch_id="b-hash")
+    cfg_bad_hash = build_strict_run_config(snap, algorithm="A", min_expiry_days=7)
     cfg_bad_hash["snapshot_hash"] = "0" * 64
+    cfg_bad_hash = _rehash_config(cfg_bad_hash)
     r_bad_hash = _seed_proposed_run(reg_env["admin_id"], [(lot_id, rl1, 5)], algorithm="A", config_override=cfg_bad_hash, snapshot_override=snap)
     res_t19 = c.post(f"/api/v3/admin/allocation/runs/{r_bad_hash}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
     assert res_t19.status_code == 422
     assert "SNAPSHOT_HASH_MISMATCH" in res_t19.json()["detail"]
 
     # T14: A with non-null alpha -> 422 ALPHA_NOT_ALLOWED; C missing alpha -> 422 MISSING_ALPHA
-    cfg_a_alpha = build_strict_run_config(snap, algorithm="A", batch_id="b-a-alpha")
+    cfg_a_alpha = build_strict_run_config(snap, algorithm="A", min_expiry_days=7)
     cfg_a_alpha["alpha"] = 0.5
+    cfg_a_alpha = _rehash_config(cfg_a_alpha)
     r_a_alpha = _seed_proposed_run(reg_env["admin_id"], [(lot_id, rl1, 5)], algorithm="A", config_override=cfg_a_alpha, snapshot_override=snap)
     assert c.post(f"/api/v3/admin/allocation/runs/{r_a_alpha}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"]).status_code == 422
 
-    cfg_c_no_alpha = build_strict_run_config(snap, algorithm="C", batch_id="b-c-no-a", alpha=None)
+    cfg_c_no_alpha = build_strict_run_config(snap, algorithm="C", alpha=0.5, min_expiry_days=7)
+    cfg_c_no_alpha["alpha"] = None
+    cfg_c_no_alpha = _rehash_config(cfg_c_no_alpha)
     r_c_no_a = _seed_proposed_run(reg_env["admin_id"], [(lot_id, rl1, 5)], algorithm="C", config_override=cfg_c_no_alpha, snapshot_override=snap)
     res_c_no_a = c.post(f"/api/v3/admin/allocation/runs/{r_c_no_a}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
     assert res_c_no_a.status_code == 422
@@ -338,19 +371,28 @@ def test_t08_t09_t10_t14_t15_t16_t18_t19_t20_strict_metadata_and_policy_guards(r
         [(lot_id, rl1, 5)],
         algorithm="C",
         alpha=0.5,
-        solver={"name": "scipy-highs", "version": "1.17.0", "status": "TIME_LIMIT", "tie_stages_optimal": True, "bound": 1.0, "gap": 0.0},
+        solver_override={"solver_status": "TIME_LIMIT"},
         snapshot_override=snap,
     )
     res_t16 = c.post(f"/api/v3/admin/allocation/runs/{r_c_timeout}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
     assert res_t16.status_code == 422
     assert "SOLVER_NOT_OPTIMAL" in res_t16.json()["detail"]
 
-    # T15: C forged E/F/J -> 422 TAMPERED_METRICS
+    # T15: C forged E/F/J in proposal.metrics (with valid solver config) -> 422 TAMPERED_METRICS
+    true_c_metrics = compute_independent_metrics(
+        snap,
+        Proposal(algorithm="C", lines=[AllocationLine(lot_id=lot_id, request_line_id=rl1, quantity=5)]),
+        compatible_pairs=1,
+        unmatched_line_count=0,
+        alpha=0.5,
+    ).to_reported_dict()
+    cfg_c_valid = build_strict_run_config(snap, algorithm="C", alpha=0.5, min_expiry_days=7, metrics=true_c_metrics)
     r_c_forged = _seed_proposed_run(
         reg_env["admin_id"],
         [(lot_id, rl1, 5)],
         algorithm="C",
         alpha=0.5,
+        config_override=cfg_c_valid,
         metrics_override={
             "E": 0.1,
             "F": 1.0,
@@ -370,7 +412,7 @@ def test_t08_t09_t10_t14_t15_t16_t18_t19_t20_strict_metadata_and_policy_guards(r
     assert res_t15.status_code == 422
     assert "TAMPERED_METRICS" in res_t15.json()["detail"]
 
-    # T18: Empty graph (no compatible edge) requires explicit empty_reason
+    # T18: Empty graph (no compatible edge) requires explicit matching reason
     snap_empty = Snapshot(
         as_of="2026-11-25T10:00:00Z",
         items=[Supply(lot_id=lot_id, item_type_id="NOTEBOOK", subtype="GRID", attributes={"pages": 100, "blank_pages": 100, "paper_size": "A5"}, condition="GOOD", expiry_date=None, quantity=5)],
@@ -381,12 +423,12 @@ def test_t08_t09_t10_t14_t15_t16_t18_t19_t20_strict_metadata_and_policy_guards(r
         lines=[],
         metrics=compute_independent_metrics(snap_empty, Proposal(algorithm="A", lines=[]), compatible_pairs=0, unmatched_line_count=1).to_reported_dict(),
     )
-    cfg_no_reason = build_strict_run_config(snap_empty, algorithm="A", batch_id="b-empty-1")
+    cfg_ok_empty = build_strict_run_config(snap_empty, algorithm="A", min_expiry_days=7)
+    cfg_bad_reason = _rehash_config(dict(cfg_ok_empty, reason="computed"))
     with pytest.raises(VerificationError) as e_empty:
-        AllocationVerifier().verify_strict(snap_empty, prop_empty, config=cfg_no_reason)
-    assert e_empty.value.code == "MISSING_EMPTY_REASON"
+        AllocationVerifier().verify_strict(snap_empty, prop_empty, config=cfg_bad_reason)
+    assert e_empty.value.code == "INVALID_RUN_REASON"
 
-    cfg_ok_empty = build_strict_run_config(snap_empty, algorithm="A", batch_id="b-empty-2", empty_reason="NO_COMPATIBLE_EDGES")
     m_empty = AllocationVerifier().verify_strict(snap_empty, prop_empty, config=cfg_ok_empty)
     assert m_empty.verification_level == "EMPTY_GRAPH_VERIFIED"
     assert env_d > 0
@@ -463,6 +505,7 @@ def test_t26_t27_t28_t33_strict_ports_fake_ledger_cancel_modes_and_mixed_closed(
             "INSERT OR REPLACE INTO settings(key, value_json) "
             "VALUES('g5_policy_version', '\"g5-spec-1.0-rc1\"')"
         )
+        conn.execute("INSERT OR REPLACE INTO settings(key, value_json) VALUES('min_expiry_days', '7')")
 
     lot_id = _seed_approved_lot(reg_env["donor_id"], reg_env["admin_id"], quantity=5)
     req_line_id = _seed_approved_demand(reg_env["recip_id"], reg_env["admin_id"], quantity=3, token_cost=2)
@@ -592,44 +635,33 @@ def test_r3_g5_real_metadata_formats_and_operator_tamper_guards(reg_env):
             "mean_line_fill": 0.5, "mean_request_fill": 0.5, "unmatched_line_count": 0.0,
         },
     )
-    state_02 = compute_state_hash(
+    cfg_02 = build_strict_run_config(
         snap_02,
-        policy_version="g5-spec-1.0-rc1",
+        algorithm="C",
+        alpha=0.2,
         min_expiry_days=7,
         active_item_ids=all_active,
+        metrics=prop_02.metrics,
+        solver_override={
+            "solver": "HiGHS via SciPy",
+            "solver_version": "1.17.0",
+            "solver_status": "OPTIMAL",
+            "objective_bound": 0.5599999999999999,
+            "mip_gap": 0.0,
+            "primary_objective": 0.5599999999999999,
+            "secondary_objective": 0.5,
+            "solve_stages": 5,
+            "tie_policy": "J,G,FIFO_LINE,PAIR_LEX",
+            "reason": "computed",
+            "stage_trace": [
+                {"bound": 0.5599999999999999, "gap": 0.0, "stage": "J", "value": 0.5599999999999999},
+                {"bound": 0.5, "gap": 0.0, "stage": "G", "value": 0.5},
+                {"bound": 2.0000002500000056, "gap": 0.0, "stage": "line:1", "value": 2.0},
+                {"bound": 2.0, "gap": 0.0, "stage": "line:2", "value": 2.0},
+                {"bound": 2.0, "gap": 0.0, "stage": "pair:1:1", "value": 2.0},
+            ],
+        },
     )
-    cfg_02 = {
-        "algorithm": "C",
-        "alpha": 0.2,
-        "policy_version": "g5-spec-1.0-rc1",
-        "matching_version": "g5-spec-1.0-rc1",
-        "objective_version": "g5-spec-1.0-rc1",
-        "batch_id": f"g5:{state_02}",
-        "state_hash": state_02,
-        "snapshot_hash": compute_snapshot_hash(snap_02),
-        "active_item_ids": all_active,
-        "attribute_operators": {"blank_pages": "gte", "capacity_l": "gte", "pages": "gte"},
-        "matching_rules": {"max_laptop_inches": "numeric_gte", "text": "normalized_eq", "water_resistance": "ordered_gte"},
-        "edge_count": 2,
-        "min_expiry_days": 7,
-        "solver": "HiGHS via SciPy",
-        "solver_version": "1.17.0",
-        "solver_status": "OPTIMAL",
-        "objective_bound": 0.5599999999999999,
-        "mip_gap": 0.0,
-        "primary_objective": 0.5599999999999999,
-        "secondary_objective": 0.5,
-        "solve_stages": 5,
-        "tie_policy": "J,G,FIFO_LINE,PAIR_LEX",
-        "reason": "computed",
-        "stage_trace": [
-            {"bound": 0.5599999999999999, "gap": 0.0, "stage": "J", "value": 0.5599999999999999},
-            {"bound": 0.5, "gap": 0.0, "stage": "G", "value": 0.5},
-            {"bound": 2.0000002500000056, "gap": 0.0, "stage": "line:1", "value": 2.0},
-            {"bound": 2.0, "gap": 0.0, "stage": "line:2", "value": 2.0},
-            {"bound": 2.0, "gap": 0.0, "stage": "pair:1:1", "value": 2.0},
-        ],
-    }
     m02 = AllocationVerifier().verify_strict(
         snap_02,
         prop_02,
@@ -640,13 +672,13 @@ def test_r3_g5_real_metadata_formats_and_operator_tamper_guards(reg_env):
     assert m02.verification_level == "ORACLE_PROVEN_OPTIMAL"
 
     # Tampered operator override must fail closed
-    cfg_bad_op = dict(cfg_02, attribute_operators={"pages": "eq"})
+    cfg_bad_op = _rehash_config(dict(cfg_02, attribute_operators={"pages": "eq"}))
     with pytest.raises(VerificationError) as e_op:
         AllocationVerifier().verify_strict(snap_02, prop_02, config=cfg_bad_op)
     assert e_op.value.code == "UNTRUSTED_OPERATOR_OVERRIDE"
 
     # Tampered edge_count must fail closed
-    cfg_bad_edges = dict(cfg_02, edge_count=99)
+    cfg_bad_edges = _rehash_config(dict(cfg_02, edge_count=99))
     with pytest.raises(VerificationError) as e_edge:
         AllocationVerifier().verify_strict(snap_02, prop_02, config=cfg_bad_edges)
     assert e_edge.value.code == "EDGE_COUNT_MISMATCH"
@@ -677,31 +709,14 @@ def test_r3_g5_real_metadata_formats_and_operator_tamper_guards(reg_env):
             "mean_line_fill": 0.0, "mean_request_fill": 0.0, "unmatched_line_count": 0.0,
         },
     )
-    state_empty = compute_state_hash(
+    cfg_empty = build_strict_run_config(
         snap_empty,
-        policy_version="g5-spec-1.0-rc1",
+        algorithm="C",
+        alpha=0.5,
         min_expiry_days=7,
         active_item_ids=all_active,
+        metrics=prop_empty.metrics,
     )
-    cfg_empty = {
-        "algorithm": "C",
-        "alpha": 0.5,
-        "policy_version": "g5-spec-1.0-rc1",
-        "batch_id": f"g5:{state_empty}",
-        "state_hash": state_empty,
-        "snapshot_hash": compute_snapshot_hash(snap_empty),
-        "active_item_ids": all_active,
-        "min_expiry_days": 7,
-        "attribute_operators": {"blank_pages": "gte", "capacity_l": "gte", "pages": "gte"},
-        "matching_rules": {"max_laptop_inches": "numeric_gte", "text": "normalized_eq", "water_resistance": "ordered_gte"},
-        "edge_count": 0,
-        "reason": "no_demand",
-        "solver": "HiGHS via SciPy",
-        "solver_status": "TRIVIAL",
-        "solver_version": "1.17.0",
-        "solve_stages": 0,
-        "stage_trace": [],
-    }
     m_empty = AllocationVerifier().verify_strict(snap_empty, prop_empty, config=cfg_empty)
     assert m_empty.verification_level == "EMPTY_GRAPH_VERIFIED"
 
@@ -716,15 +731,13 @@ def test_r3_g5_real_metadata_formats_and_operator_tamper_guards(reg_env):
         lines=[],
         metrics=compute_independent_metrics(snap_no_edge, Proposal(algorithm="A", lines=[]), compatible_pairs=0, unmatched_line_count=1).to_reported_dict(),
     )
-    cfg_empty_a = {
-        "algorithm": "A",
-        "policy_version": "g5-spec-1.0-rc1",
-        "batch_id": "empty-a-batch",
-        "snapshot_hash": compute_snapshot_hash(snap_no_edge),
-        "edge_count": 0,
-        "reason": "no_compatible_edge",
-        "solver_status": "HEURISTIC",
-    }
+    cfg_empty_a = build_strict_run_config(
+        snap_no_edge,
+        algorithm="A",
+        min_expiry_days=7,
+        active_item_ids=all_active,
+        metrics=prop_empty_a.metrics,
+    )
     m_empty_a = AllocationVerifier().verify_strict(snap_no_edge, prop_empty_a, config=cfg_empty_a)
     assert m_empty_a.verification_level == "EMPTY_GRAPH_VERIFIED"
 
@@ -846,9 +859,7 @@ def test_r4_all_seven_review_defenses_and_real_g4_cost_lock(reg_env):
 
     # 3. Tampered catalog_hash (with recomputed config_hash) -> 422 CATALOG_HASH_MISMATCH
     with get_db(write=True) as conn:
-        bad_cat = {k: v for k, v in orig_cfg.items() if k != "config_hash"}
-        bad_cat["catalog_hash"] = "1" * 64
-        bad_cat["config_hash"] = _digest_canonical(bad_cat)
+        bad_cat = _rehash_config(dict(orig_cfg, catalog_hash="1" * 64))
         conn.execute("UPDATE allocation_runs SET config_json = ? WHERE id = ?", (json.dumps(bad_cat), run_id))
     r_bad_cat = c.post(f"/api/v3/admin/allocation/runs/{run_id}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
     assert r_bad_cat.status_code == 422
@@ -856,9 +867,7 @@ def test_r4_all_seven_review_defenses_and_real_g4_cost_lock(reg_env):
 
     # 4. Tampered batch_id (with recomputed config_hash) -> 422 BATCH_ID_MISMATCH
     with get_db(write=True) as conn:
-        bad_batch = {k: v for k, v in orig_cfg.items() if k != "config_hash"}
-        bad_batch["batch_id"] = "g5:" + ("2" * 64)
-        bad_batch["config_hash"] = _digest_canonical(bad_batch)
+        bad_batch = _rehash_config(dict(orig_cfg, batch_id="g5:" + ("2" * 64)))
         conn.execute("UPDATE allocation_runs SET config_json = ? WHERE id = ?", (json.dumps(bad_batch), run_id))
     r_bad_batch = c.post(f"/api/v3/admin/allocation/runs/{run_id}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
     assert r_bad_batch.status_code == 422
@@ -887,7 +896,7 @@ def test_r4_all_seven_review_defenses_and_real_g4_cost_lock(reg_env):
     )
     with get_db() as conn:
         skey = conn.execute("SELECT storage_key FROM donation_images WHERE donation_line_id = ?", (dl_id,)).fetchone()[0]
-    (db_mod.DB_PATH.parent / skey).unlink()
+    (db_mod.DB_PATH.parent / "uploads" / skey).unlink()
 
     r_miss_img = c.post(
         f"/api/v3/admin/reviews/donations/{df_id}",
@@ -935,3 +944,216 @@ def test_r4_all_seven_review_defenses_and_real_g4_cost_lock(reg_env):
     assert r_gf.json()["status"] == "APPROVED"
     assert r_gf.json()["lines"][0]["token_cost"] == 2
     assert rl_id > 0
+
+
+def test_r5_all_six_blockers_provenance_catalog_images_and_default_g3_fail_closed(reg_env, tmp_path):
+    """Reproduce every Round-5 negative probe (R5-01..R5-06) plus genuine SCHEDULED/skipped-stage positive checks."""
+    c = reg_env["client"]
+    with get_db(write=True) as conn:
+        put_setting(conn, "policy_status", "ACTIVE")
+        put_setting(conn, "g5_policy_version", "g5-spec-1.0-rc1")
+        put_setting(conn, "min_expiry_days", 7)
+        put_setting(conn, "monthly_tokens", 100)
+        put_setting(conn, "family_caps", {})
+        put_setting(conn, "policy_version", 1)
+
+    lot_id = _seed_approved_lot(reg_env["donor_id"], reg_env["admin_id"], quantity=4)
+    rl_id = _seed_approved_demand(reg_env["recip_id"], reg_env["admin_id"], quantity=4, token_cost=1)
+
+    r_prop = c.post("/api/v3/allocation/runs", json={"algorithm": "C", "alpha": 0.5}, headers=reg_env["admin_hdr"])
+    assert r_prop.status_code == 201, r_prop.text
+    run_id = r_prop.json()["id"]
+    with get_db() as conn:
+        orig_cfg = json.loads(conn.execute("SELECT config_json FROM allocation_runs WHERE id = ?", (run_id,)).fetchone()[0])
+
+    def _set_cfg(cfg: dict, *, rehash: bool = True) -> None:
+        out = _rehash_config(cfg) if rehash else dict(cfg)
+        with get_db(write=True) as conn:
+            conn.execute("UPDATE allocation_runs SET config_json = ? WHERE id = ?", (json.dumps(out), run_id))
+
+    def _assert_rejected(expected_status: int) -> None:
+        res = c.post(f"/api/v3/admin/allocation/runs/{run_id}/decision", json={"decision": "APPROVED"}, headers=reg_env["admin_hdr"])
+        assert res.status_code == expected_status, f"Expected {expected_status}, got {res.status_code}: {res.text}"
+        with get_db() as conn:
+            assert conn.execute("SELECT count(*) FROM commitments").fetchone()[0] == 0
+
+    # --- R5-01: missing provenance fields & strip legacy bypass ---
+    _set_cfg({k: v for k, v in orig_cfg.items() if k != "config_hash"}, rehash=False)
+    _assert_rejected(422)
+
+    for drop_key in ("catalog_hash", "state_hash", "trigger_key", "active_item_ids", "catalog_context"):
+        mod = dict(orig_cfg)
+        mod.pop(drop_key, None)
+        _set_cfg(mod, rehash=True)
+        _assert_rejected(422)
+
+    stripped = {
+        k: v
+        for k, v in orig_cfg.items()
+        if k not in ("config_hash", "catalog_hash", "state_hash", "trigger_key", "catalog_context", "active_item_ids")
+    }
+    stripped["batch_id"] = "arbitrary"
+    _set_cfg(stripped, rehash=False)
+    _assert_rejected(422)
+
+    # Alias-only setting without g5_policy_version must fail closed (409)
+    _set_cfg(orig_cfg, rehash=False)
+    with get_db(write=True) as conn:
+        conn.execute("DELETE FROM settings WHERE key = 'g5_policy_version'")
+        put_setting(conn, "allocation_policy_version", "g5-spec-1.0-rc1")
+    _assert_rejected(409)
+    with get_db(write=True) as conn:
+        conn.execute("DELETE FROM settings WHERE key = 'allocation_policy_version'")
+        put_setting(conn, "g5_policy_version", "g5-spec-1.0-rc1")
+
+    # --- R5-02: trigger_key tampering on MANUAL run ---
+    for bad_tk in ("arbitrary", "schedule:garbage", "schedule:2026-11-27:09:00"):
+        _set_cfg(dict(orig_cfg, trigger_key=bad_tk), rehash=True)
+        _assert_rejected(422)
+
+    # --- R5-03: forged, duplicate, or proposal-contradicting stage_trace rejected ---
+    bad_trace = list(orig_cfg["stage_trace"]) + [{"stage": "invented", "value": 0.0, "gap": 0.0, "bound": 0.0}]
+    _set_cfg(dict(orig_cfg, stage_trace=bad_trace, solve_stages=len(bad_trace)), rehash=True)
+    _assert_rejected(422)
+
+    dup_trace = list(orig_cfg["stage_trace"])[:2] + [
+        {"stage": f"line:{rl_id}", "value": 4.0, "gap": 0.0, "bound": 4.0},
+        {"stage": f"line:{rl_id}", "value": 4.0, "gap": 0.0, "bound": 4.0},
+    ]
+    _set_cfg(dict(orig_cfg, stage_trace=dup_trace, solve_stages=len(dup_trace)), rehash=True)
+    _assert_rejected(422)
+
+    wrong_val_trace = list(orig_cfg["stage_trace"])[:2] + [
+        {"stage": f"line:{rl_id}", "value": 1.0, "gap": 0.0, "bound": 1.0},
+    ]
+    _set_cfg(dict(orig_cfg, stage_trace=wrong_val_trace, solve_stages=len(wrong_val_trace)), rehash=True)
+    _assert_rejected(422)
+
+    # --- R5-04: live catalog drift (definition_json, name, unit) & min_expiry_days drift ---
+    _set_cfg(orig_cfg, rehash=False)
+    with get_db() as conn:
+        orig_nb = dict(conn.execute("SELECT name, unit, definition_json FROM item_types WHERE id = 'NOTEBOOK'").fetchone())
+
+    for col, bad_val in (("definition_json", "{}"), ("name", "Changed"), ("unit", "changed")):
+        with get_db(write=True) as conn:
+            conn.execute(f"UPDATE item_types SET {col} = ? WHERE id = 'NOTEBOOK'", (bad_val,))
+        _assert_rejected(409)
+        with get_db(write=True) as conn:
+            conn.execute(
+                "UPDATE item_types SET name = ?, unit = ?, definition_json = ? WHERE id = 'NOTEBOOK'",
+                (orig_nb["name"], orig_nb["unit"], orig_nb["definition_json"]),
+            )
+
+    # Policy min_expiry_days drift -> 409 STALE_POLICY_EXPIRY
+    with get_db(write=True) as conn:
+        put_setting(conn, "min_expiry_days", 14)
+    _assert_rejected(409)
+    with get_db(write=True) as conn:
+        put_setting(conn, "min_expiry_days", 7)
+
+    # Genuine SCHEDULED run (with legitimate G5 skipped stages [J, G]) still approves even if schedule_local changes later
+    _seed_approved_lot(reg_env["donor_id"], reg_env["admin_id"], item_type_id="ERASER", subtype="GENERAL", quantity=2)
+    with get_db(write=True) as conn:
+        put_setting(conn, "schedule_local", "09:30")
+        put_setting(conn, "scheduled_algorithm", "C")
+        put_setting(conn, "g5_scheduled_alpha", 0.2)
+    sched_run = create_run(
+        RunIn(algorithm="C", alpha=0.2),
+        actor_id=None,
+        triggered_by="SCHEDULED",
+        now=datetime(2026, 11, 27, 2, 30, 0, tzinfo=timezone.utc),  # 09:30 VN
+    )
+    assert sched_run.id != run_id
+    with get_db(write=True) as conn:
+        put_setting(conn, "schedule_local", "18:00")
+    r_sched_ok = c.post(
+        f"/api/v3/admin/allocation/runs/{sched_run.id}/decision",
+        json={"decision": "APPROVED", "reason": "genuine scheduled"},
+        headers=reg_env["admin_hdr"],
+    )
+    assert r_sched_ok.status_code == 200, r_sched_ok.text
+    assert reconcile_database().ok is True
+
+    # --- R5-05: header-only PNG & outside-root absolute path rejected with 0 lots & no path leak ---
+    df_hdr, [dl_hdr] = _seed_donation(
+        reg_env["donor_id"],
+        lines=[{"item_type_id": "ERASER", "subtype": "GENERAL", "condition": "GOOD", "quantity": 2}],
+    )
+    with get_db(write=True) as conn:
+        skey = conn.execute("SELECT storage_key FROM donation_images WHERE donation_line_id = ?", (dl_hdr,)).fetchone()[0]
+        fake_png = b"\x89PNG\r\n\x1a\nnot an image"
+        (db_mod.DB_PATH.parent / "uploads" / skey).write_bytes(fake_png)
+        conn.execute(
+            "UPDATE donation_images SET byte_size = ?, sha256 = ? WHERE donation_line_id = ?",
+            (len(fake_png), hashlib.sha256(fake_png).hexdigest(), dl_hdr),
+        )
+    svc_with_g3 = ReviewService(inventory_service=LocalInventoryPortAdapter(), request_service=g4_request_service)
+    with pytest.raises(ReviewError) as exc_hdr:
+        svc_with_g3.review_donation(
+            df_hdr,
+            DonationReviewIn(
+                decision="APPROVED",
+                revision=1,
+                reason="header only",
+                lots=[LotIn(donation_line_id=dl_hdr, item_type_id="ERASER", subtype="GENERAL", attributes={}, quantity=2, condition="GOOD", expiry_date=None)],
+            ),
+            admin_id=reg_env["admin_id"],
+        )
+    assert exc_hdr.value.status_code == 422
+    assert exc_hdr.value.code == "CORRUPT_EVIDENCE_IMAGE"
+
+    # Absolute path outside trusted upload root must fail closed and never leak private path
+    outside_file = tmp_path / "secret_outside.png"
+    df_out, [dl_out] = _seed_donation(
+        reg_env["donor_id"],
+        lines=[{"item_type_id": "ERASER", "subtype": "GENERAL", "condition": "GOOD", "quantity": 1}],
+    )
+    with get_db(write=True) as conn:
+        row_img = conn.execute("SELECT storage_key FROM donation_images WHERE donation_line_id = ?", (dl_out,)).fetchone()
+        raw_valid = (db_mod.DB_PATH.parent / "uploads" / row_img["storage_key"]).read_bytes()
+        outside_file.write_bytes(raw_valid)
+        conn.execute("UPDATE donation_images SET storage_key = ? WHERE donation_line_id = ?", (str(outside_file), dl_out))
+    with pytest.raises(ReviewError) as exc_out:
+        svc_with_g3.review_donation(
+            df_out,
+            DonationReviewIn(
+                decision="APPROVED",
+                revision=1,
+                reason="outside root",
+                lots=[LotIn(donation_line_id=dl_out, item_type_id="ERASER", subtype="GENERAL", attributes={}, quantity=1, condition="GOOD", expiry_date=None)],
+            ),
+            admin_id=reg_env["admin_id"],
+        )
+    assert exc_out.value.status_code == 422
+    assert str(outside_file) not in exc_out.value.message
+
+    # --- R5-06: default ReviewService without real G3 fails closed (503, 0 lots) on APPROVED, still allows REJECTED ---
+    df_nog3, [dl_nog3] = _seed_donation(
+        reg_env["donor_id"],
+        lines=[{"item_type_id": "ERASER", "subtype": "GENERAL", "condition": "GOOD", "quantity": 2}],
+    )
+    svc_no_g3 = ReviewService(request_service=g4_request_service)
+    with pytest.raises(ReviewError) as exc_nog3:
+        svc_no_g3.review_donation(
+            df_nog3,
+            DonationReviewIn(
+                decision="APPROVED",
+                revision=1,
+                reason="no g3",
+                lots=[LotIn(donation_line_id=dl_nog3, item_type_id="ERASER", subtype="GENERAL", attributes={}, quantity=2, condition="GOOD", expiry_date=None)],
+            ),
+            admin_id=reg_env["admin_id"],
+        )
+    assert exc_nog3.value.status_code == 503
+    assert exc_nog3.value.code == "INVENTORY_SERVICE_UNAVAILABLE"
+    with get_db() as conn:
+        assert conn.execute("SELECT status FROM donation_forms WHERE id = ?", (df_nog3,)).fetchone()[0] == "PENDING_REVIEW"
+        assert conn.execute("SELECT count(*) FROM inventory_lots WHERE donation_line_id = ?", (dl_nog3,)).fetchone()[0] == 0
+
+    rej_out = svc_no_g3.review_donation(
+        df_nog3,
+        DonationReviewIn(decision="REJECTED", revision=1, reason="blurry photo", lots=[]),
+        admin_id=reg_env["admin_id"],
+    )
+    assert rej_out.status == "REJECTED"
+    assert lot_id > 0

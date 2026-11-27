@@ -1,3 +1,5 @@
+import importlib
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.v3.auth import require_role
@@ -16,13 +18,24 @@ from app.v3.request_service import request_service as g4_request_service
 from app.v3.result_service import CancelMode, ResultError, ResultService
 from app.v3.review_service import ReviewError, ReviewService
 
+try:
+    _g3_inventory_service = importlib.import_module("app.v3.inventory_service")
+except ImportError:
+    _g3_inventory_service = None
+
 router = APIRouter(prefix="/api/v3", tags=["G6 Admin & Results"])
 A = require_role("ADMIN")
 D = require_role("DONOR")
 R = require_role("RECIPIENT")
 
-_review_service = ReviewService(request_service=g4_request_service)
-_result_service = ResultService(request_service=g4_request_service, strict_ports=True)
+_review_service = ReviewService(
+    inventory_service=_g3_inventory_service,
+    request_service=g4_request_service,
+)
+_result_service = ResultService(
+    request_service=g4_request_service,
+    strict_ports=True,
+)
 
 
 def configure_g6_services(

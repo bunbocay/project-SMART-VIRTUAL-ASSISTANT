@@ -4,14 +4,16 @@ Pure deterministic checker: never writes to SQLite and never invokes the G5
 allocation engine. Provides:
   - ``verify(snapshot, proposal)``: protocol-compliant feasibility check.
   - ``verify_with_config(...)``: configurable check (feasibility + optional policy).
-  - ``verify_strict(...)``: fail-closed approval check with trusted metadata,
-    exact E/F/G/J metrics, independent A/B replay, and C solver + small oracle.
+  - ``verify_strict(...)``: fail-closed approval check requiring complete RC1
+    provenance metadata, exact E/F/G/J metrics, independent A/B replay, and
+    strict C solver trace + small exact oracle.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import math
+import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -31,24 +33,24 @@ GTE_NUMERIC_ATTRS = frozenset({"capacity_l", "pages", "blank_pages", "max_laptop
 WATER_RESISTANCE_RANK: dict[str, int] = {"NONE": 0, "RESISTANT": 1, "WATERPROOF": 2}
 FUNCTIONAL_SAFETY_FIELDS = frozenset({"straps_intact", "zipper_works", "closure_works", "strap_intact", "works"})
 
-CANONICAL_ATTRIBUTE_OPERATORS: dict[str, frozenset[str]] = {
-    "blank_pages": frozenset({"gte", ">=", "gte_num"}),
-    "capacity_l": frozenset({"gte", ">=", "gte_num"}),
-    "pages": frozenset({"gte", ">=", "gte_num"}),
-    "max_laptop_inches": frozenset({"gte", ">=", "gte_num", "numeric_gte"}),
-    "water_resistance": frozenset({"ordered_gte", "ordinal_water", "ordinal"}),
+EXPECTED_ATTRIBUTE_OPERATORS: dict[str, str] = {
+    "blank_pages": "gte",
+    "capacity_l": "gte",
+    "pages": "gte",
 }
-CANONICAL_MATCHING_RULES: dict[str, frozenset[str]] = {
-    "max_laptop_inches": frozenset({"numeric_gte", "gte", "gte_num"}),
-    "text": frozenset({"normalized_eq", "text_eq"}),
-    "water_resistance": frozenset({"ordered_gte", "ordinal_water"}),
+EXPECTED_MATCHING_RULES: dict[str, str] = {
+    "max_laptop_inches": "numeric_gte",
+    "text": "normalized_eq",
+    "water_resistance": "ordered_gte",
 }
 
-# Unified canonical policy registry & tolerances (G5/G6 Round 3 agreement)
+# Unified canonical policy registry & tolerances (G5/G6 RC1 contract)
 CANONICAL_POLICY_VERSION = "g5-spec-1.0-rc1"
 SUPPORTED_POLICY_VERSIONS = frozenset({CANONICAL_POLICY_VERSION})
+CANONICAL_TIE_POLICY = "J,G,FIFO_LINE,PAIR_LEX"
 METRIC_TOL = 1e-8
 BOUND_TOL = 1e-6
+TRACE_INT_TOL = 1e-4
 REQUIRED_METRICS_COMMON = (
     "E",
     "F",
@@ -62,6 +64,8 @@ REQUIRED_METRICS_COMMON = (
     "unmatched_line_count",
 )
 TRUSTED_SOLVER_NAMES = frozenset({"scipy-highs", "highs", "scipy.optimize.milp", "highs via scipy"})
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+SCHEDULE_TRIGGER_RE = re.compile(r"^schedule:(\d{4}-\d{2}-\d{2}):(\d{2}):(\d{2})$")
 
 
 class VerificationError(ValueError):
@@ -180,7 +184,7 @@ def compute_snapshot_hash(snapshot: Snapshot) -> str:
 
 
 def compute_snapshot_hash_raw_order(snapshot: Snapshot) -> str:
-    """Exact SHA-256 hash preserving snapshot list order (compatibility with G5 871fc37)."""
+    """Exact SHA-256 hash preserving snapshot list order (matches G5 producer)."""
     return _digest_canonical(snapshot.model_dump())
 
 
@@ -205,6 +209,27 @@ def compute_state_hash(
         "min_expiry_days": min_expiry_days,
     }
     return _digest_canonical({"state": d, "day": day_vn, "context": ctx_obj})
+
+
+def compute_manual_trigger_key(batch_id: str, algorithm: str, alpha: float | None) -> str:
+    """Canonical G5 MANUAL trigger_key = 'manual:' + digest([batch_id, algorithm, alpha])."""
+    return "manual:" + _digest_canonical([batch_id, algorithm, alpha])
+
+
+def is_valid_schedule_trigger_key(trigger_key: str) -> bool:
+    """Validate G5 SCHEDULED trigger_key format 'schedule:YYYY-MM-DD:HH:MM'."""
+    m = SCHEDULE_TRIGGER_RE.match(trigger_key)
+    if m is None:
+        return False
+    day_str, hh_str, mm_str = m.groups()
+    try:
+        parsed_day = date.fromisoformat(day_str)
+    except ValueError:
+        return False
+    if parsed_day.isoformat() != day_str:
+        return False
+    hh, mm = int(hh_str), int(mm_str)
+    return 0 <= hh <= 23 and 0 <= mm <= 59
 
 
 def _normalize_text(value: str) -> str:
@@ -233,53 +258,40 @@ def _utility_fraction(r: Fraction) -> Fraction:
     )
 
 
-def _validate_advisory_operators(cfg_ops: Any) -> None:
-    """Allow G5 to record the exact approved ADR06 operator map; reject any override."""
+def _validate_strict_operators(cfg_ops: Any) -> None:
+    """Require exact server-owned ADR06 attribute_operators map; reject missing or tampered keys."""
     if not isinstance(cfg_ops, Mapping):
         raise VerificationError("INVALID_CONFIG", "attribute_operators must be a JSON object")
-    for key, op in cfg_ops.items():
-        if key not in CANONICAL_ATTRIBUTE_OPERATORS:
+    if set(cfg_ops.keys()) != set(EXPECTED_ATTRIBUTE_OPERATORS.keys()):
+        raise VerificationError(
+            "UNTRUSTED_OPERATOR_OVERRIDE",
+            f"attribute_operators keys {sorted(cfg_ops.keys())} != required {sorted(EXPECTED_ATTRIBUTE_OPERATORS.keys())}",
+        )
+    for key, expected_op in EXPECTED_ATTRIBUTE_OPERATORS.items():
+        actual_op = cfg_ops.get(key)
+        if not isinstance(actual_op, str) or actual_op != expected_op:
             raise VerificationError(
                 "UNTRUSTED_OPERATOR_OVERRIDE",
-                f"Attribute operator override on {key!r} is not permitted by server-owned ADR06 rules",
-            )
-        if not isinstance(op, str) or op.strip().lower() not in CANONICAL_ATTRIBUTE_OPERATORS[key]:
-            raise VerificationError(
-                "UNTRUSTED_OPERATOR_OVERRIDE",
-                f"Attribute operator {key!r}={op!r} violates server-owned ADR06 rules",
+                f"attribute_operators[{key!r}]={actual_op!r} violates server-owned ADR06 rule {expected_op!r}",
             )
 
 
-def _validate_advisory_matching_rules(cfg_rules: Any) -> None:
-    """Allow G5 to record the exact approved ADR06 matching_rules; reject any override."""
+def _validate_strict_matching_rules(cfg_rules: Any) -> None:
+    """Require exact server-owned ADR06 matching_rules map; reject missing or tampered keys."""
     if not isinstance(cfg_rules, Mapping):
         raise VerificationError("INVALID_CONFIG", "matching_rules must be a JSON object")
-    for key, rule in cfg_rules.items():
-        if key not in CANONICAL_MATCHING_RULES:
+    if set(cfg_rules.keys()) != set(EXPECTED_MATCHING_RULES.keys()):
+        raise VerificationError(
+            "UNTRUSTED_OPERATOR_OVERRIDE",
+            f"matching_rules keys {sorted(cfg_rules.keys())} != required {sorted(EXPECTED_MATCHING_RULES.keys())}",
+        )
+    for key, expected_rule in EXPECTED_MATCHING_RULES.items():
+        actual_rule = cfg_rules.get(key)
+        if not isinstance(actual_rule, str) or actual_rule != expected_rule:
             raise VerificationError(
                 "UNTRUSTED_OPERATOR_OVERRIDE",
-                f"Unknown matching_rules key {key!r} is not permitted",
+                f"matching_rules[{key!r}]={actual_rule!r} violates server-owned ADR06 rule {expected_rule!r}",
             )
-        if not isinstance(rule, str) or rule.strip().lower() not in CANONICAL_MATCHING_RULES[key]:
-            raise VerificationError(
-                "UNTRUSTED_OPERATOR_OVERRIDE",
-                f"matching_rules {key!r}={rule!r} violates server-owned ADR06 rules",
-            )
-
-
-def _normalize_empty_reason(config: Mapping[str, Any]) -> str | None:
-    """Accept canonical ``empty_reason`` or G5's ``reason`` field for empty graphs."""
-    raw = config.get("empty_reason")
-    if raw is None:
-        raw = config.get("reason")
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    norm = raw.strip().upper()
-    if norm == "NO_DEMAND":
-        return "NO_DEMAND"
-    if norm in ("NO_COMPATIBLE_EDGES", "NO_COMPATIBLE_EDGE", "NO_EDGES"):
-        return "NO_COMPATIBLE_EDGES"
-    return norm
 
 
 def validate_snapshot_structure(
@@ -931,28 +943,107 @@ def build_strict_run_config(
     snapshot: Snapshot,
     *,
     algorithm: str,
-    batch_id: str,
     policy_version: str = CANONICAL_POLICY_VERSION,
     alpha: float | None = None,
-    min_expiry_days: int = 0,
-    solver: dict[str, Any] | None = None,
-    empty_reason: str | None = None,
+    min_expiry_days: int = 7,
+    active_item_ids: Iterable[str] | None = None,
+    metrics: Mapping[str, float] | None = None,
+    triggered_by: str = "MANUAL",
+    schedule_trigger_key: str | None = None,
+    solver_override: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Helper for building canonical trusted run metadata matching g5-spec-1.0-rc1."""
-    cfg: dict[str, Any] = {
+    """Build complete canonical G5 RC1 provenance config (for test fixtures; no production bypass)."""
+    active_list = sorted(BY_ID if active_item_ids is None else active_item_ids)
+    active_set = frozenset(active_list)
+    cat_hash = compute_catalog_hash()
+    state = compute_state_hash(
+        snapshot,
+        policy_version=policy_version,
+        min_expiry_days=min_expiry_days,
+        active_item_ids=active_list,
+        catalog_hash=cat_hash,
+    )
+    batch_id = f"g5:{state}"
+    if triggered_by == "SCHEDULED":
+        trigger_key = schedule_trigger_key or "schedule:2026-11-25:17:00"
+    else:
+        trigger_key = compute_manual_trigger_key(batch_id, algorithm, alpha)
+
+    lots_for_line, _ = build_compatibility_graph(
+        snapshot,
+        parse_vn_date(snapshot.as_of),
+        min_expiry_days=min_expiry_days,
+        active_item_types=active_set,
+    )
+    edge_count = sum(len(v) for v in lots_for_line.values())
+    reason = "no_demand" if not snapshot.requests else ("no_compatible_edge" if edge_count == 0 else "computed")
+
+    meta: dict[str, Any] = {
         "algorithm": algorithm,
+        "alpha": alpha,
         "policy_version": policy_version,
-        "batch_id": batch_id,
-        "snapshot_hash": compute_snapshot_hash(snapshot),
+        "matching_version": policy_version,
+        "objective_version": policy_version,
+        "catalog_hash": cat_hash,
+        "catalog_context": json.loads(_canonical_json(BY_ID)),
+        "active_item_ids": active_list,
         "min_expiry_days": min_expiry_days,
+        "batch_id": batch_id,
+        "state_hash": state,
+        "snapshot_hash": compute_snapshot_hash_raw_order(snapshot),
+        "trigger_key": trigger_key,
+        "tie_policy": CANONICAL_TIE_POLICY,
+        "attribute_operators": dict(EXPECTED_ATTRIBUTE_OPERATORS),
+        "matching_rules": dict(EXPECTED_MATCHING_RULES),
+        "edge_count": edge_count,
+        "reason": reason,
+        "runtime_seconds": 0.001,
     }
-    if algorithm == "C":
-        cfg["alpha"] = alpha
-        if solver is not None:
-            cfg["solver"] = solver
-    if empty_reason is not None:
-        cfg["empty_reason"] = empty_reason
-    return cfg
+
+    if algorithm in ("A", "B"):
+        meta["solver_status"] = "HEURISTIC"
+    elif edge_count == 0:
+        meta.update(
+            solver="HiGHS via SciPy",
+            solver_version="1.17.0",
+            solver_status="TRIVIAL",
+            mip_gap=0.0,
+            objective_bound=0.0,
+            solve_stages=0,
+            stage_trace=[],
+        )
+    else:
+        j_val = float(metrics["J"]) if metrics and "J" in metrics else 0.0
+        g_val = float(metrics["G"]) if metrics and "G" in metrics else 0.0
+        meta.update(
+            solver="HiGHS via SciPy",
+            solver_version="1.17.0",
+            solver_status="OPTIMAL",
+            mip_gap=0.0,
+            objective_bound=j_val,
+            primary_objective=j_val,
+            secondary_objective=g_val,
+            solve_stages=2,
+            stage_trace=[
+                {"stage": "J", "value": j_val, "gap": 0.0, "bound": j_val},
+                {"stage": "G", "value": g_val, "gap": 0.0, "bound": g_val},
+            ],
+            objective_tolerance=1e-8,
+            integrality_tolerance=1e-6,
+        )
+
+    if solver_override:
+        meta.update(solver_override)
+
+    meta["config_hash"] = _digest_canonical(meta)
+    return meta
+
+
+def _parse_strict_positive_int(raw: str) -> int | None:
+    if not raw or not raw.isdigit():
+        return None
+    val = int(raw)
+    return val if str(val) == raw and val > 0 else None
 
 
 class AllocationVerifier:
@@ -985,8 +1076,9 @@ class AllocationVerifier:
         *,
         active_policy_version: str | None = None,
         active_item_types: frozenset[str] | None = None,
+        triggered_by: str | None = None,
     ) -> IndependentMetrics:
-        """Fail-closed policy & metadata verification required before approving any run."""
+        """Fail-closed policy & full RC1 provenance verification required before approving any run."""
         return self.verify_with_config(
             snapshot,
             proposal,
@@ -994,6 +1086,7 @@ class AllocationVerifier:
             strict=True,
             active_policy_version=active_policy_version,
             active_item_types=active_item_types,
+            triggered_by=triggered_by,
         )
 
     def verify_with_config(
@@ -1005,8 +1098,9 @@ class AllocationVerifier:
         strict: bool = False,
         active_policy_version: str | None = None,
         active_item_types: frozenset[str] | None = None,
+        triggered_by: str | None = None,
     ) -> IndependentMetrics:
-        """Verify snapshot structure, hard gate feasibility, metrics, and (when strict/policy set) A/B/C policy."""
+        """Verify snapshot structure, hard gate feasibility, metrics, and (when strict/policy set) full RC1 provenance."""
         _, as_of_vn_date, supply_by_id, demand_by_id, demand_approved_utc = validate_snapshot_structure(
             snapshot,
             active_item_types=active_item_types,
@@ -1014,6 +1108,7 @@ class AllocationVerifier:
 
         effective_min_expiry = self.min_expiry_days
         effective_ops = dict(self.attribute_operators)
+        effective_active_types = active_item_types
         policy_version: str | None = None
         alpha_f: float | None = None
 
@@ -1024,6 +1119,7 @@ class AllocationVerifier:
             if not isinstance(config, Mapping):
                 raise VerificationError("INVALID_CONFIG", "Run config must be a JSON object")
 
+            # 1. Algorithm & alpha
             cfg_algo = config.get("algorithm")
             if strict and cfg_algo is None:
                 raise VerificationError("INVALID_CONFIG", "Run config must specify algorithm")
@@ -1048,12 +1144,7 @@ class AllocationVerifier:
             elif strict and proposal.algorithm == "C":
                 raise VerificationError("MISSING_ALPHA", "Algorithm C requires finite alpha in [0, 1]")
 
-            if "min_expiry_days" in config and config["min_expiry_days"] is not None:
-                cfg_expiry = config["min_expiry_days"]
-                if type(cfg_expiry) is not int or cfg_expiry < 0:
-                    raise VerificationError("INVALID_CONFIG", f"Invalid min_expiry_days: {cfg_expiry!r}")
-                effective_min_expiry = max(effective_min_expiry, cfg_expiry)
-
+            # 2. Policy version
             if "policy_version" in config and config["policy_version"] is not None:
                 pv = config["policy_version"]
                 if not isinstance(pv, str) or not pv.strip():
@@ -1078,19 +1169,101 @@ class AllocationVerifier:
             elif strict:
                 raise VerificationError("MISSING_POLICY_VERSION", "Strict approval requires policy_version")
 
+            # 3. min_expiry_days
+            if "min_expiry_days" in config and config["min_expiry_days"] is not None:
+                cfg_expiry = config["min_expiry_days"]
+                if type(cfg_expiry) is not int or not (0 <= cfg_expiry <= 36500):
+                    raise VerificationError("INVALID_CONFIG", f"Invalid min_expiry_days: {cfg_expiry!r}")
+                effective_min_expiry = max(effective_min_expiry, cfg_expiry)
+            elif strict:
+                raise VerificationError("MISSING_MIN_EXPIRY_DAYS", "Strict approval requires integer min_expiry_days")
+
+            # 4. Unconditional fail-closed RC1 provenance verification (R5-01 & R5-02)
             if strict:
+                assert policy_version is not None
+
+                # 4a. config_hash MUST be present and match canonical digest of all other fields
+                cfg_hash = config.get("config_hash")
+                if not isinstance(cfg_hash, str) or not HEX64_RE.match(cfg_hash):
+                    raise VerificationError("MISSING_CONFIG_HASH", "Run config_hash is missing or malformed")
+                meta_without_hash = {k: v for k, v in config.items() if k != "config_hash"}
+                try:
+                    expected_cfg_hash = _digest_canonical(meta_without_hash)
+                except (TypeError, ValueError) as exc:
+                    raise VerificationError("CONFIG_HASH_MISMATCH", f"Non-canonical config_json: {exc}") from exc
+                if cfg_hash != expected_cfg_hash:
+                    raise VerificationError(
+                        "CONFIG_HASH_MISMATCH",
+                        "Run config_hash does not match persisted config_json contents",
+                    )
+
+                # 4b. matching_version, objective_version, tie_policy
                 for sub_ver_key in ("matching_version", "objective_version"):
-                    if sub_ver_key in config and config[sub_ver_key] is not None:
-                        if config[sub_ver_key] != policy_version:
-                            raise VerificationError(
-                                "POLICY_VERSION_MISMATCH",
-                                f"{sub_ver_key}={config[sub_ver_key]!r} != policy_version={policy_version!r}",
-                            )
+                    sub_ver = config.get(sub_ver_key)
+                    if sub_ver != policy_version:
+                        raise VerificationError(
+                            "POLICY_VERSION_MISMATCH",
+                            f"{sub_ver_key}={sub_ver!r} != policy_version={policy_version!r}",
+                        )
+                if config.get("tie_policy") != CANONICAL_TIE_POLICY:
+                    raise VerificationError(
+                        "INVALID_TIE_POLICY",
+                        f"tie_policy must be {CANONICAL_TIE_POLICY!r}, got {config.get('tie_policy')!r}",
+                    )
 
-                batch_id = config.get("batch_id")
-                if not isinstance(batch_id, str) or not batch_id.strip():
-                    raise VerificationError("MISSING_BATCH_ID", "Strict approval requires non-empty string batch_id")
+                # 4c. Server-owned ADR06 operators & matching_rules MUST be present and exact
+                if "attribute_operators" not in config:
+                    raise VerificationError("MISSING_ATTRIBUTE_OPERATORS", "Run config missing attribute_operators")
+                _validate_strict_operators(config["attribute_operators"])
+                if "matching_rules" not in config:
+                    raise VerificationError("MISSING_MATCHING_RULES", "Run config missing matching_rules")
+                _validate_strict_matching_rules(config["matching_rules"])
 
+                # 4d. catalog_hash & catalog_context MUST be present and match BY_ID
+                expected_cat_hash = compute_catalog_hash()
+                cat_hash = config.get("catalog_hash")
+                if not isinstance(cat_hash, str) or not HEX64_RE.match(cat_hash):
+                    raise VerificationError("MISSING_CATALOG_HASH", "Run catalog_hash is missing or malformed")
+                if cat_hash != expected_cat_hash:
+                    raise VerificationError(
+                        "CATALOG_HASH_MISMATCH",
+                        "Run catalog_hash does not match canonical server catalog",
+                    )
+
+                cat_ctx = config.get("catalog_context")
+                if not isinstance(cat_ctx, Mapping):
+                    raise VerificationError("MISSING_CATALOG_CONTEXT", "Run catalog_context is missing or not an object")
+                try:
+                    cat_ctx_hash = _digest_canonical(cat_ctx)
+                except (TypeError, ValueError) as exc:
+                    raise VerificationError("CATALOG_CONTEXT_MISMATCH", f"Non-canonical catalog_context: {exc}") from exc
+                if cat_ctx_hash != expected_cat_hash:
+                    raise VerificationError(
+                        "CATALOG_CONTEXT_MISMATCH",
+                        "Run catalog_context does not match canonical server catalog",
+                    )
+
+                # 4e. active_item_ids MUST be present, valid subset of BY_ID, no duplicates, and match live DB
+                cfg_active = config.get("active_item_ids")
+                if (
+                    not isinstance(cfg_active, list)
+                    or not all(isinstance(x, str) for x in cfg_active)
+                    or len(set(cfg_active)) != len(cfg_active)
+                    or not (set(cfg_active) <= set(BY_ID.keys()))
+                ):
+                    raise VerificationError(
+                        "MISSING_ACTIVE_ITEM_IDS",
+                        "Run config active_item_ids is missing, contains duplicates, or has unknown item types",
+                    )
+                cfg_active_set = frozenset(cfg_active)
+                if active_item_types is not None and cfg_active_set != active_item_types:
+                    raise VerificationError(
+                        "CATALOG_ACTIVE_MISMATCH",
+                        "Run active_item_ids does not match current active catalog",
+                    )
+                effective_active_types = cfg_active_set
+
+                # 4f. snapshot_hash MUST be present and match persisted snapshot
                 snap_hash = config.get("snapshot_hash")
                 canonical_hash = compute_snapshot_hash(snapshot)
                 raw_order_hash = compute_snapshot_hash_raw_order(snapshot)
@@ -1100,104 +1273,65 @@ class AllocationVerifier:
                         "Run config snapshot_hash is missing or does not match persisted snapshot",
                     )
 
-                if "active_item_ids" in config and config["active_item_ids"] is not None:
-                    cfg_active = config["active_item_ids"]
-                    if not isinstance(cfg_active, list) or not all(isinstance(x, str) for x in cfg_active):
-                        raise VerificationError("INVALID_CONFIG", "active_item_ids must be a list of strings")
-                    if active_item_types is not None and frozenset(cfg_active) != active_item_types:
-                        raise VerificationError(
-                            "CATALOG_ACTIVE_MISMATCH",
-                            "Run active_item_ids does not match current active catalog",
-                        )
-
-                # Tamper-evident provenance verification (config_hash, catalog_hash, catalog_context, state_hash, batch_id)
-                expected_cat_hash = compute_catalog_hash()
-                if "config_hash" in config:
-                    cfg_hash = config.get("config_hash")
-                    if not isinstance(cfg_hash, str) or len(cfg_hash) != 64:
-                        raise VerificationError("CONFIG_HASH_MISMATCH", "Run config_hash is missing or malformed")
-                    meta_without_hash = {k: v for k, v in config.items() if k != "config_hash"}
-                    try:
-                        expected_cfg_hash = _digest_canonical(meta_without_hash)
-                    except (TypeError, ValueError) as exc:
-                        raise VerificationError("CONFIG_HASH_MISMATCH", f"Non-canonical config_json: {exc}") from exc
-                    if cfg_hash != expected_cfg_hash:
-                        raise VerificationError(
-                            "CONFIG_HASH_MISMATCH",
-                            "Run config_hash does not match persisted config_json contents",
-                        )
-
-                if "catalog_hash" in config:
-                    cat_hash = config.get("catalog_hash")
-                    if not isinstance(cat_hash, str) or cat_hash != expected_cat_hash:
-                        raise VerificationError(
-                            "CATALOG_HASH_MISMATCH",
-                            "Run catalog_hash does not match canonical server catalog",
-                        )
-
-                if "catalog_context" in config and config["catalog_context"] is not None:
-                    if not isinstance(config["catalog_context"], Mapping):
-                        raise VerificationError("CATALOG_CONTEXT_MISMATCH", "catalog_context must be a JSON object")
-                    if _digest_canonical(config["catalog_context"]) != expected_cat_hash:
-                        raise VerificationError(
-                            "CATALOG_CONTEXT_MISMATCH",
-                            "Run catalog_context does not match canonical server catalog",
-                        )
-
-                is_g5_provenance = (
-                    "state_hash" in config
-                    or "config_hash" in config
-                    or "catalog_hash" in config
-                    or "trigger_key" in config
-                    or batch_id.startswith("g5:")
+                # 4g. state_hash & batch_id MUST be present and match canonical state digest
+                expected_state = compute_state_hash(
+                    snapshot,
+                    policy_version=policy_version,
+                    min_expiry_days=config["min_expiry_days"],
+                    active_item_ids=cfg_active,
+                    catalog_hash=expected_cat_hash,
                 )
-                if is_g5_provenance:
-                    assert policy_version is not None
-                    ctx_active_ids = (
-                        config["active_item_ids"]
-                        if "active_item_ids" in config and config["active_item_ids"] is not None
-                        else (sorted(active_item_types) if active_item_types is not None else sorted(BY_ID))
+                run_state = config.get("state_hash")
+                if not isinstance(run_state, str) or not HEX64_RE.match(run_state):
+                    raise VerificationError("MISSING_STATE_HASH", "Run state_hash is missing or malformed")
+                if run_state != expected_state:
+                    raise VerificationError(
+                        "STATE_HASH_MISMATCH",
+                        "Run state_hash does not match snapshot and policy context",
                     )
-                    ctx_min_exp = config.get("min_expiry_days")
-                    if type(ctx_min_exp) is not int or ctx_min_exp < 0:
-                        raise VerificationError(
-                            "INVALID_CONFIG",
-                            "G5 provenance run requires non-negative integer min_expiry_days",
-                        )
-                    expected_state = compute_state_hash(
-                        snapshot,
-                        policy_version=policy_version,
-                        min_expiry_days=ctx_min_exp,
-                        active_item_ids=ctx_active_ids,
-                        catalog_hash=expected_cat_hash,
-                    )
-                    if "state_hash" in config:
-                        if not isinstance(config.get("state_hash"), str) or config["state_hash"] != expected_state:
-                            raise VerificationError(
-                                "STATE_HASH_MISMATCH",
-                                "Run state_hash does not match snapshot and policy context",
-                            )
-                    expected_batch = f"g5:{expected_state}"
-                    if batch_id != expected_batch:
-                        raise VerificationError(
-                            "BATCH_ID_MISMATCH",
-                            f"Run batch_id {batch_id!r} does not match canonical state batch {expected_batch!r}",
-                        )
-                    trigger_key = config.get("trigger_key")
-                    if isinstance(trigger_key, str) and trigger_key.startswith("manual:"):
-                        expected_tk = "manual:" + _digest_canonical(
-                            [expected_batch, proposal.algorithm, config.get("alpha")]
-                        )
-                        if trigger_key != expected_tk:
-                            raise VerificationError(
-                                "TRIGGER_KEY_MISMATCH",
-                                "Run trigger_key does not match batch_id, algorithm, and alpha",
-                            )
 
-                if "attribute_operators" in config and config["attribute_operators"] is not None:
-                    _validate_advisory_operators(config["attribute_operators"])
-                if "matching_rules" in config and config["matching_rules"] is not None:
-                    _validate_advisory_matching_rules(config["matching_rules"])
+                expected_batch = f"g5:{expected_state}"
+                batch_id = config.get("batch_id")
+                if not isinstance(batch_id, str) or not batch_id.strip():
+                    raise VerificationError("MISSING_BATCH_ID", "Strict approval requires non-empty batch_id")
+                if batch_id != expected_batch:
+                    raise VerificationError(
+                        "BATCH_ID_MISMATCH",
+                        f"Run batch_id {batch_id!r} does not match canonical state batch {expected_batch!r}",
+                    )
+
+                # 4h. trigger_key MUST be present and match triggered_by (R5-02)
+                trigger_key = config.get("trigger_key")
+                if not isinstance(trigger_key, str) or not trigger_key.strip():
+                    raise VerificationError("MISSING_TRIGGER_KEY", "Strict approval requires non-empty trigger_key")
+                expected_manual_key = compute_manual_trigger_key(expected_batch, proposal.algorithm, config.get("alpha"))
+                if triggered_by == "MANUAL":
+                    if trigger_key != expected_manual_key:
+                        raise VerificationError(
+                            "TRIGGER_KEY_MISMATCH",
+                            "MANUAL run trigger_key does not match canonical manual:<digest(batch, algorithm, alpha)>",
+                        )
+                elif triggered_by == "SCHEDULED":
+                    if not is_valid_schedule_trigger_key(trigger_key):
+                        raise VerificationError(
+                            "TRIGGER_KEY_MISMATCH",
+                            f"SCHEDULED run trigger_key {trigger_key!r} does not match schedule:YYYY-MM-DD:HH:MM",
+                        )
+                elif triggered_by is None:
+                    if trigger_key != expected_manual_key and not is_valid_schedule_trigger_key(trigger_key):
+                        raise VerificationError(
+                            "TRIGGER_KEY_MISMATCH",
+                            f"Run trigger_key {trigger_key!r} is neither a valid MANUAL digest nor a SCHEDULED slot key",
+                        )
+                else:
+                    raise VerificationError("INVALID_TRIGGER", f"Unsupported triggered_by value {triggered_by!r}")
+
+                # 4i. Optional runtime_seconds sanity check if present
+                if "runtime_seconds" in config:
+                    rt = config["runtime_seconds"]
+                    if isinstance(rt, bool) or not isinstance(rt, (int, float)) or not math.isfinite(float(rt)) or float(rt) < 0.0:
+                        raise VerificationError("INVALID_CONFIG", f"Invalid runtime_seconds: {rt!r}")
+
             elif "attribute_operators" in config and config["attribute_operators"] is not None:
                 cfg_ops = config["attribute_operators"]
                 if not isinstance(cfg_ops, Mapping):
@@ -1250,7 +1384,7 @@ class AllocationVerifier:
                 as_of_vn_date,
                 min_expiry_days=effective_min_expiry,
                 attribute_operators=effective_ops,
-                active_item_types=active_item_types,
+                active_item_types=effective_active_types,
             )
 
             used_supply[line.lot_id] = used_supply.get(line.lot_id, 0) + line.quantity
@@ -1277,17 +1411,33 @@ class AllocationVerifier:
             as_of_vn_date,
             min_expiry_days=effective_min_expiry,
             attribute_operators=effective_ops,
-            active_item_types=active_item_types,
+            active_item_types=effective_active_types,
         )
         compatible_pairs = sum(len(v) for v in lots_for_line.values())
         unmatched_line_count = sum(1 for v in lots_for_line.values() if not v)
 
-        if strict and config is not None and config.get("edge_count") is not None:
-            if type(config["edge_count"]) is not int or config["edge_count"] != compatible_pairs:
+        if strict and config is not None:
+            # edge_count, reason, solver_status MUST be present and exact
+            edge_cnt = config.get("edge_count")
+            if type(edge_cnt) is not int or edge_cnt != compatible_pairs:
                 raise VerificationError(
                     "EDGE_COUNT_MISMATCH",
-                    f"Reported edge_count={config['edge_count']!r} != actual {compatible_pairs}",
+                    f"Reported edge_count={edge_cnt!r} != actual {compatible_pairs}",
                 )
+            expected_reason = "no_demand" if not snapshot.requests else ("no_compatible_edge" if compatible_pairs == 0 else "computed")
+            if config.get("reason") != expected_reason:
+                raise VerificationError(
+                    "INVALID_RUN_REASON",
+                    f"Expected reason={expected_reason!r}, got {config.get('reason')!r}",
+                )
+            if proposal.algorithm in ("A", "B"):
+                if config.get("solver_status") != "HEURISTIC":
+                    raise VerificationError(
+                        "INVALID_SOLVER_STATUS",
+                        f"Algorithm {proposal.algorithm} requires solver_status='HEURISTIC', got {config.get('solver_status')!r}",
+                    )
+            elif compatible_pairs == 0:
+                self._validate_c_empty_solver_metadata(config)
 
         verification_level = "FEASIBILITY_ONLY"
         run_policy_check = strict or (policy_version in SUPPORTED_POLICY_VERSIONS)
@@ -1296,25 +1446,6 @@ class AllocationVerifier:
             if compatible_pairs == 0:
                 if proposal_pair_map:
                     raise VerificationError("INVALID_NON_EMPTY_PROPOSAL", "Proposal must be empty when no compatible edges exist")
-                if strict:
-                    expected_reason = "NO_DEMAND" if not snapshot.requests else "NO_COMPATIBLE_EDGES"
-                    empty_reason = _normalize_empty_reason(config or {})
-                    if empty_reason != expected_reason:
-                        raise VerificationError(
-                            "MISSING_EMPTY_REASON",
-                            f"Empty graph proposal must specify empty_reason/reason={expected_reason!r}, got {empty_reason!r}",
-                        )
-                    if config and config.get("solver_status") is not None:
-                        allowed_empty_statuses = (
-                            ("TRIVIAL", "NOT_RUN", "HEURISTIC")
-                            if proposal.algorithm in ("A", "B")
-                            else ("TRIVIAL", "NOT_RUN", "OPTIMAL")
-                        )
-                        if config["solver_status"] not in allowed_empty_statuses:
-                            raise VerificationError(
-                                "SOLVER_NOT_OPTIMAL",
-                                f"Invalid solver_status {config['solver_status']!r} for empty {proposal.algorithm} graph",
-                            )
                 verification_level = "EMPTY_GRAPH_VERIFIED"
             elif proposal.algorithm == "A":
                 expected_map = replay_algorithm_a(snapshot, demand_approved_utc, lots_for_line)
@@ -1372,117 +1503,215 @@ class AllocationVerifier:
         return metrics
 
     @staticmethod
-    def _validate_c_solver_metadata(config: Mapping[str, Any], recomputed: IndependentMetrics) -> None:
-        """Strictly validate Algorithm C solver metadata (both nested object and G5 flat format)."""
-        assert recomputed.J is not None
-        solver_field = config.get("solver")
-
-        if isinstance(solver_field, Mapping):
-            solver_name = solver_field.get("name")
-            solver_ver = solver_field.get("version")
-            solver_status = solver_field.get("status")
-            bound = solver_field.get("bound")
-            gap = solver_field.get("gap")
-            tie_stages_optimal = solver_field.get("tie_stages_optimal")
-            stage_trace = solver_field.get("stage_trace")
-        elif isinstance(solver_field, str):
-            solver_name = solver_field
-            solver_ver = config.get("solver_version")
-            solver_status = config.get("solver_status")
-            bound = config.get("objective_bound")
-            gap = config.get("mip_gap")
-            stage_trace = config.get("stage_trace")
-            solve_stages = config.get("solve_stages")
-
-            if "tie_policy" in config and config["tie_policy"] != "J,G,FIFO_LINE,PAIR_LEX":
-                raise VerificationError(
-                    "INVALID_TIE_POLICY",
-                    f"Unsupported C tie_policy={config['tie_policy']!r}",
-                )
-            if "primary_objective" in config:
-                po = config["primary_objective"]
-                if isinstance(po, bool) or not isinstance(po, (int, float)) or not math.isfinite(float(po)):
-                    raise VerificationError("INVALID_SOLVER_METADATA", "primary_objective must be finite")
-                if abs(float(po) - recomputed.J) > BOUND_TOL:
-                    raise VerificationError("SOLVER_BOUND_MISMATCH", f"primary_objective={po} != J={recomputed.J}")
-            if "secondary_objective" in config:
-                so = config["secondary_objective"]
-                if isinstance(so, bool) or not isinstance(so, (int, float)) or not math.isfinite(float(so)):
-                    raise VerificationError("INVALID_SOLVER_METADATA", "secondary_objective must be finite")
-                if abs(float(so) - recomputed.G) > BOUND_TOL:
-                    raise VerificationError("SOLVER_BOUND_MISMATCH", f"secondary_objective={so} != G={recomputed.G}")
-
-            if not isinstance(stage_trace, list) or len(stage_trace) < 2:
-                raise VerificationError(
-                    "MISSING_SOLVER_METADATA",
-                    "G5 flat C metadata requires stage_trace with at least J and G stages",
-                )
-            if solve_stages is not None and (type(solve_stages) is not int or solve_stages != len(stage_trace)):
-                raise VerificationError(
-                    "INVALID_SOLVER_METADATA",
-                    f"solve_stages={solve_stages!r} != len(stage_trace)={len(stage_trace)}",
-                )
-            for idx, st in enumerate(stage_trace):
-                if not isinstance(st, Mapping):
-                    raise VerificationError("INVALID_SOLVER_METADATA", f"stage_trace[{idx}] must be an object")
-                st_bound = st.get("bound")
-                st_val = st.get("value")
-                st_gap = st.get("gap")
-                for fname, fval in (("bound", st_bound), ("value", st_val), ("gap", st_gap)):
-                    if isinstance(fval, bool) or not isinstance(fval, (int, float)) or not math.isfinite(float(fval)):
-                        raise VerificationError(
-                            "INVALID_SOLVER_METADATA",
-                            f"stage_trace[{idx}].{fname} must be a finite number",
-                        )
-                if float(st_gap) < 0.0 or float(st_gap) > METRIC_TOL:
-                    raise VerificationError(
-                        "TIE_STAGE_NOT_OPTIMAL",
-                        f"stage_trace[{idx}] ({st.get('stage')}) gap {st_gap} exceeds tolerance {METRIC_TOL}",
-                    )
-                st_name = st.get("stage")
-                stage_tol = BOUND_TOL if st_name in ("J", "G") else max(1e-5, 1e-5 * abs(float(st_val)))
-                if abs(float(st_bound) - float(st_val)) > stage_tol:
-                    raise VerificationError(
-                        "TIE_STAGE_NOT_OPTIMAL",
-                        f"stage_trace[{idx}] ({st_name}) bound {st_bound} != value {st_val}",
-                    )
-
-            if stage_trace[0].get("stage") != "J" or abs(float(stage_trace[0]["value"]) - recomputed.J) > BOUND_TOL:
-                raise VerificationError("SOLVER_BOUND_MISMATCH", "stage_trace[0] must be optimal stage 'J'")
-            if stage_trace[1].get("stage") != "G" or abs(float(stage_trace[1]["value"]) - recomputed.G) > BOUND_TOL:
-                raise VerificationError("SOLVER_BOUND_MISMATCH", "stage_trace[1] must be optimal stage 'G'")
-            tie_stages_optimal = True
-        else:
-            raise VerificationError("MISSING_SOLVER_METADATA", "Algorithm C requires solver metadata")
-
+    def _validate_c_empty_solver_metadata(config: Mapping[str, Any]) -> None:
+        solver_name = config.get("solver")
         if not isinstance(solver_name, str) or solver_name.strip().lower() not in TRUSTED_SOLVER_NAMES:
             raise VerificationError("UNTRUSTED_SOLVER", f"Untrusted or missing C solver name: {solver_name!r}")
+        solver_ver = config.get("solver_version")
         if not isinstance(solver_ver, str) or not solver_ver.strip():
             raise VerificationError("MISSING_SOLVER_METADATA", "Solver version is required")
+        if config.get("solver_status") != "TRIVIAL":
+            raise VerificationError(
+                "SOLVER_NOT_OPTIMAL",
+                f"Empty Algorithm C run must have solver_status='TRIVIAL', got {config.get('solver_status')!r}",
+            )
+        if config.get("solve_stages") != 0 or config.get("stage_trace") != []:
+            raise VerificationError("INVALID_STAGE_TRACE", "Empty Algorithm C run must have solve_stages=0 and stage_trace=[]")
+        for key in ("mip_gap", "objective_bound"):
+            val = config.get(key)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or abs(float(val)) > METRIC_TOL:
+                raise VerificationError("INVALID_SOLVER_METADATA", f"Empty C run requires {key}=0.0, got {val!r}")
+
+    @staticmethod
+    def _validate_c_solver_metadata(
+        config: Mapping[str, Any],
+        recomputed: IndependentMetrics,
+        *,
+        snapshot: Snapshot,
+        demand_approved_utc: Mapping[int, datetime],
+        lots_for_line: Mapping[int, list[int]],
+        proposal_pair_map: Mapping[tuple[int, int], int],
+    ) -> None:
+        """Strictly validate real G5 flat Algorithm C solver metadata & stage_trace (R5-03).
+
+        Legitimately skipped line:/pair: stages are permitted when the solver
+        already reached the safe upper bound, while invented, duplicate,
+        out-of-order, unknown-ID, or proposal-contradicting stages are rejected.
+        """
+        assert recomputed.J is not None
+        solver_name = config.get("solver")
+        if not isinstance(solver_name, str) or solver_name.strip().lower() not in TRUSTED_SOLVER_NAMES:
+            raise VerificationError("UNTRUSTED_SOLVER", f"Untrusted or missing C solver name: {solver_name!r}")
+
+        solver_ver = config.get("solver_version")
+        if not isinstance(solver_ver, str) or not solver_ver.strip():
+            raise VerificationError("MISSING_SOLVER_METADATA", "Solver version is required")
+
+        solver_status = config.get("solver_status")
         if solver_status != "OPTIMAL":
             raise VerificationError(
                 "SOLVER_NOT_OPTIMAL",
                 f"Algorithm C solver status must be 'OPTIMAL', got {solver_status!r}",
             )
-        if tie_stages_optimal is not True:
-            raise VerificationError(
-                "TIE_STAGE_NOT_OPTIMAL",
-                "Algorithm C requires tie_stages_optimal=True for operational approval",
-            )
-        if isinstance(bound, bool) or not isinstance(bound, (int, float)) or not math.isfinite(float(bound)):
-            raise VerificationError("MISSING_SOLVER_BOUND", "Solver bound must be a finite number")
-        if isinstance(gap, bool) or not isinstance(gap, (int, float)) or not math.isfinite(float(gap)):
-            raise VerificationError("MISSING_SOLVER_GAP", "Solver gap must be a finite number")
+
+        bound = config.get("objective_bound")
+        gap = config.get("mip_gap")
+        po = config.get("primary_objective")
+        so = config.get("secondary_objective")
+        for fname, fval in (
+            ("objective_bound", bound),
+            ("mip_gap", gap),
+            ("primary_objective", po),
+            ("secondary_objective", so),
+        ):
+            if isinstance(fval, bool) or not isinstance(fval, (int, float)) or not math.isfinite(float(fval)):
+                raise VerificationError("MISSING_SOLVER_METADATA", f"Algorithm C {fname} must be a finite number")
+
         if float(gap) < 0.0 or float(gap) > METRIC_TOL:
             raise VerificationError("SOLVER_GAP_EXCEEDED", f"Solver gap {gap} exceeds tolerance {METRIC_TOL}")
         if abs(float(bound) - recomputed.J) > BOUND_TOL:
+            raise VerificationError("SOLVER_BOUND_MISMATCH", f"objective_bound={bound} != recomputed J={recomputed.J}")
+        if abs(float(po) - recomputed.J) > BOUND_TOL:
+            raise VerificationError("SOLVER_BOUND_MISMATCH", f"primary_objective={po} != recomputed J={recomputed.J}")
+        if abs(float(so) - recomputed.G) > BOUND_TOL:
+            raise VerificationError("SOLVER_BOUND_MISMATCH", f"secondary_objective={so} != recomputed G={recomputed.G}")
+
+        stage_trace = config.get("stage_trace")
+        solve_stages = config.get("solve_stages")
+        if not isinstance(stage_trace, list) or len(stage_trace) < 2:
             raise VerificationError(
-                "SOLVER_BOUND_MISMATCH",
-                f"Solver bound {bound} contradicts recomputed J={recomputed.J}",
+                "MISSING_SOLVER_METADATA",
+                "G5 flat C metadata requires stage_trace with at least J and G stages",
             )
-        if isinstance(solver_field, Mapping) and stage_trace is not None:
-            if not isinstance(stage_trace, list) or not stage_trace:
-                raise VerificationError("INVALID_SOLVER_METADATA", "Nested solver.stage_trace must be non-empty list")
+        if type(solve_stages) is not int or solve_stages != len(stage_trace):
+            raise VerificationError(
+                "INVALID_SOLVER_METADATA",
+                f"solve_stages={solve_stages!r} != len(stage_trace)={len(stage_trace)}",
+            )
+
+        # Build canonical FIFO line order and canonical edge order matching G5 allocation_engine._c
+        fifo_demands = sorted(
+            snapshot.requests,
+            key=lambda d: (demand_approved_utc[d.request_line_id], d.request_id, d.line_order, d.request_line_id),
+        )
+        fifo_active_qids = [d.request_line_id for d in fifo_demands if lots_for_line.get(d.request_line_id)]
+        q_pos = {q: idx for idx, q in enumerate(fifo_active_qids)}
+        ordered_edges = [
+            (lid, qid)
+            for qid in fifo_active_qids
+            for lid in lots_for_line[qid]
+        ]
+        edge_pos = {edge: idx for idx, edge in enumerate(ordered_edges)}
+
+        alloc_by_q: dict[int, int] = {}
+        for (_, qid), qty in proposal_pair_map.items():
+            alloc_by_q[qid] = alloc_by_q.get(qid, 0) + qty
+
+        phase = "line"
+        last_q_idx = -1
+        last_edge_idx = -1
+
+        for idx, st in enumerate(stage_trace):
+            if not isinstance(st, Mapping):
+                raise VerificationError("INVALID_STAGE_TRACE", f"stage_trace[{idx}] must be a JSON object")
+            st_name = st.get("stage")
+            if not isinstance(st_name, str) or not st_name:
+                raise VerificationError("INVALID_STAGE_TRACE", f"stage_trace[{idx}].stage must be a non-empty string")
+
+            st_bound = st.get("bound")
+            st_val = st.get("value")
+            st_gap = st.get("gap")
+            for fname, fval in (("bound", st_bound), ("value", st_val), ("gap", st_gap)):
+                if isinstance(fval, bool) or not isinstance(fval, (int, float)) or not math.isfinite(float(fval)):
+                    raise VerificationError(
+                        "INVALID_STAGE_TRACE",
+                        f"stage_trace[{idx}].{fname} must be a finite number",
+                    )
+            val_f = float(st_val)
+            bound_f = float(st_bound)
+            gap_f = float(st_gap)
+            if gap_f < 0.0 or gap_f > METRIC_TOL:
+                raise VerificationError(
+                    "TIE_STAGE_NOT_OPTIMAL",
+                    f"stage_trace[{idx}] ({st_name}) gap {gap_f} exceeds tolerance {METRIC_TOL}",
+                )
+
+            if idx == 0:
+                if st_name != "J":
+                    raise VerificationError("INVALID_STAGE_TRACE", f"stage_trace[0] must be 'J', got {st_name!r}")
+                if abs(val_f - recomputed.J) > BOUND_TOL or abs(bound_f - val_f) > BOUND_TOL:
+                    raise VerificationError("SOLVER_BOUND_MISMATCH", "stage_trace[0] 'J' value/bound mismatch")
+                continue
+
+            if idx == 1:
+                if st_name != "G":
+                    raise VerificationError("INVALID_STAGE_TRACE", f"stage_trace[1] must be 'G', got {st_name!r}")
+                if abs(val_f - recomputed.G) > BOUND_TOL or abs(bound_f - val_f) > BOUND_TOL:
+                    raise VerificationError("SOLVER_BOUND_MISMATCH", "stage_trace[1] 'G' value/bound mismatch")
+                continue
+
+            stage_tol = max(1e-5, 1e-5 * abs(val_f))
+            if abs(bound_f - val_f) > stage_tol:
+                raise VerificationError(
+                    "TIE_STAGE_NOT_OPTIMAL",
+                    f"stage_trace[{idx}] ({st_name}) bound {bound_f} != value {val_f}",
+                )
+
+            if st_name.startswith("line:"):
+                if phase != "line":
+                    raise VerificationError(
+                        "INVALID_STAGE_TRACE",
+                        f"stage_trace[{idx}] ({st_name}) appeared after pair stage",
+                    )
+                q_id = _parse_strict_positive_int(st_name[5:])
+                if q_id is None or q_id not in q_pos:
+                    raise VerificationError(
+                        "INVALID_STAGE_TRACE",
+                        f"stage_trace[{idx}] references unknown or unmatched line stage {st_name!r}",
+                    )
+                cur_q_idx = q_pos[q_id]
+                if cur_q_idx <= last_q_idx:
+                    raise VerificationError(
+                        "INVALID_STAGE_TRACE",
+                        f"stage_trace[{idx}] ({st_name}) is duplicate or out of FIFO order",
+                    )
+                last_q_idx = cur_q_idx
+                expected_line_alloc = alloc_by_q.get(q_id, 0)
+                if abs(val_f - expected_line_alloc) > TRACE_INT_TOL:
+                    raise VerificationError(
+                        "INVALID_STAGE_TRACE",
+                        f"stage_trace[{idx}] ({st_name}) value {val_f} contradicts proposal line total {expected_line_alloc}",
+                    )
+            elif st_name.startswith("pair:"):
+                phase = "pair"
+                parts = st_name.split(":")
+                if len(parts) != 3:
+                    raise VerificationError("INVALID_STAGE_TRACE", f"Malformed pair stage name {st_name!r}")
+                l_id = _parse_strict_positive_int(parts[1])
+                q_id = _parse_strict_positive_int(parts[2])
+                if l_id is None or q_id is None or (l_id, q_id) not in edge_pos:
+                    raise VerificationError(
+                        "INVALID_STAGE_TRACE",
+                        f"stage_trace[{idx}] references unknown or incompatible pair stage {st_name!r}",
+                    )
+                cur_edge_idx = edge_pos[(l_id, q_id)]
+                if cur_edge_idx <= last_edge_idx:
+                    raise VerificationError(
+                        "INVALID_STAGE_TRACE",
+                        f"stage_trace[{idx}] ({st_name}) is duplicate or out of canonical edge order",
+                    )
+                last_edge_idx = cur_edge_idx
+                expected_pair_alloc = proposal_pair_map.get((l_id, q_id), 0)
+                if abs(val_f - expected_pair_alloc) > TRACE_INT_TOL:
+                    raise VerificationError(
+                        "INVALID_STAGE_TRACE",
+                        f"stage_trace[{idx}] ({st_name}) value {val_f} contradicts proposal pair quantity {expected_pair_alloc}",
+                    )
+            else:
+                raise VerificationError(
+                    "INVALID_STAGE_TRACE",
+                    f"stage_trace[{idx}] has unknown or invented stage name {st_name!r}",
+                )
 
     def _verify_algorithm_c(
         self,
@@ -1508,7 +1737,14 @@ class AllocationVerifier:
         assert temp_metrics.J is not None
 
         if strict:
-            self._validate_c_solver_metadata(config, temp_metrics)
+            self._validate_c_solver_metadata(
+                config,
+                temp_metrics,
+                snapshot=snapshot,
+                demand_approved_utc=demand_approved_utc,
+                lots_for_line=lots_for_line,
+                proposal_pair_map=proposal_pair_map,
+            )
 
         oracle = _enumerate_c_small_oracle(
             snapshot,

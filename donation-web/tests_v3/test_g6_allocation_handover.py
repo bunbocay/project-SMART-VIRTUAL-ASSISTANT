@@ -32,49 +32,54 @@ def env(tmp_path, monkeypatch):
             "INSERT OR REPLACE INTO settings(key, value_json) "
             "VALUES('g5_policy_version', '\"g5-spec-1.0-rc1\"')"
         )
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value_json) "
+            "VALUES('min_expiry_days', '7')"
+        )
+
     create_admin("admin1", "Admin One", "AdminPass123!")
     create_admin("admin2", "Admin Two", "AdminPass123!")
-    client = TestClient(app)
 
-    for uname, role in [
-        ("donor1", "DONOR"),
-        ("donor2", "DONOR"),
-        ("recip1", "RECIPIENT"),
-        ("recip2", "RECIPIENT"),
-    ]:
-        r = client.post(
-            "/api/v3/auth/register",
-            json={"username": uname, "display_name": uname.title(), "password": "Password123!", "role": role},
-        )
-        assert r.status_code == 201
+    with TestClient(app) as client:
+        for uname, role in [
+            ("donor1", "DONOR"),
+            ("donor2", "DONOR"),
+            ("recip1", "RECIPIENT"),
+            ("recip2", "RECIPIENT"),
+        ]:
+            r = client.post(
+                "/api/v3/auth/register",
+                json={"username": uname, "display_name": uname.title(), "password": "Password123!", "role": role},
+            )
+            assert r.status_code == 201
 
-    def login(username, password):
-        res = client.post("/api/v3/auth/login", json={"username": username, "password": password})
-        assert res.status_code == 200
-        return {"Authorization": f"Bearer {res.json()['access_token']}"}, res.json()["user"]["id"]
+        def login(username, password):
+            res = client.post("/api/v3/auth/login", json={"username": username, "password": password})
+            assert res.status_code == 200
+            return {"Authorization": f"Bearer {res.json()['access_token']}"}, res.json()["user"]["id"]
 
-    a1_hdr, a1_id = login("admin1", "AdminPass123!")
-    a2_hdr, a2_id = login("admin2", "AdminPass123!")
-    d1_hdr, d1_id = login("donor1", "Password123!")
-    d2_hdr, d2_id = login("donor2", "Password123!")
-    r1_hdr, r1_id = login("recip1", "Password123!")
-    r2_hdr, r2_id = login("recip2", "Password123!")
+        a1_hdr, a1_id = login("admin1", "AdminPass123!")
+        a2_hdr, a2_id = login("admin2", "AdminPass123!")
+        d1_hdr, d1_id = login("donor1", "Password123!")
+        d2_hdr, d2_id = login("donor2", "Password123!")
+        r1_hdr, r1_id = login("recip1", "Password123!")
+        r2_hdr, r2_id = login("recip2", "Password123!")
 
-    return {
-        "client": client,
-        "a1_hdr": a1_hdr,
-        "a1_id": a1_id,
-        "a2_hdr": a2_hdr,
-        "a2_id": a2_id,
-        "d1_hdr": d1_hdr,
-        "d1_id": d1_id,
-        "d2_hdr": d2_hdr,
-        "d2_id": d2_id,
-        "r1_hdr": r1_hdr,
-        "r1_id": r1_id,
-        "r2_hdr": r2_hdr,
-        "r2_id": r2_id,
-    }
+        yield {
+            "client": client,
+            "a1_hdr": a1_hdr,
+            "a1_id": a1_id,
+            "a2_hdr": a2_hdr,
+            "a2_id": a2_id,
+            "d1_hdr": d1_hdr,
+            "d1_id": d1_id,
+            "d2_hdr": d2_hdr,
+            "d2_id": d2_id,
+            "r1_hdr": r1_hdr,
+            "r1_id": r1_id,
+            "r2_hdr": r2_hdr,
+            "r2_id": r2_id,
+        }
 
 
 def _seed_approved_lot(
@@ -186,18 +191,18 @@ def _seed_proposed_run(
     batch_id: str | None = None,
     alpha: float | None = None,
     triggered_by: str = "MANUAL",
-    solver: dict | None = None,
-    empty_reason: str | None = None,
+    solver_override: dict | None = None,
     config_override: dict | None = None,
     metrics_override: dict | None = None,
     snapshot_override: Snapshot | None = None,
+    min_expiry_days: int = 7,
 ) -> int:
     snap = snapshot_override or read_snapshot()
     proposal = Proposal(
         algorithm=algorithm,
         lines=[AllocationLine(lot_id=l, request_line_id=r, quantity=q) for l, r, q in pairs],
     )
-    lots_for_line, _ = build_compatibility_graph(snap, parse_vn_date(snap.as_of))
+    lots_for_line, _ = build_compatibility_graph(snap, parse_vn_date(snap.as_of), min_expiry_days=min_expiry_days)
     comp_pairs = sum(len(v) for v in lots_for_line.values())
     unmatched = sum(1 for v in lots_for_line.values() if not v)
 
@@ -213,23 +218,14 @@ def _seed_proposed_run(
     if config_override is not None:
         cfg = config_override
     else:
-        eff_solver = solver
-        if algorithm == "C" and eff_solver is None and comp_pairs > 0:
-            eff_solver = {
-                "name": "scipy-highs",
-                "version": "1.17.0",
-                "status": "OPTIMAL",
-                "tie_stages_optimal": True,
-                "bound": computed.J,
-                "gap": 0.0,
-            }
         cfg = build_strict_run_config(
             snap,
             algorithm=algorithm,
-            batch_id=batch_id if batch_id is not None else f"batch-{next(_BATCH_SEQ)}",
             alpha=alpha,
-            solver=eff_solver,
-            empty_reason=empty_reason,
+            min_expiry_days=min_expiry_days,
+            metrics=metrics_dict,
+            triggered_by=triggered_by if triggered_by in ("MANUAL", "SCHEDULED") else "MANUAL",
+            solver_override=solver_override,
         )
 
     with get_db(write=True) as conn:
