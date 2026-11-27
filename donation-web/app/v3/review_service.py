@@ -14,6 +14,7 @@ import os
 import re
 import sqlite3
 import struct
+import threading
 import zlib
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -267,10 +268,6 @@ def _validate_png_structure(raw: bytes, image_id: int) -> None:
         pos = crc_end
     if not seen_ihdr or not seen_iend or not idat_chunks or pos != len(raw):
         raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} PNG stream is incomplete")
-    try:
-        zlib.decompress(b"".join(idat_chunks))
-    except zlib.error as exc:
-        raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} PNG compressed payload is corrupt") from exc
 
 
 def _validate_jpeg_structure(raw: bytes, image_id: int) -> None:
@@ -344,8 +341,31 @@ def _validate_webp_structure(raw: bytes, image_id: int) -> None:
         raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} WebP chunk format unsupported")
 
 
+_PIL_CONFIG_LOCK = threading.Lock()
+_PIL_CONFIGURED = False
+
+
+def _load_pillow_decoder():
+    global _PIL_CONFIGURED
+    try:
+        from PIL import Image, ImageFile  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise ReviewError(
+            503,
+            "IMAGE_DECODER_UNAVAILABLE",
+            "Image verification is unavailable; approval cannot proceed",
+        ) from exc
+    if not _PIL_CONFIGURED:
+        with _PIL_CONFIG_LOCK:
+            if not _PIL_CONFIGURED:
+                ImageFile.LOAD_TRUNCATED_IMAGES = False
+                Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+                _PIL_CONFIGURED = True
+    return Image
+
+
 def _decode_and_verify_image_bytes(mime_type: str, raw_bytes: bytes, image_id: int) -> None:
-    """Strictly verify real image decodability, format match, and bounded dimensions (R5-05)."""
+    """Strictly verify real image decodability, format match, and bounded dimensions (R5-05 / R6-01)."""
     if len(raw_bytes) <= 0 or len(raw_bytes) > MAX_IMAGE_BYTES:
         raise ReviewError(422, "CORRUPT_EVIDENCE_IMAGE", f"Image {image_id} exceeds allowed byte size bounds")
 
@@ -358,17 +378,8 @@ def _decode_and_verify_image_bytes(mime_type: str, raw_bytes: bytes, image_id: i
     else:
         raise ReviewError(422, "INVALID_EVIDENCE_IMAGE", f"Image {image_id} has unsupported mime_type")
 
-    # Full pixel decode with Pillow when available (fail closed on truncated/corrupt streams)
+    Image = _load_pillow_decoder()
     try:
-        from PIL import Image, ImageFile
-    except ImportError:
-        return
-
-    prev_trunc = ImageFile.LOAD_TRUNCATED_IMAGES
-    prev_max_pixels = Image.MAX_IMAGE_PIXELS
-    try:
-        ImageFile.LOAD_TRUNCATED_IMAGES = False
-        Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
         with Image.open(io.BytesIO(raw_bytes)) as img:
             if img.format != EXPECTED_PIL_FORMAT[mime_type]:
                 raise ReviewError(
@@ -389,9 +400,6 @@ def _decode_and_verify_image_bytes(mime_type: str, raw_bytes: bytes, image_id: i
             "CORRUPT_EVIDENCE_IMAGE",
             f"Image {image_id} failed full image decode verification",
         ) from exc
-    finally:
-        ImageFile.LOAD_TRUNCATED_IMAGES = prev_trunc
-        Image.MAX_IMAGE_PIXELS = prev_max_pixels
 
 
 def _verify_evidence_image_on_disk(

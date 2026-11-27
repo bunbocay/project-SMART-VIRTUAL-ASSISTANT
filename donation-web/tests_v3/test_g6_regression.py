@@ -1157,3 +1157,55 @@ def test_r5_all_six_blockers_provenance_catalog_images_and_default_g3_fail_close
     )
     assert rej_out.status == "REJECTED"
     assert lot_id > 0
+def test_r6_01_pillow_fail_closed_and_empty_pixel_png_rejected(reg_env):
+    """R6-01: missing Pillow fails closed (503, 0 lots); valid-CRC empty-pixel PNG rejected (422, 0 lots)."""
+    import builtins, struct, zlib
+    from unittest.mock import patch
+    from app.v3.review_service import _decode_and_verify_image_bytes
+
+    def _chunk(t: bytes, d: bytes) -> bytes:
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+
+    empty_px_png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0))
+        + _chunk(b"IDAT", zlib.compress(b""))
+        + _chunk(b"IEND", b"")
+    )
+    orig_import = builtins.__import__
+
+    def _no_pil(name, *a, **kw):
+        if name == "PIL" or name.startswith("PIL."):
+            raise ImportError("simulated missing Pillow")
+        return orig_import(name, *a, **kw)
+
+    # 1. With Pillow: valid-CRC PNG with empty pixel stream -> 422 CORRUPT_EVIDENCE_IMAGE
+    with pytest.raises(ReviewError) as e_corrupt:
+        _decode_and_verify_image_bytes("image/png", empty_px_png, 1)
+    assert e_corrupt.value.status_code == 422
+    assert e_corrupt.value.code == "CORRUPT_EVIDENCE_IMAGE"
+
+    # 2. Missing Pillow on valid donation -> 503 IMAGE_DECODER_UNAVAILABLE, 0 lots, form still PENDING_REVIEW
+    df_id, [dl_id] = _seed_donation(
+        reg_env["donor_id"],
+        lines=[{"item_type_id": "ERASER", "subtype": "GENERAL", "condition": "GOOD", "quantity": 2}],
+    )
+    svc = ReviewService(inventory_service=LocalInventoryPortAdapter(), request_service=g4_request_service)
+    payload = DonationReviewIn(
+        decision="APPROVED",
+        revision=1,
+        reason="approve",
+        lots=[LotIn(donation_line_id=dl_id, item_type_id="ERASER", subtype="GENERAL", attributes={}, quantity=2, condition="GOOD", expiry_date=None)],
+    )
+    with patch("builtins.__import__", side_effect=_no_pil):
+        with pytest.raises(ReviewError) as e_nopil:
+            svc.review_donation(df_id, payload, admin_id=reg_env["admin_id"])
+    assert e_nopil.value.status_code == 503
+    assert e_nopil.value.code == "IMAGE_DECODER_UNAVAILABLE"
+    with get_db() as conn:
+        assert conn.execute("SELECT status FROM donation_forms WHERE id = ?", (df_id,)).fetchone()[0] == "PENDING_REVIEW"
+        assert conn.execute("SELECT count(*) FROM inventory_lots WHERE donation_line_id = ?", (dl_id,)).fetchone()[0] == 0
+
+    # 3. Once Pillow is available again, same form can be approved cleanly (R6-A10)
+    ok = svc.review_donation(df_id, payload, admin_id=reg_env["admin_id"])
+    assert ok.status == "APPROVED"
