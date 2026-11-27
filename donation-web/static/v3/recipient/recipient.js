@@ -1,8 +1,12 @@
-const TOKEN_KEY = 'f6u_v3_recipient_token';
+const TOKEN_KEY = 'f6u_v3_token';
 let catalogItems = [];
 
-const getToken = () => sessionStorage.getItem(TOKEN_KEY) || '';
-const setToken = (t) => (t ? sessionStorage.setItem(TOKEN_KEY, t) : sessionStorage.removeItem(TOKEN_KEY));
+const getToken = () => sessionStorage.getItem(TOKEN_KEY) || sessionStorage.getItem('f6u_v3_recipient_token') || '';
+const setToken = (t) => {
+  sessionStorage.removeItem('f6u_v3_recipient_token');
+  if (t) sessionStorage.setItem(TOKEN_KEY, t);
+  else sessionStorage.removeItem(TOKEN_KEY);
+};
 
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
@@ -298,16 +302,19 @@ async function syncAuth() {
   if (!getToken()) {
     statusEl.textContent = 'Chưa đăng nhập.';
     logoutBtn.hidden = true;
+    if (window.F6U && window.F6U.initHeader) await window.F6U.initHeader({ activeId: 'recipient', user: null });
     return;
   }
   try {
     const me = await api('/api/v3/auth/me');
     statusEl.textContent = `Đã đăng nhập: ${me.display_name} (${me.role})`;
     logoutBtn.hidden = false;
+    if (window.F6U && window.F6U.initHeader) await window.F6U.initHeader({ activeId: 'recipient', user: me });
   } catch {
     setToken('');
     statusEl.textContent = 'Phiên đăng nhập hết hạn.';
     logoutBtn.hidden = true;
+    if (window.F6U && window.F6U.initHeader) await window.F6U.initHeader({ activeId: 'recipient', user: null });
   }
 }
 
