@@ -30,6 +30,7 @@ Donation_Web/
 ## 2. Cách chạy trên Terminal
 
 ```powershell
+nmp install (Tải modules về, prompt cái này 1 lần duy nhất)
 npm run dev
 ```
 
