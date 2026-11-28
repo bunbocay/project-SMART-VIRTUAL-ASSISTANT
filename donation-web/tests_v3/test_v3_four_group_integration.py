@@ -203,7 +203,7 @@ def test_ui_assets_and_safe_dom(env):
     assert c.get('/static/v3/allocation/allocation.css').status_code==200
     import re
     for p in (Path(__file__).parents[1]/'static/v3').rglob('*.js'):
-        assert not re.search(r'\.(innerHTML|outerHTML|insertAdjacentHTML)\b',p.read_text()),p
+        assert not re.search(r'\.(innerHTML|outerHTML|insertAdjacentHTML)\b',p.read_text(encoding='utf-8')),p
 
 
 def test_sdk_connection_errors_retry_bounded(monkeypatch):

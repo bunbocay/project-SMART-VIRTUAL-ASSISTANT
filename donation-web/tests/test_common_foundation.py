@@ -110,7 +110,7 @@ def test_contracts():
 def test_example_contracts():
     import json
     from app.common.contracts import AllocationOutput, AIParseIn, AIParseOut
-    data=json.loads((Path(__file__).resolve().parents[1]/'fixtures'/'mvp_examples.json').read_text())
+    data=json.loads((Path(__file__).resolve().parents[1]/'fixtures'/'mvp_examples.json').read_text(encoding='utf-8'))
     DonationIn.model_validate(data['donation'])
     RequestIn.model_validate(data['request'])
     AllocationInput.model_validate(data['allocation_input'])
@@ -131,7 +131,7 @@ def test_inventory_read_contract(local):
 def test_all_categories_fixture_and_eligibility():
     import json
     from app.common.contracts import AllocationOutput, MVP_CATEGORIES, is_allocatable_lot
-    sample=json.loads((Path(__file__).resolve().parents[1]/'fixtures'/'mvp_examples.json').read_text())['all_categories_fixture']
+    sample=json.loads((Path(__file__).resolve().parents[1]/'fixtures'/'mvp_examples.json').read_text(encoding='utf-8'))['all_categories_fixture']
     data=AllocationInput.model_validate(sample['allocation_input'])
     day=date.fromisoformat(sample['as_of'])
     assert {r.category for r in data.requests} == MVP_CATEGORIES
