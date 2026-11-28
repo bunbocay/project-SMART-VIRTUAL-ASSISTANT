@@ -1,4 +1,4 @@
-# Tấm Lòng Vàng — Hệ thống Quyên góp Theo Sự kiện (Next.js)
+# Hệ thống Quyên góp Theo Sự kiện (Next.js)
 
 Ứng dụng web quản lý chiến dịch quyên góp và phân phát hiện vật theo mô hình sự kiện tập trung, minh bạch từ khâu tiếp nhận, kiểm kê kho đến trao tay bằng mã QR.
 
