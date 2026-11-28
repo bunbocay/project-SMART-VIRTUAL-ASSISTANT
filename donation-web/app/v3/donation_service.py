@@ -114,6 +114,7 @@ def create_draft(conn, donor_id: int, payload: DonationIn) -> int:
     )
     form_id = cur.lastrowid
     _insert_lines(conn, form_id, payload)
+    audit(conn, donor_id, 'donation_form', form_id, 'CREATED', {'revision': 1, 'line_count': len(payload.lines)})
     return form_id
 
 
@@ -155,6 +156,8 @@ def cancel_draft(conn, donor_id: int, form_id: int) -> None:
         raise ServiceError(409, f"Only DRAFT or NEEDS_REVIEW forms can be cancelled, got {row['status']}")
     conn.execute("UPDATE donation_forms SET status='CANCELLED', updated_at=? WHERE id=?",
                  (utc_now(), form_id))
+    audit(conn, donor_id, 'donation_form', form_id, 'CANCELLED',
+          {'revision': row['revision'], 'from_status': row['status']})
 
 
 def to_out(conn, row) -> DonationOut:
