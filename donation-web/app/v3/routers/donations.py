@@ -76,14 +76,15 @@ def upload_image(form_id: int, line_id: int, file: UploadFile = File(...), conse
     try:
         if not consent:
             raise ServiceError(422, 'Consent to upload this photo is required')
+        # Capture before reading/decoding, including for legacy clients.
+        with get_db() as c:
+            revision = dsvc.precheck_image(c, user.id, form_id, line_id)
+        if expected_revision is not None and expected_revision != revision:
+            raise ServiceError(409, 'Form was revised; reload it and upload the photo again')
         data = file.file.read(media.MAX_IMAGE_BYTES + 1)
         media.check_size(data)
         mime = media.detect_mime(data)
-        media.verify_image(data, mime)  # R1-02: decode, not just signature
-        with get_db() as c:
-            revision = dsvc.precheck_image(c, user.id, form_id, line_id)  # no file written if this fails
-        if expected_revision is not None and expected_revision != revision:  # R2-02: tab is showing an old revision
-            raise _fail(ServiceError(409, 'Form was revised; reload it and upload the photo again'))
+        media.verify_image(data, mime)  # decode outside the write transaction
         key, sha = media.store(data, mime)
         try:
             with get_db(write=True) as c:

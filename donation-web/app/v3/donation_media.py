@@ -66,8 +66,10 @@ def verify_image(data: bytes, mime: str) -> None:
         verify_evidence_bytes(mime, data)  # R2-03: structure + decode + dimension rules as G6
     except ServiceError:
         raise
-    except ReviewError:
-        raise ServiceError(422, 'Image is outside the evidence safety limits')
+    except ReviewError as exc:
+        if exc.status_code == 503:
+            raise ServiceError(503, 'Image decoder unavailable; uploads are disabled') from exc
+        raise ServiceError(422, 'Image is outside the evidence safety limits') from exc
     except Exception:
         raise ServiceError(422, 'Image cannot be decoded')
 

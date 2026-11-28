@@ -17,12 +17,15 @@
   }
 
   async function api(path, opts = {}) {
+    const requestToken = state.token;
     const headers = { 'Content-Type': 'application/json' };
     if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
-    const res = await fetch(API + path, { ...opts, headers });
-    let body = null;
-    try { body = await res.json(); } catch (e) { body = null; }
-    return { status: res.status, body };
+    try {
+      const res = await fetch(API + path, { ...opts, headers });
+      let body = null;
+      try { body = await res.json(); } catch (e) { body = null; }
+      return requestToken === state.token ? { status: res.status, body } : { status: 0, body: null };
+    } catch (e) { return { status: 0, body: null }; }
   }
 
   function show(loggedIn) {
@@ -42,7 +45,7 @@
 
   async function withdraw(lot, available) {
     const qty = Number(window.prompt('Số lượng rút (tối đa ' + available + ')', '1'));
-    if (!Number.isInteger(qty) || qty < 1) { setText('msg', 'Số lượng không hợp lệ.'); return; }
+    if (!Number.isInteger(qty) || qty < 1 || qty > available) { setText('msg', 'Số lượng không hợp lệ.'); return; }
     const reason = promptReason('Lý do rút kho');
     if (!reason) { setText('msg', 'Cần nhập lý do.'); return; }
     const r = await api('/inventory/' + lot + '/withdraw', { method: 'POST', body: JSON.stringify({ quantity: qty, reason }) });
@@ -115,6 +118,7 @@
       body: JSON.stringify({ username: $('username').value, password: $('password').value }),
     });
     if (r.status !== 200) { setText('login-msg', 'Sai tài khoản hoặc mật khẩu.'); return; }
+    if (r.body.user.role !== 'ADMIN') { setText('login-msg', 'Trang này dành cho Admin.'); return; }
     saveToken(r.body.access_token);
     $('password').value = '';
     setText('who', $('username').value);
@@ -123,7 +127,12 @@
   }
 
   $('login-btn').addEventListener('click', login);
-  $('logout-btn').addEventListener('click', () => { clearToken(); show(false); });
+  $('logout-btn').addEventListener('click', async () => {
+    const r = await api('/auth/logout', { method: 'POST' });
+    if (r.status !== 204 && r.status !== 401) { setText('msg', 'Chưa đăng xuất được (' + r.status + '). Hãy thử lại.'); return; }
+    clearToken(); $('rows').textContent = ''; setText('lot-detail', ''); setText('who', '');
+    show(false); setText('login-msg', 'Đã đăng xuất.');
+  });
   show(!!state.token);
   if (state.token) loadLots();
 })();
