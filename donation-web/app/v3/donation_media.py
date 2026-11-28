@@ -41,6 +41,8 @@ def check_size(data: bytes) -> None:
 
 
 MAX_PIXELS = 25_000_000  # provisional ADR07 value; change together with docs/G3_ADR07_ADR08_TAM_CHOT.md
+# R2-03: same per-side bound G6 applies (review_service.MAX_IMAGE_DIMENSION). Guarded by a parity test.
+MAX_IMAGE_DIMENSION = 10_000
 _PIL_FORMAT = {'image/jpeg': 'JPEG', 'image/png': 'PNG', 'image/webp': 'WEBP'}
 
 
@@ -53,6 +55,8 @@ def verify_image(data: bytes, mime: str) -> None:
             if probe.format != _PIL_FORMAT[mime]:
                 raise ServiceError(422, 'Image content does not match its type')
             width, height = probe.size
+            if width <= 0 or height <= 0 or width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+                raise ServiceError(422, 'Image dimensions exceed the allowed size')
             if width * height > MAX_PIXELS:
                 raise ServiceError(422, 'Image has too many pixels')
             probe.verify()

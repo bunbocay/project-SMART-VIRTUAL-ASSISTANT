@@ -15,7 +15,7 @@ Mọi giá trị dưới đây nằm trong code G3 (`app/v3/donation_media.py`, 
 | Truy xuất | `GET /api/v3/donations/{form_id}/lines/{line_id}/images/{image_id}`. Chỉ chủ phiếu hoặc Admin. Người khác nhận 404. Không có URL công khai. |
 | Consent | Bắt buộc trường `consent=true` khi upload. Thiếu thì 422. |
 | Thời hạn lưu | Phiếu `REJECTED` hoặc `CANCELLED` được xóa ảnh sau 30 ngày bằng `python -m app.v3.maintenance purge-images` (chạy thủ công hoặc theo lịch). Ảnh xóa khỏi DB trước, file xóa sau khi commit, có audit `IMAGE_PURGED`. Phiếu đã duyệt giữ ảnh. |
-| Provider AI | Chưa có provider thật trong repo. Mặc định trả `UNAVAILABLE`. G2 sẽ thay `get_donation_ai` bằng Groq (server-side, ngoài transaction ghi). |
+| Provider AI | Mặc định `get_donation_ai` trả `V3AIService` (Groq, server-side, gọi ngoài transaction ghi). Không có `GROQ_API_KEY` hoặc `AI_VISION_MODEL` thì trả `UNAVAILABLE`. Test không gọi Groq thật. |
 | Timeout và lỗi | Timeout 30 giây (quy tắc của provider, G2 cài đặt). Lỗi hoặc không có kết quả thì ghi `UNAVAILABLE`. |
 | Quy tắc AI | AI không bao giờ tự duyệt. Mọi phiếu của Donor sau submit đều chuyển `PENDING_REVIEW` để Admin duyệt. Kết quả AI chỉ là thông tin tham khảo. |
 
@@ -27,7 +27,7 @@ Mọi giá trị dưới đây nằm trong code G3 (`app/v3/donation_media.py`, 
 | Sau khi duyệt | Phiếu chuyển `APPROVED` và bị khóa. Muốn tặng thêm phần còn lại thì tạo phiếu mới. Không cho sửa phiếu đã duyệt. |
 | Revision | Mỗi lần sửa nháp (`DRAFT` hoặc `NEEDS_REVIEW`) tăng `revision`. Kết quả AI và duyệt của revision cũ không còn hiệu lực. Ảnh có revision cũ không được dùng khi submit. |
 | Sửa dòng có ảnh | Chưa hỗ trợ: trả 409 cho đến khi có quy trình quản lý ảnh khi thay dòng. |
-| Hủy | Donor chỉ hủy được phiếu `DRAFT`. Phiếu đã gửi hoặc đã duyệt do Admin/G6 xử lý. |
+| Hủy | Donor hủy được phiếu `DRAFT` hoặc `NEEDS_REVIEW`. Phiếu `PENDING_AI`, `PENDING_REVIEW`, `APPROVED` không hủy được qua API này (ADR08, chưa chốt). |
 | Rút kho | Admin rút bằng `POST /api/v3/inventory/{lot_id}/withdraw` với `quantity` và `reason`. Trigger `lot_withdrawal_guard` chặn rút vượt tồn tự do (`approved − withdrawn − reserved − received`). Lot phải đang `AVAILABLE`. |
 | Khóa lot | `POST /api/v3/inventory/{lot_id}/block` đổi trạng thái sang `BLOCKED`, có lý do. Chưa có thao tác mở khóa. |
 | Lịch sử | Không xóa dữ liệu. Mọi thao tác nhạy cảm ghi vào `audit_events` (actor, entity, event, detail). |

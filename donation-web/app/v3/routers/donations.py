@@ -81,11 +81,13 @@ def upload_image(form_id: int, line_id: int, file: UploadFile = File(...), conse
         mime = media.detect_mime(data)
         media.verify_image(data, mime)  # R1-02: decode, not just signature
         with get_db() as c:
-            dsvc.precheck_image(c, user.id, form_id, line_id)  # no file written if this fails
+            revision = dsvc.precheck_image(c, user.id, form_id, line_id)  # no file written if this fails
         key, sha = media.store(data, mime)
         try:
             with get_db(write=True) as c:
-                image_id = dsvc.add_image(c, user.id, form_id, line_id, mime, len(data), sha, key)
+                # R2-02: the write re-checks this revision inside its own transaction.
+                image_id = dsvc.add_image(c, user.id, form_id, line_id, mime, len(data), sha, key,
+                                          expected_revision=revision)
         except Exception:
             media.remove(key)  # no orphan file when the DB write fails
             raise

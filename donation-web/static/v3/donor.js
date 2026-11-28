@@ -110,7 +110,7 @@
     if (!lines.length || lines.some((l) => !l.item_type_id)) { msg({ status: 422, body: { detail: 'Chọn loại đồ cho mọi dòng.' } }); return; }
     const r = state.editing ? await api('/donations/' + state.editing, { method: 'PATCH', body: JSON.stringify({ lines }) })
                             : await api('/donations', { method: 'POST', body: JSON.stringify({ lines }) });
-    msg(r, 'Đã lưu nháp. Hãy mở Chi tiết để tải ảnh cho từng dòng.'); if (r.status < 300) { $('editor').hidden = true; load(); }
+    msg(r, 'Đã lưu nháp. Hãy mở Chi tiết để tải ảnh cho từng dòng.'); if (r.status >= 200 && r.status < 300) { $('editor').hidden = true; load(); }
   }
   async function aiFill() {
     const r = await api('/ai/parse', { method: 'POST', body: JSON.stringify({ mode: 'donation', text: $('ai-text').value }) });

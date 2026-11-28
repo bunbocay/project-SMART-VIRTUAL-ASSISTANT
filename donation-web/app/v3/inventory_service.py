@@ -9,8 +9,9 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from app.v3.catalog import BY_ID
 from app.v3.contracts import DonationReviewIn, LotOut
-from app.v3.donation_service import audit, utc_now
+from app.v3.donation_service import audit, catalog_drift, utc_now
 from app.v3.service_errors import ServiceError
+from app.v3.verification import FUNCTIONAL_SAFETY_FIELDS
 
 # Asia/Bangkok, same offset the inventory view uses for "today".
 LOCAL_TZ = timezone(timedelta(hours=7))
@@ -42,12 +43,12 @@ def _check_lot_against_line(lot, line, item) -> None:
             raise ServiceError(422, 'Food and drink must be condition GOOD')
         if not line['expiry_date'] or line['expiry_date'] < _today_local():
             raise ServiceError(422, f"Expired or missing expiry on line {line['id']}")
-    if 'sealed' in item['attributes'] and attrs.get('sealed') != 'YES':
+    if 'sealed' in item['required'] and attrs.get('sealed') != 'YES':
         raise ServiceError(422, f"Item on line {line['id']} must be sealed")
-    if 'complete_pair' in item['attributes'] and attrs.get('complete_pair') != 'YES':
+    if 'complete_pair' in item['required'] and attrs.get('complete_pair') != 'YES':
         raise ServiceError(422, f"Pair on line {line['id']} must be complete")
-    # R1-04: functional flags. Unknown (absent) counts as unsafe: fail closed, never stock it.
-    for flag in ('straps_intact', 'zipper_works', 'closure_works', 'works'):
+    # R1-04 / R2-04: functional flags. Unknown (absent) counts as unsafe: fail closed, never stock it.
+    for flag in sorted(FUNCTIONAL_SAFETY_FIELDS):
         if flag in item['attributes'] and attrs.get(flag) != 'YES':
             raise ServiceError(422, f"{flag} on line {line['id']} must be YES")
 
@@ -89,6 +90,10 @@ def create_approved_lots(conn, donation_id: int, payload: DonationReviewIn) -> l
         active = conn.execute('SELECT active FROM item_types WHERE id=?', (line['item_type_id'],)).fetchone()
         if active is None or active['active'] != 1:
             raise ServiceError(422, f"Item type of line {line['id']} is not active")
+        # R2-06: the catalog may have changed between submit and approval; refuse rather than stock a mismatch.
+        drift = catalog_drift(conn, line['item_type_id'])
+        if drift:
+            raise ServiceError(409, f"Line {line['id']}: {drift}")
         _check_lot_against_line(lot, line, item)
         totals[line['id']] = totals.get(line['id'], 0) + lot.quantity
 
@@ -148,8 +153,17 @@ def _lot_row(conn, lot_id: int):
     return row
 
 
+def _clean_reason(reason: str | None) -> str:
+    """R2-05: a reason must contain text. Stored trimmed so audit entries are meaningful."""
+    cleaned = (reason or '').strip()
+    if not cleaned:
+        raise ServiceError(422, 'A non-blank reason is required')
+    return cleaned
+
+
 def withdraw_lot(conn, actor_id: int, lot_id: int, quantity: int, reason: str) -> LotOut:
     """Admin removes free stock. Never deletes history; trigger lot_withdrawal_guard caps it at free stock."""
+    reason = _clean_reason(reason)
     row = _lot_row(conn, lot_id)
     if row['status'] != 'AVAILABLE':
         raise ServiceError(409, f"Lot in status {row['status']} cannot be withdrawn")
@@ -163,6 +177,7 @@ def withdraw_lot(conn, actor_id: int, lot_id: int, quantity: int, reason: str) -
 
 
 def block_lot(conn, actor_id: int, lot_id: int, reason: str) -> LotOut:
+    reason = _clean_reason(reason)
     row = _lot_row(conn, lot_id)
     if row['status'] != 'AVAILABLE':
         raise ServiceError(409, f"Lot in status {row['status']} cannot be blocked")

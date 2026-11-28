@@ -10,6 +10,7 @@ from app.v3 import donation_media as media
 from app.v3.contracts import Assessment, DonationIn, DonationOut, DonationLineOut
 from app.v3.catalog import BY_ID, validate_attributes
 from app.v3.service_errors import ServiceError, StaleSubmit
+from app.v3.verification import FUNCTIONAL_SAFETY_FIELDS  # one safety list shared with G6 (R2-04)
 
 EDITABLE_STATUSES = ('DRAFT', 'NEEDS_REVIEW')
 
@@ -20,9 +21,25 @@ def utc_now() -> str:
 
 VN_TZ = ZoneInfo('Asia/Ho_Chi_Minh')
 FOOD_CATEGORIES = ('PACKAGED_FOOD', 'BEVERAGE')
-SEALED_CATEGORIES = ('PACKAGED_FOOD', 'BEVERAGE', 'OTHER')  # hygiene items are category OTHER in the catalog
-FUNCTIONAL_FLAGS = ('straps_intact', 'zipper_works', 'closure_works', 'works')
+# R2-01: sealed / complete_pair are decided per item by catalog `required` (same rule G6 uses),
+# not by category. Category OTHER mixes hygiene items (sealed required) with blankets etc. (not required).
+FUNCTIONAL_FLAGS = tuple(sorted(FUNCTIONAL_SAFETY_FIELDS))
 EXPIRY_BUFFER_DAYS = 0  # ADR06 buffer not signed off; 0 = expired only when the date has passed
+
+
+def catalog_drift(conn, item_type_id: str) -> str | None:
+    """R2-06: the DB row must still match the canonical catalog item. Returns a reason, or None.
+    Compares name/category/unit too: a unit change does not touch definition_json."""
+    seed = BY_ID.get(item_type_id)
+    row = conn.execute('SELECT name, category, unit, definition_json FROM item_types WHERE id=?',
+                       (item_type_id,)).fetchone()
+    if seed is None or row is None:
+        return 'item type is no longer in the catalog'
+    if (row['name'], row['category'], row['unit']) != (seed['name'], seed['category'], seed['unit']):
+        return 'catalog name, category or unit changed since the draft was saved'
+    if json.loads(row['definition_json']) != json.loads(json.dumps(seed, ensure_ascii=False)):
+        return 'catalog definition changed since the draft was saved'
+    return None
 
 
 def _check_catalog_active(conn, lines) -> None:
@@ -47,10 +64,11 @@ def _hard_violations(conn, form_id: int) -> list[str]:
         if r['active'] != 1:
             problems.append(f'line {n} uses an inactive item type')
             continue
-        catalog_now = json.loads(json.dumps(BY_ID.get(r['item_type_id']), ensure_ascii=False))
-        if json.loads(r['definition_json']) != catalog_now:
-            problems.append(f'line {n}: catalog definition changed since the draft was saved')
+        drift = catalog_drift(conn, r['item_type_id'])
+        if drift:
+            problems.append(f'line {n}: {drift}')
             continue
+        seed = BY_ID[r['item_type_id']]
         attrs = json.loads(r['attributes_json'])
         try:
             validate_attributes(r['item_type_id'], r['subtype'], attrs, supply=True)
@@ -66,12 +84,13 @@ def _hard_violations(conn, form_id: int) -> list[str]:
             problems.append(f'line {n}: expiry date is required for food and drink')
         if expiry is not None and date.fromisoformat(expiry) < today + timedelta(days=EXPIRY_BUFFER_DAYS):
             problems.append(f'line {n}: item is expired')
-        if r['category'] in SEALED_CATEGORIES and attrs.get('sealed') != 'YES':
+        if 'sealed' in seed['required'] and attrs.get('sealed') != 'YES':
             problems.append(f'line {n}: item must be sealed in original packaging')
-        if 'complete_pair' in attrs and attrs['complete_pair'] != 'YES':
+        if 'complete_pair' in seed['required'] and attrs.get('complete_pair') != 'YES':
             problems.append(f'line {n}: pair is incomplete')
+        # R2-04: fail closed. A safety field the item defines must be present and YES (unknown is not YES).
         for flag in FUNCTIONAL_FLAGS:
-            if flag in attrs and attrs[flag] != 'YES':
+            if flag in seed['attributes'] and attrs.get(flag) != 'YES':
                 problems.append(f'line {n}: {flag} is not YES')
     return problems
 
@@ -205,8 +224,12 @@ def precheck_image(conn, donor_id: int, form_id: int, line_id: int) -> int:
 
 
 def add_image(conn, donor_id: int, form_id: int, line_id: int, mime: str, byte_size: int,
-              sha256: str, storage_key: str) -> int:
+              sha256: str, storage_key: str, expected_revision: int | None = None) -> int:
+    """Runs in the caller's write transaction. R2-02: the revision the photo was prepared for must still be
+    current, otherwise the photo would be attached to a newer revision it was never checked against."""
     revision = precheck_image(conn, donor_id, form_id, line_id)
+    if expected_revision is not None and revision != expected_revision:
+        raise ServiceError(409, 'Form was revised while the photo was uploading; please upload it again')
     cur = conn.execute(
         'INSERT INTO donation_images(donation_line_id,revision,storage_key,mime_type,byte_size,sha256,created_at) '
         'VALUES(?,?,?,?,?,?,?)',
