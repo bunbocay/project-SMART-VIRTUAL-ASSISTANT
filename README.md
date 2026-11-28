@@ -31,7 +31,7 @@ Donation_Web/
 
 ```powershell
 nmp install (Tải modules về, prompt cái này 1 lần duy nhất)
-npm run dev
+npm run dev (Chạy Project)
 ```
 
 Mở trình duyệt tại: `http://localhost:3000`
