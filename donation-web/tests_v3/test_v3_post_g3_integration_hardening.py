@@ -277,14 +277,15 @@ def test_policy_alias_change_during_solve_rolls_back_lease(e,monkeypatch):
 
 
 def test_cost_only_diagnostic_does_not_reprice_existing_hold(e,monkeypatch):
-    """ADR01/02 still open: retain existing seed gate and cost-lock semantics."""
+    """Proposed policy: live DB cost for new holds; immutable existing hold."""
     c,a,d,r=e
     fake_groq(monkeypatch,{'status':'PASS','summary':'synthetic','flags':[]})
     f=approved_demand(c,a,r)
     mutate_catalog('token_cost',2)
     ver=c.get('/api/v3/catalog/version').json()
     assert ver['definition_in_sync'] and ver['seed_cost_mismatches']==['NOTEBOOK'] and not ver['in_sync']
-    assert c.get('/api/v3/catalog').status_code==503
+    live=c.get('/api/v3/catalog'); assert live.status_code==200
+    assert next(x for x in live.json()['items'] if x['id']=='NOTEBOOK')['token_cost']==2
     assert token(c,r)['held']==3
     assert c.get(f'/api/v3/requests/{f["id"]}',headers=r).json()['lines'][0]['token_cost']==1
     assert c.post(f'/api/v3/requests/{f["id"]}/cancel',headers=r).status_code==200

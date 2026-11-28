@@ -7,7 +7,7 @@ Block/withdraw (G3-05 write side) are implemented below; unblock/cancel stay wit
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from app.v3.catalog import BY_ID, read_catalog_sync_status
+from app.v3.catalog import BY_ID, read_catalog_sync_status, read_intake_expiry_days
 from app.v3.contracts import DonationReviewIn, LotOut
 from app.v3.donation_service import audit, catalog_drift, utc_now
 from app.v3.service_errors import ServiceError
@@ -22,7 +22,7 @@ def _today_local() -> str:
     return datetime.now(LOCAL_TZ).date().isoformat()
 
 
-def _check_lot_against_line(lot, line, item) -> None:
+def _check_lot_against_line(lot, line, item, *, expiry_buffer=0) -> None:
     """Lot must be an exact slice of the approved donation line. No canonical type change."""
     if lot.item_type_id != line['item_type_id'] or lot.subtype != line['subtype']:
         raise ServiceError(422, f"Lot type does not match donation line {line['id']}")
@@ -36,13 +36,15 @@ def _check_lot_against_line(lot, line, item) -> None:
     if line['condition'] == 'UNUSABLE':
         raise ServiceError(422, f"UNUSABLE line {line['id']} cannot enter inventory")
 
-    # Safety rules from G3_CONG_VIEC (hard rules). ADR06 min_expiry_days is not applied yet.
+    # Apply the same configured admission buffer as G3 submit and G6 approval.
     attrs = lot.attributes
     if item['category'] in FOOD_CATEGORIES:
         if line['condition'] != 'GOOD':
             raise ServiceError(422, 'Food and drink must be condition GOOD')
-        if not line['expiry_date'] or line['expiry_date'] < _today_local():
+        if not line['expiry_date'] or line['expiry_date'] < (datetime.now(LOCAL_TZ).date() + timedelta(days=expiry_buffer)).isoformat():
             raise ServiceError(422, f"Expired or missing expiry on line {line['id']}")
+    elif line['expiry_date'] and line['expiry_date'] < _today_local():
+        raise ServiceError(422, f"Expired item on line {line['id']}")
     if 'sealed' in item['required'] and attrs.get('sealed') != 'YES':
         raise ServiceError(422, f"Item on line {line['id']} must be sealed")
     if 'complete_pair' in item['required'] and attrs.get('complete_pair') != 'YES':
@@ -80,6 +82,10 @@ def create_approved_lots(conn, donation_id: int, payload: DonationReviewIn) -> l
     lines = {r['id']: r for r in conn.execute(
         'SELECT * FROM donation_lines WHERE donation_id=?', (donation_id,)).fetchall()}
 
+    try:
+        expiry_buffer = read_intake_expiry_days(conn)
+    except (ValueError, TypeError) as exc:
+        raise ServiceError(409, 'Invalid min_expiry_days configuration') from exc
     totals: dict[int, int] = {}
     for lot in payload.lots:
         line = lines.get(lot.donation_line_id)
@@ -96,7 +102,7 @@ def create_approved_lots(conn, donation_id: int, payload: DonationReviewIn) -> l
         drift = catalog_drift(conn, line['item_type_id'])
         if drift:
             raise ServiceError(409, f"Line {line['id']}: {drift}")
-        _check_lot_against_line(lot, line, item)
+        _check_lot_against_line(lot, line, item, expiry_buffer=expiry_buffer)
         totals[line['id']] = totals.get(line['id'], 0) + lot.quantity
 
     # Exact split: every approved line must be fully covered by its lots, no more, no less.

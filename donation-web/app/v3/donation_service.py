@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from app.v3 import donation_media as media
 from app.v3.contracts import Assessment, DonationIn, DonationOut, DonationLineOut
-from app.v3.catalog import BY_ID, catalog_drift, validate_attributes, read_catalog_sync_status  # drift check shared with G6
+from app.v3.catalog import BY_ID, catalog_drift, validate_attributes, read_catalog_sync_status, read_intake_expiry_days  # drift check shared with G6
 from app.v3.service_errors import ServiceError, StaleSubmit
 from app.v3.verification import FUNCTIONAL_SAFETY_FIELDS  # one safety list shared with G6 (R2-04)
 
@@ -24,7 +24,6 @@ FOOD_CATEGORIES = ('PACKAGED_FOOD', 'BEVERAGE')
 # R2-01: sealed / complete_pair are decided per item by catalog `required` (same rule G6 uses),
 # not by category. Category OTHER mixes hygiene items (sealed required) with blankets etc. (not required).
 FUNCTIONAL_FLAGS = tuple(sorted(FUNCTIONAL_SAFETY_FIELDS))
-EXPIRY_BUFFER_DAYS = 0  # ADR06 buffer not signed off; 0 = expired only when the date has passed
 
 
 def _check_catalog_active(conn, lines) -> None:
@@ -39,6 +38,10 @@ def _hard_violations(conn, form_id: int) -> list[str]:
     """Hard rules re-read from the stored rows at submit: the catalog may have changed since the draft was saved."""
     today = datetime.now(VN_TZ).date()
     problems: list[str] = []
+    try:
+        expiry_buffer = read_intake_expiry_days(conn)
+    except (ValueError, TypeError):
+        return ['Invalid min_expiry_days configuration']
     if not read_catalog_sync_status(conn)['definition_in_sync']:
         problems.append('catalog definitions out of sync')
     rows = conn.execute(
@@ -69,8 +72,9 @@ def _hard_violations(conn, form_id: int) -> list[str]:
         expiry = r['expiry_date']
         if r['category'] in FOOD_CATEGORIES and expiry is None:
             problems.append(f'line {n}: expiry date is required for food and drink')
-        if expiry is not None and date.fromisoformat(expiry) < today + timedelta(days=EXPIRY_BUFFER_DAYS):
-            problems.append(f'line {n}: item is expired')
+        buffer_days = expiry_buffer if r['category'] in FOOD_CATEGORIES else 0
+        if expiry is not None and date.fromisoformat(expiry) < today + timedelta(days=buffer_days):
+            problems.append(f'line {n}: item is expired or below minimum expiry buffer')
         if 'sealed' in seed['required'] and attrs.get('sealed') != 'YES':
             problems.append(f'line {n}: item must be sealed in original packaging')
         if 'complete_pair' in seed['required'] and attrs.get('complete_pair') != 'YES':
@@ -313,9 +317,17 @@ def finish_submit(conn, donor_id: int, form_id: int, revision: int, assessment: 
 STALE_AI_SECONDS = 300  # a PENDING_AI form older than this is treated as abandoned
 
 
+def _parse_aware_timestamp(updated_at: str) -> datetime:
+    try:
+        started = datetime.fromisoformat(updated_at.replace('Z', '+00:00'))
+        if started.tzinfo is None: raise ValueError('timezone required')
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ServiceError(409, 'Invalid donation timestamp; reconciliation required') from exc
+    return started
+
+
 def _is_stale(updated_at: str) -> bool:
-    started = datetime.strptime(updated_at, '%Y-%m-%dT%H:%M:%S.%fZ').replace(tzinfo=timezone.utc)
-    return (datetime.now(timezone.utc) - started).total_seconds() > STALE_AI_SECONDS
+    return (datetime.now(timezone.utc) - _parse_aware_timestamp(updated_at)).total_seconds() > STALE_AI_SECONDS
 
 
 def release_submit(conn, donor_id: int, form_id: int, attempt: str) -> None:
@@ -350,9 +362,15 @@ def purge_expired_images(conn, days: int = PURGE_AFTER_DAYS, now: datetime | Non
 def reconcile_stuck_submits(conn, older_than_seconds: int = STALE_AI_SECONDS) -> list[int]:
     """Return PENDING_AI forms abandoned for longer than the window to NEEDS_REVIEW (donor can resubmit).
     Safe to run repeatedly; never passes a form and never writes an assessment."""
-    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=older_than_seconds)).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
-    ids = [r['id'] for r in conn.execute(
-        "SELECT id FROM donation_forms WHERE status='PENDING_AI' AND updated_at < ?", (cutoff,))]
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=older_than_seconds)
+    ids = []
+    for row in conn.execute("SELECT id, updated_at FROM donation_forms WHERE status='PENDING_AI'"):
+        try:
+            if _parse_aware_timestamp(row['updated_at']) < cutoff:
+                ids.append(row['id'])
+        except ServiceError:
+            # Corrupt timestamps need explicit reconciliation; no guessing.
+            continue
     for fid in ids:
         conn.execute("UPDATE donation_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=?", (utc_now(), fid))
         audit(conn, None, 'donation_form', fid, 'SUBMIT_RECONCILED', {})

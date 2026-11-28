@@ -5,7 +5,7 @@ The catalog remains the sole authority for IDs and attribute types.
 """
 import re
 import unicodedata
-from app.v3.catalog import CATALOG
+from app.v3.catalog import CATALOG, donation_unconfirmed_fields
 
 
 def normalize(text):
@@ -24,6 +24,9 @@ def find_items(text):
         for term in [item['id'].replace('_', ' '), item['name'], *item['aliases'], *({"INSTANT_NOODLES": ["gói mì" ]}.get(item["id"], []))]:
             for m in re.finditer(r'(?<!\w)' + re.escape(normalize(term)) + r'(?!\w)', text):
                 segment = original[m.start():m.end()]
+                # Vietnamese unaccented 'tay' is also 'hand' in xách tay, not an eraser.
+                if item['id']=='ERASER' and normalize(segment)=='tay' and re.search(r'\bxach\s+$', text[:m.start()]):
+                    continue
                 # Accent-sensitive input must not turn vớ into vở or gói into gối.
                 if any(ord(c) > 127 for c in segment) and segment != term.lower():
                     continue
@@ -120,12 +123,24 @@ def attributes(item, text):
     elif word(text,'chong nuoc'): put('water_resistance','WATERPROOF')
     if word(text,'co ngan laptop'): put('laptop_compartment','YES')
     if word(text,'khong co ngan laptop'): put('laptop_compartment','NO')
-    if any(word(text,x) for x in ('niem phong','nguyen seal','sealed','chua mo')): put('sealed','YES')
-    if any(word(text,x) for x in ('da mo','mat seal','khong niem phong','khong con niem phong','khong sealed','khong nguyen seal')): put('sealed','NO')
-    if word(text,'du doi'): put('complete_pair','YES')
-    if any(word(text,x) for x in ('thieu doi','khong du doi','khong thanh doi')): put('complete_pair','NO')
+    uncertain = re.search(r'\b(?:chua ro|khong ro|co the|hinh nhu|chua chac|khong chac)\b', text)
+    if not uncertain and any(word(text,x) for x in ('niem phong','nguyen seal','sealed','chua mo')): put('sealed','YES')
+    if any(word(text,x) for x in ('da mo','mat seal','khong niem phong','khong con niem phong','khong sealed','khong nguyen seal','chua niem phong','khong chua mo')): put('sealed','NO')
+    if not uncertain and word(text,'du doi'): put('complete_pair','YES')
+    if any(word(text,x) for x in ('thieu doi','khong du doi','khong thanh doi','chua du doi')): put('complete_pair','NO')
     for key, phrases in {
-        'works': ('khong viet duoc', 'khong hoat dong'),
+        'works': ('viet duoc', 'but hoat dong'),
+        'straps_intact': ('quai con nguyen', 'quai nguyen ven'),
+        'strap_intact': ('quai con nguyen', 'quai nguyen ven'),
+        'zipper_works': ('khoa keo hoat dong', 'khoa keo con tot'),
+        'closure_works': ('khoa dong mo hoat dong', 'khoa con tot'),
+    }.items():
+        # Conservative: a negation/uncertainty anywhere in this chunk prevents
+        # positive inference. The donor can confirm manually instead.
+        if not re.search(r'\b(?:khong|chua ro|khong ro|co the|hinh nhu|hong|dut|rach)\b', text):
+            if any(word(text, phrase) for phrase in phrases): put(key, 'YES')
+    for key, phrases in {
+        'works':  ('khong viet duoc', 'khong hoat dong'),
         'straps_intact': ('quai bi hong', 'quai hong', 'quai dut'),
         'strap_intact': ('quai bi hong', 'quai hong', 'quai dut'),
         'zipper_works': ('khoa keo bi hong', 'khoa keo hong', 'khoa keo khong hoat dong'),
@@ -146,8 +161,22 @@ def extract(text, mode):
     if re.search(r'\b(?:hoac|hay)\b', norm):
         return [], ['lines.choice']
     chunks = re.split(r'\s+(?:và|va|cùng|cung)\s+|[;\n]+|,\s*(?=[+-]?\d+\s+(?!trang\b|g\b|ml\b|cm\b))', text, flags=re.I)
-    lines, missing = [], []
+    # 'và' may join two safety confirmations, not two separate items. Merge
+    # only explicit known qualifier-only chunks, never an unknown item.
+    merged = []
     for chunk in chunks:
+        if merged and normalize(chunk).strip(' ,.') in {
+            'quai con nguyen','quai nguyen ven','khoa keo hoat dong','khoa keo con tot',
+            'khoa dong mo hoat dong','khoa con tot','viet duoc','but hoat dong',
+            'quai bi hong','quai hong','quai dut','khoa keo bi hong','khoa keo hong',
+            'khoa keo khong hoat dong','khoa bi hong','khoa hong','khoa khong hoat dong',
+            'khong viet duoc','khong hoat dong','du doi','khong du doi','niem phong','da mo',
+        }:
+            merged[-1] += ', ' + chunk
+        else:
+            merged.append(chunk)
+    lines, missing = [], []
+    for chunk in merged:
         n = normalize(chunk)
         hits = find_items(chunk)
         if len(hits) != 1:
@@ -166,13 +195,13 @@ def extract(text, mode):
             expiry = re.search(r'\b\d{4}-\d{2}-\d{2}\b',n)
             expiry = expiry[0] if expiry else None
             if item['category'] in ('PACKAGED_FOOD','BEVERAGE') and not expiry: missing.append(f'lines.{i}.expiry_date')
-            for key in item['required']:
-                if key not in attrs: missing.append(f'lines.{i}.attributes.{key}')
+            for key in donation_unconfirmed_fields(item['id'], attrs):
+                missing.append(f'lines.{i}.attributes.{key}')
             line = dict(item_type_id=item['id'],subtype=sub,quantity=q,attributes=attrs,condition=cond,expiry_date=expiry)
         else:
             line = dict(item_type_id=item['id'],subtype=sub,quantity=q,requirements=attrs,min_condition=cond)
         # Unknown meaningful qualifier -> do not claim READY. This is deliberately conservative.
-        if re.search(r'\b(?:quan doi|chuyen dung|khong ro|khoang|vai|tam|hon|it nhat|toi da|khong qua)\b',n):
+        if re.search(r'\b(?:quan doi|chuyen dung|khong ro|chua ro|chua chac|khong chac|hinh nhu|co the|khoang|tam|hon|it nhat|toi da|khong qua)\b',n) or re.search(r'\bvài\b',chunk,re.I) or re.search(r'\bvai\s+(?:cai|chiec|quyen|doi|hop|goi)\b',n):
             missing.append(f'lines.{i}.confirmation')
         lines.append(line)
     return lines, list(dict.fromkeys(missing))

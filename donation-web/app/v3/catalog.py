@@ -100,6 +100,30 @@ def request_safety_keys() -> tuple[str, ...]:
     return tuple(sorted(k for k, op in ATTRIBUTE_OPERATORS.items() if op == 'safety_yes'))
 
 
+def donation_required_fields(item_type_id: str) -> tuple[str, ...]:
+    """Required at submission, without mutating the seed or historical DTOs."""
+    item = BY_ID[item_type_id]
+    return tuple(dict.fromkeys([*item['required'], *(
+        key for key in request_safety_keys() if key in item['attributes'])]))
+
+
+def donation_unconfirmed_fields(item_type_id, attrs) -> tuple[str, ...]:
+    """Missing or negative mandatory safety declarations are never inferred."""
+    return tuple(key for key in donation_required_fields(item_type_id)
+                 if (attrs.get(key) != 'YES' if key in request_safety_keys() else attrs.get(key) is None))
+
+
+def read_intake_expiry_days(conn) -> int:
+    """Existing DRAFT/legacy None permits zero buffer; invalid explicit values fail closed."""
+    row = conn.execute("SELECT value_json FROM settings WHERE key='min_expiry_days'").fetchone()
+    value = json.loads(row[0]) if row else None
+    if value is None:
+        return 0
+    if type(value) is not int or not 0 <= value <= 36500:
+        raise ValueError('Invalid min_expiry_days configuration')
+    return value
+
+
 def unconfirmed_functional_fields(item_type_id, attrs) -> tuple[str, ...]:
     """Operational G3 stock must explicitly confirm every defined functional flag.
 
@@ -134,7 +158,7 @@ def get_dynamic_fields(item_type_id: str, *, mode: str = 'donation') -> dict:
     if item is None:
         raise ValueError('Unsupported item type')
     is_supply = mode == 'donation'
-    required_set = set(item['required'])
+    required_set = set(donation_required_fields(item_type_id))
     fields = []
     for key, spec in item['attributes'].items():
         entry = {
@@ -146,6 +170,8 @@ def get_dynamic_fields(item_type_id: str, *, mode: str = 'donation') -> dict:
         }
         if 'values' in spec:
             entry['values'] = (['YES'] if not is_supply and key in request_safety_keys() else list(spec['values']))
+        if is_supply and key in request_safety_keys():
+            entry['submit_requires'] = 'YES'
         if 'min' in spec:
             entry['min'] = spec['min']
         if 'max' in spec:
@@ -180,7 +206,7 @@ def get_canonical_map() -> dict[str, dict]:
     """Read-only canonical summary map for G2-01/G2-02 without altering seed CATALOG/BY_ID."""
     result = {}
     for item in CATALOG:
-        req = list(item['required'])
+        req = list(donation_required_fields(item['id']))
         req_set = set(req)
         opt = [k for k in item['attributes'] if k not in req_set]
         result[item['id']] = {

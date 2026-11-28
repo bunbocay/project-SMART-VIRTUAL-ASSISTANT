@@ -118,7 +118,16 @@
       body: JSON.stringify({ username: $('username').value, password: $('password').value }),
     });
     if (r.status !== 200) { setText('login-msg', 'Sai tài khoản hoặc mật khẩu.'); return; }
-    if (r.body.user.role !== 'ADMIN') { setText('login-msg', 'Trang này dành cho Admin.'); return; }
+    if (r.body.user.role !== 'ADMIN') {
+      $('password').value = '';
+      let revoked = false;
+      try {
+        const logout = await fetch(API + '/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + r.body.access_token } });
+        revoked = logout.status === 204 || logout.status === 401;
+      } catch (e) { /* do not store the rejected token */ }
+      $('login-msg').textContent = 'Trang này dành cho ADMIN.' + (revoked ? '' : ' Chưa xác nhận thu hồi phiên vừa tạo; hãy kiểm tra kết nối.');
+      return;
+    }
     saveToken(r.body.access_token);
     $('password').value = '';
     setText('who', $('username').value);

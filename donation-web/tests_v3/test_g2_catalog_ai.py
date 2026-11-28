@@ -537,15 +537,19 @@ def test_g2_07_catalog_db_sync_and_policy_status(tmp_path, monkeypatch):
     assert res_cat.status_code == 200
     assert res_cat.json()["policy_status"] == "ACTIVE"
 
-    # Simulate DB drift in item_types -> fail closed 503 and in_sync=False
+    # DB token price is authoritative; seed discrepancy remains diagnostic. Structural drift still fails closed.
     with db.get_db(write=True) as conn:
         conn.execute("UPDATE item_types SET token_cost=999 WHERE id='NOTEBOOK'")
 
     res_drift = client.get("/api/v3/catalog")
-    assert res_drift.status_code == 503
+    assert res_drift.status_code == 200
+    assert next(x for x in res_drift.json()["items"] if x["id"]=="NOTEBOOK")["token_cost"]==999
     res_ver_drift = client.get("/api/v3/catalog/version")
     assert res_ver_drift.json()["in_sync"] is False
     assert "divergent:NOTEBOOK" in res_ver_drift.json()["mismatches"]
+    with db.get_db(write=True) as conn:
+        conn.execute("UPDATE item_types SET unit='PIECE' WHERE id='NOTEBOOK'")
+    assert client.get("/api/v3/catalog").status_code == 503
 
 
 def test_g2_06_assessment_bounded_retry_and_redacted_logging(tmp_path, caplog, monkeypatch):

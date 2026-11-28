@@ -768,7 +768,8 @@ def test_r3_g4_weighted_backpack_reject_passes_item_quantity_and_g3_service_erro
     with get_db() as conn:
         assert conn.execute("SELECT held FROM v_token_held WHERE request_line_id = ?", (line_id,)).fetchone()[0] == 0
 
-    # 2. G3 ServiceError (e.g. changing paper_size A4 -> A5) must map to 422 ReviewError (NOT 500) and rollback
+    # 2. Simulated G3 port error on an otherwise valid lot must still map to 422 and roll back.
+    # Source mismatch is now independently rejected by G6 before reaching the port.
     class ServiceError(Exception):
         def __init__(self, msg: str) -> None:
             self.status_code = 422
@@ -798,13 +799,13 @@ def test_r3_g4_weighted_backpack_reject_passes_item_quantity_and_g3_service_erro
             DonationReviewIn(
                 decision="APPROVED",
                 revision=1,
-                reason="try mutate",
+                reason="test port error mapping",
                 lots=[
                     LotIn(
                         donation_line_id=dline_id,
                         item_type_id="NOTEBOOK",
                         subtype="GRID",
-                        attributes={"pages": 100, "blank_pages": 100, "paper_size": "A5"},
+                        attributes={"pages": 100, "blank_pages": 100, "paper_size": "A4"},
                         quantity=2,
                         condition="GOOD",
                         expiry_date=None,

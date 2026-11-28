@@ -91,8 +91,8 @@
     const placeholder = () => el('option', '-- Chọn loại đồ --', { value: '' });
     pick.appendChild(placeholder());
     function clearFields() { fieldsSeq++; box.dataset.type = ''; dyn.textContent = ''; box._sub.textContent = ''; }
-    const qty = el('input', undefined, { type: 'number', min: 1, max: 100000, value: data ? data.quantity : 1 });
-    const cond = el('select'); ['GOOD', 'USABLE', 'UNUSABLE'].forEach((c) => cond.appendChild(el('option', c, { value: c })));
+    const qty = el('input', undefined, { type: 'number', min: 1, max: 100000, value: data ? (data.quantity ?? '') : 1 });
+    const cond = el('select'); cond.appendChild(el('option', '-- Chọn tình trạng --', { value: '' })); ['GOOD', 'USABLE', 'UNUSABLE'].forEach((c) => cond.appendChild(el('option', c, { value: c })));
     const exp = el('input', undefined, { type: 'date' });
     const rm = el('button', 'Xóa dòng', { type: 'button' }); rm.addEventListener('click', () => box.remove());
     box._get = () => {
@@ -113,16 +113,18 @@
         msg(r.status === 200 ? { status: 422, body: { detail: 'Không đọc được thuộc tính vật phẩm.' } } : r);
         return;
       }
+      box._sub.appendChild(el('option', '-- Chọn phân loại --', { value: '' }));
       f.subtype.options.forEach((s) => box._sub.appendChild(el('option', s, { value: s })));
       f.fields.forEach((d) => {
-        const lab = el('label', d.key + (d.required ? ' *' : '') + ' ');
+        const lab = el('label', d.key + (d.required ? ' *' : '') + (d.submit_requires === 'YES' ? ' (cần xác nhận YES trước khi gửi)' : '') + ' ');
         let inp;
         if (d.kind === 'enum') { inp = el('select'); inp.appendChild(el('option', '--', { value: '' })); d.values.forEach((v) => inp.appendChild(el('option', v, { value: v }))); }
         else inp = el('input', undefined, { type: d.kind === 'int' ? 'number' : 'text' });
         inp.dataset.key = d.key; inp.dataset.kind = d.kind; if (preset && preset.attributes && preset.attributes[d.key] != null) inp.value = String(preset.attributes[d.key]);
         lab.appendChild(inp); dyn.appendChild(lab);
       });
-      if (preset) { box._sub.value = preset.subtype; cond.value = preset.condition; exp.value = preset.expiry_date || ''; }
+      if (preset) { box._sub.value = preset.subtype ?? ''; cond.value = preset.condition ?? ''; exp.value = preset.expiry_date || ''; }
+      else if (f.subtype.options.length === 1) box._sub.value = f.subtype.options[0];
       box.dataset.type = id; // only after current fields are ready
     }
     search.addEventListener('input', async () => {
@@ -154,6 +156,7 @@
   async function save() {
     if (state.saving) return;
     const lines = [...$('lines').children].map((b) => b._get());
+    if (lines.some(l => !l.subtype || !l.condition || !Number.isInteger(l.quantity) || l.quantity < 1)) { msg({status:422, body:{detail:'Điền phân loại, tình trạng và số lượng cho mọi dòng.'}}); return; }
     if (!lines.length || lines.some((l) => !l.item_type_id)) { msg({ status: 422, body: { detail: 'Chọn loại đồ cho mọi dòng.' } }); return; }
     state.saving = true; $('save-btn').disabled = true;
     try {
@@ -165,8 +168,9 @@
   async function aiFill() {
     const r = await api('/ai/parse', { method: 'POST', body: JSON.stringify({ mode: 'donation', text: $('ai-text').value }) });
     const d = r.body && r.body.draft; const lines = d && (d.lines || []);
-    if (r.status !== 200 || r.body.status !== 'READY' || !lines.length) { msg({ status: r.status === 200 ? 422 : r.status, body: { detail: (r.body && r.body.message) || 'AI chưa điền được, hãy nhập tay.' } }); return; }
-    $('lines').textContent = ''; lines.forEach((l) => addLine(l)); msg({ status: 200 }, 'AI chỉ điền nháp: hãy kiểm tra từng dòng trước khi lưu.');
+    if (r.status !== 200 || !['READY','NEEDS_CLARIFICATION'].includes(r.body.status) || !lines.length || lines.some(l => !l.item_type_id)) { msg({ status: r.status === 200 ? 422 : r.status, body: { detail: (r.body && r.body.message) || 'AI chưa điền được, hãy nhập tay.' } }); return; }
+    if ($('lines').children.length && !window.confirm('Thay nội dung đang nhập bằng bản nháp AI?')) return;
+    $('lines').textContent = ''; lines.forEach((l) => addLine(l)); msg({ status: 200 }, r.body.status === 'READY' ? 'AI chỉ điền nháp: hãy kiểm tra từng dòng trước khi lưu.' : 'AI chưa đủ thông tin. Hãy xác nhận các trường bắt buộc; không tự chọn YES. ' + (r.body.missing_fields || []).join(', '));
   }
 
   // ---------- detail + photos ----------
@@ -216,7 +220,16 @@
   async function login() {
     const r = await api('/auth/login', { method: 'POST', body: JSON.stringify({ username: $('username').value, password: $('password').value }) });
     if (r.status !== 200) { $('login-msg').textContent = r.status === 0 ? ERR[0] : 'Không đăng nhập được (' + r.status + ').'; return; }
-    if (r.body.user.role !== 'DONOR') { $('login-msg').textContent = 'Trang này dành cho Donor.'; return; }
+    if (r.body.user.role !== 'DONOR') {
+      $('password').value = '';
+      let revoked = false;
+      try {
+        const logout = await fetch(API + '/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + r.body.access_token } });
+        revoked = logout.status === 204 || logout.status === 401;
+      } catch (e) { /* do not store the rejected token */ }
+      $('login-msg').textContent = 'Trang này dành cho DONOR.' + (revoked ? '' : ' Chưa xác nhận thu hồi phiên vừa tạo; hãy kiểm tra kết nối.');
+      return;
+    }
     resetView(); saveToken(r.body.access_token); $('password').value = ''; $('login-msg').textContent = ''; $('who').textContent = r.body.user.display_name; show(true); load();
   }
   $('login-btn').addEventListener('click', login);

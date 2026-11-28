@@ -24,7 +24,7 @@ from fastapi import HTTPException
 
 import app.v3.database as db_mod
 from app.v3.auth import utc
-from app.v3.catalog import BY_ID, catalog_drift, read_catalog_sync_status, validate_request_requirements, unconfirmed_functional_fields
+from app.v3.catalog import BY_ID, catalog_drift, read_catalog_sync_status, validate_request_requirements, unconfirmed_functional_fields, read_intake_expiry_days
 from app.v3.contracts import (
     DonationLineOut,
     DonationOut,
@@ -906,8 +906,10 @@ class ReviewService:
             ).fetchall()
             lines_by_id = {int(r["id"]): r for r in line_rows}
 
-            min_expiry_cfg = _read_setting(conn, "min_expiry_days", 0)
-            min_expiry_days = int(min_expiry_cfg) if type(min_expiry_cfg) is int and min_expiry_cfg > 0 else 0
+            try:
+                min_expiry_days = read_intake_expiry_days(conn)
+            except (ValueError, TypeError) as exc:
+                raise ReviewError(409, "INVALID_POLICY_CONFIG", "Invalid min_expiry_days configuration") from exc
             today_vn = _vn_now(self.clock).date()
 
             qty_by_line: dict[int, int] = {}
@@ -937,6 +939,11 @@ class ReviewService:
                         "CANONICAL_TYPE_MISMATCH",
                         f"Lot item_type_id {lot.item_type_id!r} != source line {src['item_type_id']!r}",
                     )
+
+                if lot.condition != src['condition']:
+                    raise ReviewError(422, 'LOT_CONDITION_MISMATCH', 'Lot condition must match current donation line; request revision instead')
+                if lot.subtype != src['subtype'] or lot.attributes != json.loads(src['attributes_json']) or lot.expiry_date != src['expiry_date']:
+                    raise ReviewError(422, 'LOT_SOURCE_MISMATCH', 'Lot subtype, attributes and expiry must match current donation line; request revision instead')
 
                 item_db = conn.execute(
                     "SELECT active FROM item_types WHERE id = ?",

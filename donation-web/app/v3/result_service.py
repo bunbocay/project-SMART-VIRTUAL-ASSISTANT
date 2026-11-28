@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, Callable, Literal
 
 from app.v3.auth import utc
-from app.v3.catalog import BY_ID, catalog_drift, definition_matches_seed, unconfirmed_functional_fields
+from app.v3.catalog import BY_ID, catalog_drift, definition_matches_seed, unconfirmed_functional_fields, read_catalog_sync_status, read_intake_expiry_days
 from app.v3.contracts import (
     AllocationLine,
     DecisionIn,
@@ -200,6 +200,8 @@ def _ensure_lot_safe_for_handover(
             "INACTIVE_ITEM_TYPE",
             f"Item type {row['item_type_id']!r} is inactive; handover is blocked",
         )
+    if not read_catalog_sync_status(conn)["definition_in_sync"]:
+        raise ResultError(409, "CATALOG_DRIFT", "Live catalog definitions are out of sync; handover blocked")
     drift = catalog_drift(conn, row["item_type_id"])
     if drift:
         raise ResultError(409, "CATALOG_DRIFT", f"Lot {row['lot_id']}: {drift}")
@@ -227,7 +229,7 @@ def _ensure_lot_safe_for_handover(
                         item_type_id=line["item_type_id"], subtype=line["subtype"],
                         requirements=json.loads(line["requirements_json"]),
                         min_condition=line["min_condition"], quantity=max(1, int(row["reserved_quantity"])))
-        check_pair_compatibility(supply, demand, today_vn, min_expiry_days=0)
+        check_pair_compatibility(supply, demand, today_vn, min_expiry_days=read_intake_expiry_days(conn))
     except (VerificationError, ValueError, TypeError) as exc:
         raise ResultError(
             409,

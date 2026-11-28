@@ -45,7 +45,8 @@ def test_catalog_alias_and_scope(client):
     assert lookup('balo quân đội')==[]
     assert client.get('/api/v3/catalog?q=vở').json()['items'][0]['category']=='SCHOOL_SUPPLIES'
     assert client.get('/').status_code==200
-    assert client.get('/api/v3/health').json()['stage']=='foundation'
+    health = client.get('/api/v3/health').json()
+    assert health['stage']=='integration' and health['business_modules']=='G2-G6' and health['acceptance']=='pending'
     assert client.get('/api/items/').status_code==404
     assert client.get('/openapi.json').status_code==200
 
