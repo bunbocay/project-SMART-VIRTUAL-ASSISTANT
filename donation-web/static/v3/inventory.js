@@ -50,6 +50,16 @@
     await loadLots();
   }
 
+  async function detail(lot) {
+    const r = await api('/inventory/' + lot);
+    if (r.status !== 200) { setText('msg', (r.body && r.body.detail) || ('Lỗi ' + r.status)); return; }
+    const l = r.body;
+    setText('lot-detail', 'Lot #' + l.id + ' (dòng nguồn ' + l.donation_line_id + '): ' + l.item_type_id + ' / ' + l.subtype +
+      ' | duyệt ' + l.approved_quantity + ', rút ' + l.withdrawn_quantity + ', giữ ' + l.reserved_quantity +
+      ', đã giao ' + l.delivered_quantity + ', còn tự do ' + l.available_quantity + ' | ' + l.status +
+      ' | tạo ' + l.created_at + ' | cập nhật ' + l.updated_at);
+  }
+
   async function block(lot) {
     const reason = promptReason('Lý do khóa lot');
     if (!reason) { setText('msg', 'Cần nhập lý do.'); return; }
@@ -88,6 +98,11 @@
       bb.disabled = lot.status !== 'AVAILABLE';
       bb.addEventListener('click', () => block(lot.id));
       bd.appendChild(bb);
+      const db = document.createElement('button');
+      db.type = 'button';
+      db.textContent = 'Chi tiết';
+      db.addEventListener('click', () => detail(lot.id));
+      bd.appendChild(db);
       tr.appendChild(bd);
       tbody.appendChild(tr);
     }

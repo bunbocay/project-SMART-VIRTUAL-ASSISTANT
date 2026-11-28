@@ -1,102 +1,164 @@
-// G3-06 donor page (temporary). Uses textContent only; the token lives in sessionStorage when available.
+// G3-06 donor page. DOM is built with createElement/textContent only (no HTML injection).
 (function () {
-  const API = '/api/v3';
-  const KEY = 'f6u_v3_token';
-
+  const API = '/api/v3', KEY = 'f6u_v3_token';
   const $ = (id) => document.getElementById(id);
+  const state = { token: '', editing: null, catalog: {}, rows: [] };
+  try { state.token = sessionStorage.getItem(KEY) || ''; } catch (e) { /* memory only */ }
 
-  function loadToken() {
-    try { return sessionStorage.getItem(KEY) || ''; } catch (e) { return ''; }
-  }
-  function saveToken(t) {
-    try { sessionStorage.setItem(KEY, t); } catch (e) { /* private mode: keep in memory only */ }
-    state.token = t;
-  }
-  function clearToken() {
-    try { sessionStorage.removeItem(KEY); } catch (e) { /* ignore */ }
-    state.token = '';
-  }
-
-  const state = { token: loadToken() };
+  const saveToken = (t) => { state.token = t; try { sessionStorage.setItem(KEY, t); } catch (e) { /* ignore */ } };
+  const clearToken = () => { state.token = ''; try { sessionStorage.removeItem(KEY); } catch (e) { /* ignore */ } };
 
   async function api(path, opts = {}) {
-    const headers = { 'Content-Type': 'application/json' };
-    if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
-    const res = await fetch(API + path, { ...opts, headers });
-    let body = null;
-    try { body = await res.json(); } catch (e) { body = null; }
-    return { status: res.status, body };
+    const headers = { ...(opts.headers || {}) };
+    if (!(opts.body instanceof FormData)) headers['Content-Type'] = 'application/json';
+    if (state.token) headers.Authorization = 'Bearer ' + state.token;
+    try {
+      const res = await fetch(API + path, { ...opts, headers });
+      let body = null; try { body = await res.json(); } catch (e) { /* no json */ }
+      return { status: res.status, body };
+    } catch (e) { return { status: 0, body: null }; }
   }
-
-  function show(loggedIn) {
-    $('login-box').hidden = loggedIn;
-    $('app-box').hidden = !loggedIn;
+  const ERR = { 0: 'Không kết nối được máy chủ.', 401: 'Phiên đã hết hạn, hãy đăng nhập lại.', 403: 'Không đủ quyền.',
+    404: 'Không tìm thấy.', 409: 'Xung đột trạng thái.', 422: 'Dữ liệu chưa hợp lệ.', 501: 'Chức năng chưa có.', 503: 'Dịch vụ tạm thời không dùng được.' };
+  function msg(r, okText) {
+    const el = $('msg'); const ok = r.status >= 200 && r.status < 300;
+    let d = r.body && r.body.detail; if (d && typeof d !== 'string') d = 'Dữ liệu chưa hợp lệ.';
+    el.className = ok ? 'ok' : 'err';
+    el.textContent = ok ? okText : (ERR[r.status] || ('Lỗi ' + r.status)) + (d ? ' ' + d : '');
+    if (r.status === 401) { clearToken(); show(false); }
   }
-
-  function setText(id, text) { $(id).textContent = text || ''; }
-
-  function cell(text) {
-    const td = document.createElement('td');
-    td.textContent = String(text);
-    return td;
+  function el(tag, text, attrs) {
+    const n = document.createElement(tag); if (text !== undefined) n.textContent = text;
+    Object.entries(attrs || {}).forEach(([k, v]) => { n[k] = v; }); return n;
   }
+  function show(loggedIn) { $('login-box').hidden = loggedIn; $('app-box').hidden = !loggedIn; }
 
-  async function loadForms() {
-    setText('msg', '');
+  // ---------- list ----------
+  async function load() {
     const r = await api('/donations');
-    if (r.status === 401) { clearToken(); show(false); setText('login-msg', 'Phiên đăng nhập đã hết hạn.'); return; }
-    if (r.status !== 200) { setText('msg', 'Không tải được danh sách (' + r.status + ').'); return; }
-    const tbody = $('rows');
-    tbody.textContent = '';
-    for (const f of r.body) {
-      const tr = document.createElement('tr');
-      tr.appendChild(cell(f.id));
-      tr.appendChild(cell(f.status));
-      tr.appendChild(cell(f.revision));
-      tr.appendChild(cell(f.lines ? f.lines.length : 0));
-      const td = document.createElement('td');
+    if (r.status !== 200) { msg(r); return; }
+    state.rows = r.body; const tb = $('rows'); tb.textContent = '';
+    r.body.forEach((f) => {
+      const tr = el('tr');
+      [f.id, f.status, f.revision, f.lines.length].forEach((v) => tr.appendChild(el('td', String(v))));
+      const td = el('td');
+      const btn = (t, fn) => { const b = el('button', t, { type: 'button' }); b.addEventListener('click', fn); td.appendChild(b); };
+      btn('Chi tiết', () => openDetail(f.id));
       if (f.status === 'DRAFT' || f.status === 'NEEDS_REVIEW') {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.textContent = 'Gửi xét duyệt';
-        btn.addEventListener('click', () => submitForm(f.id));
-        td.appendChild(btn);
+        btn('Sửa', () => openEditor(f)); btn('Gửi xét duyệt', () => submit(f.id)); btn('Hủy phiếu', () => cancel(f.id));
       }
-      tr.appendChild(td);
-      tbody.appendChild(tr);
+      tr.appendChild(td); tb.appendChild(tr);
+    });
+  }
+  async function submit(id) { const r = await api('/donations/' + id + '/submit', { method: 'POST' }); msg(r, 'Đã gửi. Trạng thái: ' + (r.body && r.body.status)); load(); }
+  async function cancel(id) {
+    if (!window.confirm('Hủy phiếu này?')) return;
+    const r = await api('/donations/' + id + '/cancel', { method: 'POST' }); msg(r, 'Đã hủy phiếu.'); load();
+  }
+
+  // ---------- editor ----------
+  async function fieldsFor(id) {
+    if (!state.catalog[id]) { const r = await api('/catalog/' + encodeURIComponent(id) + '/fields?mode=donation'); if (r.status !== 200) return null; state.catalog[id] = r.body; }
+    return state.catalog[id];
+  }
+  function addLine(data) {
+    const box = el('fieldset'); box.dataset.type = '';
+    const search = el('input', undefined, { placeholder: 'Tìm loại đồ (vd: balo, sách vở)' });
+    const pick = el('select'); const dyn = el('div');
+    const qty = el('input', undefined, { type: 'number', min: 1, max: 100000, value: data ? data.quantity : 1 });
+    const cond = el('select'); ['GOOD', 'USABLE', 'UNUSABLE'].forEach((c) => cond.appendChild(el('option', c, { value: c })));
+    const exp = el('input', undefined, { type: 'date' });
+    const rm = el('button', 'Xóa dòng', { type: 'button' }); rm.addEventListener('click', () => box.remove());
+    box._get = () => {
+      const attrs = {}; dyn.querySelectorAll('[data-key]').forEach((i) => {
+        if (i.value === '') return; attrs[i.dataset.key] = i.dataset.kind === 'int' ? Number(i.value) : i.value; });
+      const line = { item_type_id: box.dataset.type, subtype: box._sub.value, attributes: attrs, quantity: Number(qty.value), condition: cond.value };
+      if (exp.value) line.expiry_date = exp.value; return line;
+    };
+    box._sub = el('select');
+    async function choose(id, preset) {
+      box.dataset.type = id; dyn.textContent = ''; box._sub.textContent = '';
+      const f = await fieldsFor(id); if (!f) { msg({ status: 404, body: null }); return; }
+      f.subtype.options.forEach((s) => box._sub.appendChild(el('option', s, { value: s })));
+      f.fields.forEach((d) => {
+        const lab = el('label', d.key + (d.required ? ' *' : '') + ' ');
+        let inp;
+        if (d.kind === 'enum') { inp = el('select'); inp.appendChild(el('option', '--', { value: '' })); d.values.forEach((v) => inp.appendChild(el('option', v, { value: v }))); }
+        else inp = el('input', undefined, { type: d.kind === 'int' ? 'number' : 'text' });
+        inp.dataset.key = d.key; inp.dataset.kind = d.kind; if (preset && preset.attributes && preset.attributes[d.key] != null) inp.value = String(preset.attributes[d.key]);
+        lab.appendChild(inp); dyn.appendChild(lab);
+      });
+      if (preset) { box._sub.value = preset.subtype; cond.value = preset.condition; exp.value = preset.expiry_date || ''; }
+    }
+    search.addEventListener('input', async () => {
+      const r = await api('/catalog/lookup?q=' + encodeURIComponent(search.value)); pick.textContent = '';
+      ((r.body && r.body.candidates) || []).forEach((c) => { const id = c.item_type_id || c.id; if (id) pick.appendChild(el('option', c.name || id, { value: id })); });
+    });
+    pick.addEventListener('change', () => choose(pick.value));
+    [search, pick, box._sub, dyn].forEach((n) => box.appendChild(n));
+    [['Số lượng', qty], ['Tình trạng', cond], ['Hạn dùng', exp]].forEach(([t, n]) => { const l = el('label', t + ' '); l.appendChild(n); box.appendChild(l); });
+    box.appendChild(rm); $('lines').appendChild(box);
+    if (data) { search.value = data.item_type_id; choose(data.item_type_id, data); }
+  }
+  function openEditor(form) {
+    state.editing = form ? form.id : null; $('detail').hidden = true; $('editor').hidden = false; $('lines').textContent = '';
+    $('editor-title').textContent = form ? 'Sửa phiếu #' + form.id : 'Phiếu mới';
+    (form ? form.lines : [null]).forEach((l) => addLine(l));
+  }
+  async function save() {
+    const lines = [...$('lines').children].map((b) => b._get());
+    if (!lines.length || lines.some((l) => !l.item_type_id)) { msg({ status: 422, body: { detail: 'Chọn loại đồ cho mọi dòng.' } }); return; }
+    const r = state.editing ? await api('/donations/' + state.editing, { method: 'PATCH', body: JSON.stringify({ lines }) })
+                            : await api('/donations', { method: 'POST', body: JSON.stringify({ lines }) });
+    msg(r, 'Đã lưu nháp. Hãy mở Chi tiết để tải ảnh cho từng dòng.'); if (r.status < 300) { $('editor').hidden = true; load(); }
+  }
+  async function aiFill() {
+    const r = await api('/ai/parse', { method: 'POST', body: JSON.stringify({ mode: 'donation', text: $('ai-text').value }) });
+    const d = r.body && r.body.draft; const lines = d && (d.lines || []);
+    if (r.status !== 200 || r.body.status !== 'READY' || !lines.length) { msg({ status: r.status === 200 ? 422 : r.status, body: { detail: (r.body && r.body.message) || 'AI chưa điền được, hãy nhập tay.' } }); return; }
+    $('lines').textContent = ''; lines.forEach((l) => addLine(l)); msg({ status: 200 }, 'AI chỉ điền nháp: hãy kiểm tra từng dòng trước khi lưu.');
+  }
+
+  // ---------- detail + photos ----------
+  async function openDetail(id) {
+    const r = await api('/donations/' + id); if (r.status !== 200) { msg(r); return; }
+    const f = r.body; $('editor').hidden = true; $('detail').hidden = false;
+    $('detail-title').textContent = 'Phiếu #' + f.id + ' — ' + f.status + ' (revision ' + f.revision + ')';
+    const body = $('detail-body'); body.textContent = '';
+    for (const ln of f.lines) {
+      const box = el('fieldset'); box.appendChild(el('p', '#' + ln.line_order + ' ' + ln.item_type_id + ' / ' + ln.subtype + ' × ' + ln.quantity + ' (' + ln.condition + '), đã duyệt: ' + ln.approved_quantity));
+      for (const imgId of ln.image_ids) {
+        const ir = await fetch(API + '/donations/' + id + '/lines/' + ln.id + '/images/' + imgId, { headers: { Authorization: 'Bearer ' + state.token } });
+        if (ir.ok) { const img = el('img', undefined, { alt: 'Ảnh minh chứng', width: 120 }); img.src = URL.createObjectURL(await ir.blob()); box.appendChild(img); }
+        else box.appendChild(el('span', ' [ảnh lỗi hoặc thiếu: ' + ir.status + '] ', { className: 'err' }));
+      }
+      if (f.status === 'DRAFT' || f.status === 'NEEDS_REVIEW') {
+        const file = el('input', undefined, { type: 'file', accept: 'image/jpeg,image/png,image/webp' });
+        const consent = el('input', undefined, { type: 'checkbox' }); const cl = el('label', ' Tôi đồng ý dùng ảnh này để xét duyệt (không chụp mặt/giấy tờ). '); cl.prepend(consent);
+        const up = el('button', 'Tải ảnh lên', { type: 'button' });
+        up.addEventListener('click', async () => {
+          if (!file.files[0]) return; const fd = new FormData(); fd.append('file', file.files[0]); fd.append('consent', consent.checked ? 'true' : 'false');
+          const u = await api('/donations/' + id + '/lines/' + ln.id + '/images', { method: 'POST', body: fd }); msg(u, 'Đã tải ảnh.'); if (u.status === 201) openDetail(id);
+        });
+        [file, cl, up].forEach((n) => box.appendChild(n));
+      }
+      body.appendChild(box);
     }
   }
 
-  async function submitForm(id) {
-    setText('msg', 'Đang gửi và đánh giá ảnh...');
-    const r = await api('/donations/' + id + '/submit', { method: 'POST' });
-    if (r.status === 200) { setText('msg', 'Đã gửi. Trạng thái: ' + r.body.status); }
-    else if (r.body && r.body.detail) { setText('msg', String(r.body.detail)); }
-    else { setText('msg', 'Gửi thất bại (' + r.status + ').'); }
-    await loadForms();
-  }
-
   async function login() {
-    setText('login-msg', '');
-    const r = await api('/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ username: $('username').value, password: $('password').value }),
-    });
-    if (r.status !== 200) { setText('login-msg', 'Sai tài khoản hoặc mật khẩu.'); return; }
-    saveToken(r.body.access_token);
-    $('password').value = '';
-    setText('who', $('username').value);
-    show(true);
-    await loadForms();
+    const r = await api('/auth/login', { method: 'POST', body: JSON.stringify({ username: $('username').value, password: $('password').value }) });
+    if (r.status !== 200) { $('login-msg').textContent = 'Sai tài khoản hoặc mật khẩu.'; return; }
+    if (r.body.user.role !== 'DONOR') { $('login-msg').textContent = 'Trang này dành cho Donor.'; return; }
+    saveToken(r.body.access_token); $('who').textContent = r.body.user.display_name; show(true); load();
   }
-
-  function logout() {
-    clearToken();
-    show(false);
-  }
-
   $('login-btn').addEventListener('click', login);
-  $('logout-btn').addEventListener('click', logout);
-  show(!!state.token);
-  if (state.token) loadForms();
+  $('logout-btn').addEventListener('click', () => { clearToken(); show(false); });
+  $('new-btn').addEventListener('click', () => openEditor(null));
+  $('add-line').addEventListener('click', () => addLine(null));
+  $('save-btn').addEventListener('click', save);
+  $('ai-btn').addEventListener('click', aiFill);
+  $('close-editor').addEventListener('click', () => { $('editor').hidden = true; });
+  $('close-detail').addEventListener('click', () => { $('detail').hidden = true; });
+  if (state.token) { show(true); load(); } else show(false);
 })();

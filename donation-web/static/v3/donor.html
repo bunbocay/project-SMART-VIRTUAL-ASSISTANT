@@ -3,37 +3,53 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>G3 — Phiếu tặng của tôi (tạm)</title>
+<title>Phiếu tặng của tôi</title>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 16px; max-width: 760px; }
+  body { font-family: system-ui, sans-serif; margin: 16px; max-width: 860px; color: #222; }
+  h1, h2 { color: #b00020; }
   table { border-collapse: collapse; width: 100%; }
   th, td { border: 1px solid #ccc; padding: 6px; text-align: left; font-size: 14px; }
-  .note { color: #666; font-size: 12px; }
-  .err { color: #b00020; }
-  input { padding: 4px; margin: 2px 0; width: 100%; box-sizing: border-box; }
-  button { padding: 6px 10px; margin-top: 6px; }
+  fieldset { border: 1px solid #b00020; margin: 8px 0; padding: 8px; }
+  label { display: block; margin: 4px 0; font-size: 14px; }
+  input, select, textarea { padding: 4px; max-width: 100%; box-sizing: border-box; }
+  button { padding: 6px 10px; margin: 4px 4px 0 0; background: #b00020; color: #fff; border: 0; border-radius: 4px; cursor: pointer; }
+  button:disabled { background: #999; }
+  .note { color: #666; font-size: 12px; } .err { color: #b00020; } .ok { color: #1b5e20; }
 </style>
 </head>
 <body>
 <h1>Phiếu tặng của tôi</h1>
-<p class="note">Giao diện G3 tạm thời để kiểm thử. Layout cuối cùng sẽ theo G1.</p>
-
 <section id="login-box">
   <label>Tên đăng nhập <input id="username" autocomplete="username"></label>
   <label>Mật khẩu <input id="password" type="password" autocomplete="current-password"></label>
   <button id="login-btn" type="button">Đăng nhập</button>
   <p id="login-msg" class="err"></p>
 </section>
-
 <section id="app-box" hidden>
-  <p>Đang đăng nhập: <span id="who"></span> <button id="logout-btn" type="button">Đăng xuất</button></p>
-  <p id="msg" class="err"></p>
+  <p>Đang đăng nhập: <span id="who"></span> <button id="logout-btn" type="button">Đăng xuất</button>
+     <a href="/static/v3/results/index.html">Xem kết quả phân bổ</a></p>
+  <p id="msg" role="status"></p>
+  <button id="new-btn" type="button">+ Tạo phiếu mới</button>
   <table>
-    <thead><tr><th>Mã phiếu</th><th>Trạng thái</th><th>Revision</th><th>Số dòng</th><th>Thao tác</th></tr></thead>
+    <thead><tr><th>Mã</th><th>Trạng thái</th><th>Rev</th><th>Dòng</th><th>Thao tác</th></tr></thead>
     <tbody id="rows"></tbody>
   </table>
+  <section id="editor" hidden>
+    <h2 id="editor-title"></h2>
+    <label>Mô tả nhanh (AI điền nháp, bạn kiểm tra lại) <textarea id="ai-text" rows="2" maxlength="4000"></textarea></label>
+    <button id="ai-btn" type="button">Điền nháp bằng AI</button>
+    <div id="lines"></div>
+    <button id="add-line" type="button">+ Thêm dòng</button>
+    <button id="save-btn" type="button">Lưu nháp</button>
+    <button id="close-editor" type="button">Đóng</button>
+  </section>
+  <section id="detail" hidden>
+    <h2 id="detail-title"></h2>
+    <div id="detail-body"></div>
+    <p class="note">Mỗi dòng cần 1–3 ảnh thật của revision hiện tại. Ảnh chỉ dùng để Admin duyệt.</p>
+    <button id="close-detail" type="button">Đóng</button>
+  </section>
 </section>
-
 <script src="donor.js"></script>
 </body>
 </html>
