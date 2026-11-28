@@ -46,6 +46,10 @@ def _check_lot_against_line(lot, line, item) -> None:
         raise ServiceError(422, f"Item on line {line['id']} must be sealed")
     if 'complete_pair' in item['attributes'] and attrs.get('complete_pair') != 'YES':
         raise ServiceError(422, f"Pair on line {line['id']} must be complete")
+    # R1-04: functional flags. Unknown (absent) counts as unsafe: fail closed, never stock it.
+    for flag in ('straps_intact', 'zipper_works', 'closure_works', 'works'):
+        if flag in item['attributes'] and attrs.get(flag) != 'YES':
+            raise ServiceError(422, f"{flag} on line {line['id']} must be YES")
 
 
 def create_approved_lots(conn, donation_id: int, payload: DonationReviewIn) -> list[int]:
@@ -61,6 +65,8 @@ def create_approved_lots(conn, donation_id: int, payload: DonationReviewIn) -> l
 
     if form['status'] != 'APPROVED':
         raise ServiceError(409, 'Donation must be APPROVED before creating lots')
+    if payload.revision != form['revision']:
+        raise ServiceError(409, 'Donation was revised after review; lots not created')
 
     existing = conn.execute(
         'SELECT 1 FROM inventory_lots l JOIN donation_lines d ON d.id=l.donation_line_id '
@@ -79,6 +85,10 @@ def create_approved_lots(conn, donation_id: int, payload: DonationReviewIn) -> l
         item = BY_ID.get(line['item_type_id'])
         if item is None:
             raise ServiceError(422, 'Unsupported item type')
+        # R1-04 / T03: the DB flag decides, not the Python seed; a type switched off after donation must not stock.
+        active = conn.execute('SELECT active FROM item_types WHERE id=?', (line['item_type_id'],)).fetchone()
+        if active is None or active['active'] != 1:
+            raise ServiceError(422, f"Item type of line {line['id']} is not active")
         _check_lot_against_line(lot, line, item)
         totals[line['id']] = totals.get(line['id'], 0) + lot.quantity
 

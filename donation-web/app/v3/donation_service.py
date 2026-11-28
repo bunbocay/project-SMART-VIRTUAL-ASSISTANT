@@ -4,9 +4,11 @@ All functions receive the caller's connection and never commit. Router owns the 
 AI submit, image upload and approval are NOT here (G3-02/03, G6).
 """
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from app.v3 import donation_media as media
 from app.v3.contracts import Assessment, DonationIn, DonationOut, DonationLineOut
+from app.v3.catalog import BY_ID, validate_attributes
 from app.v3.service_errors import ServiceError
 
 EDITABLE_STATUSES = ('DRAFT', 'NEEDS_REVIEW')
@@ -16,7 +18,62 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
 
 
+VN_TZ = ZoneInfo('Asia/Ho_Chi_Minh')
+FOOD_CATEGORIES = ('PACKAGED_FOOD', 'BEVERAGE')
+SEALED_CATEGORIES = ('PACKAGED_FOOD', 'BEVERAGE', 'OTHER')  # hygiene items are category OTHER in the catalog
+FUNCTIONAL_FLAGS = ('straps_intact', 'zipper_works', 'closure_works', 'works')
+EXPIRY_BUFFER_DAYS = 0  # ADR06 buffer not signed off; 0 = expired only when the date has passed
+
+
+def _check_catalog_active(conn, lines) -> None:
+    # R1-01: the Python seed can differ from the DB; the DB flag decides.
+    for line in lines:
+        row = conn.execute('SELECT active FROM item_types WHERE id=?', (line.item_type_id,)).fetchone()
+        if row is None or row['active'] != 1:
+            raise ServiceError(422, f'Item type {line.item_type_id} is not active')
+
+
+def _hard_violations(conn, form_id: int) -> list[str]:
+    """Hard rules re-read from the stored rows at submit: the catalog may have changed since the draft was saved."""
+    today = datetime.now(VN_TZ).date()
+    problems: list[str] = []
+    rows = conn.execute(
+        'SELECT dl.line_order, dl.item_type_id, dl.subtype, dl.attributes_json, dl.expiry_date, '
+        'it.active, it.category, it.definition_json '
+        'FROM donation_lines dl JOIN item_types it ON it.id=dl.item_type_id '
+        'WHERE dl.donation_id=? ORDER BY dl.line_order', (form_id,)).fetchall()
+    for r in rows:
+        n = r['line_order']
+        if r['active'] != 1:
+            problems.append(f'line {n} uses an inactive item type')
+            continue
+        catalog_now = json.loads(json.dumps(BY_ID.get(r['item_type_id']), ensure_ascii=False))
+        if json.loads(r['definition_json']) != catalog_now:
+            problems.append(f'line {n}: catalog definition changed since the draft was saved')
+            continue
+        attrs = json.loads(r['attributes_json'])
+        try:
+            validate_attributes(r['item_type_id'], r['subtype'], attrs, supply=True)
+        except ValueError as exc:
+            problems.append(f'line {n}: {exc}')
+            continue
+        expiry = r['expiry_date']
+        if r['category'] in FOOD_CATEGORIES and expiry is None:
+            problems.append(f'line {n}: expiry date is required for food and drink')
+        if expiry is not None and date.fromisoformat(expiry) < today + timedelta(days=EXPIRY_BUFFER_DAYS):
+            problems.append(f'line {n}: item is expired')
+        if r['category'] in SEALED_CATEGORIES and attrs.get('sealed') != 'YES':
+            problems.append(f'line {n}: item must be sealed in original packaging')
+        if 'complete_pair' in attrs and attrs['complete_pair'] != 'YES':
+            problems.append(f'line {n}: pair is incomplete')
+        for flag in FUNCTIONAL_FLAGS:
+            if flag in attrs and attrs[flag] != 'YES':
+                problems.append(f'line {n}: {flag} is not YES')
+    return problems
+
+
 def _insert_lines(conn, form_id: int, payload: DonationIn) -> None:
+    _check_catalog_active(conn, payload.lines)
     for order, line in enumerate(payload.lines, start=1):
         conn.execute(
             'INSERT INTO donation_lines(donation_id,line_order,item_type_id,subtype,attributes_json,'
@@ -165,14 +222,21 @@ def begin_submit(conn, donor_id: int, form_id: int):
                          (form_id,)).fetchall()
     if not lines:
         raise ServiceError(422, 'Form has no lines')
+    # G3-01 / R1-01: hard rules are re-read from the stored rows, before any photo or AI step.
+    problems = _hard_violations(conn, form_id)
+    if problems:
+        raise ServiceError(422, 'Form cannot be submitted: ' + '; '.join(problems[:5]))
     paths: list[str] = []
     for ln in lines:
-        keys = [r['storage_key'] for r in conn.execute(
-            'SELECT storage_key FROM donation_images WHERE donation_line_id=? AND revision=? ORDER BY id',
-            (ln['id'], row['revision'])).fetchall()]
+        stored = conn.execute(
+            'SELECT storage_key, sha256 FROM donation_images WHERE donation_line_id=? AND revision=? ORDER BY id',
+            (ln['id'], row['revision'])).fetchall()
+        keys = [r['storage_key'] for r in stored]
         if not (media.MIN_IMAGES_PER_LINE <= len(keys) <= media.MAX_IMAGES_PER_LINE):
             raise ServiceError(422, f"Line {ln['line_order']} needs "
                                     f"{media.MIN_IMAGES_PER_LINE}-{media.MAX_IMAGES_PER_LINE} photos at revision {row['revision']}")
+        for r in stored:  # R1-02: the file must still exist and match its upload hash
+            media.verify_stored(r['storage_key'], r['sha256'])
         paths.extend(str(media.path_for(k)) for k in keys)
     attempt = utc_now()  # this attempt's token; only the attempt holding it may finish or release
     conn.execute("UPDATE donation_forms SET status='PENDING_AI', updated_at=? WHERE id=?", (attempt, form_id))

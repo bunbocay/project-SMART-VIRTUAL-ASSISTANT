@@ -1,5 +1,7 @@
 """G3-02 photo rules and G3-03 submit with AI. Provisional ADR07 values (see docs/G3_ADR07_ADR08_TAM_CHOT.md)."""
+from io import BytesIO
 import pytest
+from PIL import Image
 from fastapi.testclient import TestClient
 from app.v3 import database as db
 from app.v3 import donation_media as media
@@ -9,16 +11,23 @@ from main import app
 from tests_v3.g3_helpers import food, notebook, login_as, count
 
 
-def png(size=64):
-    return b'\x89PNG\r\n\x1a\n' + b'\x00' * size
+def _decodable(fmt):
+    buf = BytesIO()
+    Image.new('RGB', (8, 8), (10, 120, 200)).save(buf, fmt)
+    return buf.getvalue()
 
 
-def jpg(size=64):
-    return b'\xff\xd8\xff\xe0' + b'\x00' * size
+def png(size=None):
+    """Real, decodable PNG. Pass size only for oversize tests (raw bytes, rejected before decoding)."""
+    return _decodable('PNG') if size is None else b'\x89PNG\r\n\x1a\n' + b'\x00' * size
 
 
-def webp(size=64):
-    return b'RIFF' + b'\x00\x00\x00\x00' + b'WEBP' + b'\x00' * size
+def jpg(size=None):
+    return _decodable('JPEG') if size is None else b'\xff\xd8\xff\xe0' + b'\x00' * size
+
+
+def webp(size=None):
+    return _decodable('WEBP') if size is None else b'RIFF' + b'\x00\x00\x00\x00' + b'WEBP' + b'\x00' * size
 
 
 @pytest.fixture(autouse=True)
@@ -95,6 +104,36 @@ def test_fourth_photo_on_a_line_is_refused(client):
         assert upload(client, h, fid, line, png()).status_code == 201
     assert upload(client, h, fid, line, png()).status_code == 409
     assert count('SELECT count(*) FROM donation_images') == media.MAX_IMAGES_PER_LINE
+
+
+def test_truncated_image_is_refused(client):
+    h = login_as(client, 'donor1', 'DONOR')
+    fid, (line,) = make_form(client, h)
+    assert upload(client, h, fid, line, png()[:40]).status_code == 422
+    assert count('SELECT count(*) FROM donation_images') == 0
+
+
+def _stored_key(img_id):
+    with db.get_db() as c:
+        return c.execute('SELECT storage_key FROM donation_images WHERE id=?', (img_id,)).fetchone()[0]
+
+
+def test_missing_stored_file_is_409_on_read_and_submit(client):
+    h = login_as(client, 'donor1', 'DONOR')
+    fid, (line,) = make_form(client, h)
+    img = upload(client, h, fid, line, png()).json()['id']
+    media.path_for(_stored_key(img)).unlink()
+    assert client.get(f'/api/v3/donations/{fid}/lines/{line}/images/{img}', headers=h).status_code == 409
+    assert client.post(f'/api/v3/donations/{fid}/submit', headers=h).status_code == 409
+    assert count(f"SELECT count(*) FROM donation_forms WHERE id={fid} AND status='DRAFT'") == 1
+
+
+def test_file_changed_on_disk_is_409(client):
+    h = login_as(client, 'donor1', 'DONOR')
+    fid, (line,) = make_form(client, h)
+    img = upload(client, h, fid, line, png()).json()['id']
+    media.path_for(_stored_key(img)).write_bytes(jpg())  # valid bytes, but the hash no longer matches
+    assert client.get(f'/api/v3/donations/{fid}/lines/{line}/images/{img}', headers=h).status_code == 409
 
 
 def test_read_image_owner_and_admin_only(client):
@@ -218,3 +257,14 @@ def test_audit_events_written_for_upload_and_submit(client):
     with db.get_db() as c:
         events = [r[0] for r in c.execute('SELECT event FROM audit_events ORDER BY id').fetchall()]
     assert 'UPLOADED' in events and 'SUBMIT_STARTED' in events and 'AI_ASSESSED' in events
+
+
+def test_too_many_pixels_refused(client):
+    # T04: a small file that declares a huge image (pixel bomb) is refused before any decode.
+    h = login_as(client, 'donor1', 'DONOR')
+    fid, (line,) = make_form(client, h)
+    buf = BytesIO()
+    Image.new('L', (6000, 5000)).save(buf, 'PNG')  # 30 M pixels, above the 25 M provisional limit
+    r = upload(client, h, fid, line, buf.getvalue())
+    assert r.status_code == 422
+    assert stored_files() == []

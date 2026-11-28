@@ -4,6 +4,8 @@ from fastapi.testclient import TestClient
 from app.v3 import database as db
 from app.v3.catalog import CATALOG
 from main import app
+from app.v3.ai_provider import get_donation_ai
+from app.v3.contracts import Assessment
 
 FOOD = next(x for x in CATALOG if x['category'] == 'PACKAGED_FOOD')
 
@@ -120,6 +122,72 @@ def test_cancel_draft_then_no_further_edit(client):
     r = client.post(f'/api/v3/donations/{fid}/cancel', headers=h)
     assert r.status_code == 200 and r.json()['status'] == 'CANCELLED'
     assert client.patch(f'/api/v3/donations/{fid}', json={'lines': [notebook(9)]}, headers=h).status_code == 409
+
+
+def test_inactive_item_type_refused_on_create_revise_and_submit(client):
+    # R1-01 regression: an item type switched off in the DB must block every write path.
+    h = login_as(client, 'donor_inactive', 'DONOR')
+    fid = client.post('/api/v3/donations', json={'lines': [notebook()]}, headers=h).json()['id']
+    with db.get_db(write=True) as c:
+        c.execute("UPDATE item_types SET active=0 WHERE id='NOTEBOOK'")
+    assert client.post('/api/v3/donations', json={'lines': [notebook()]}, headers=h).status_code == 422
+    assert client.patch(f'/api/v3/donations/{fid}', json={'lines': [notebook(9)]}, headers=h).status_code == 422
+    assert client.post(f'/api/v3/donations/{fid}/submit', headers=h).status_code == 422
+    # Refused writes roll back: the old draft is still DRAFT with its original quantity.
+    assert count(f"SELECT count(*) FROM donation_forms WHERE id={fid} AND status='DRAFT'") == 1
+    assert count(f"SELECT quantity FROM donation_lines WHERE donation_id={fid}") == 5
+
+
+def _shoes(complete_pair='NO'):
+    return {'item_type_id': 'SHOES', 'subtype': 'SPORT', 'attributes': {'size_eu': 42, 'complete_pair': complete_pair},
+            'quantity': 1, 'condition': 'GOOD'}
+
+
+def _backpack(straps='NO'):
+    return {'item_type_id': 'BACKPACK', 'subtype': 'SCHOOL', 'attributes': {'straps_intact': straps, 'zipper_works': 'YES'},
+            'quantity': 1, 'condition': 'GOOD'}
+
+
+class _CountingAI:
+    provider = 'fake'
+    model = 'fake'
+
+    def __init__(self):
+        self.calls = 0
+
+    def assess_donation(self, form, image_paths):
+        self.calls += 1
+        return Assessment(status='PASS', summary='ok')
+
+
+@pytest.mark.parametrize('line,reason', [
+    ({**food(), 'attributes': food_attrs(sealed='NO')}, 'must be sealed'),
+    (food(expiry='2020-01-01'), 'is expired'),
+    (_shoes(complete_pair='NO'), 'pair is incomplete'),
+    (_backpack(straps='NO'), 'straps_intact is not YES'),
+], ids=['unsealed_food', 'expired_food', 'incomplete_pair', 'unsafe_strap'])
+def test_unsafe_lines_block_submit_before_ai(client, line, reason):
+    # G3-01 / D04 / T12: a draft may be saved, but submit must refuse hard-rule violations and never call AI.
+    h = login_as(client, 'donor1', 'DONOR')
+    fid = client.post('/api/v3/donations', json={'lines': [line]}, headers=h).json()['id']
+    fake = _CountingAI()
+    app.dependency_overrides[get_donation_ai] = lambda: fake
+    try:
+        r = client.post(f'/api/v3/donations/{fid}/submit', headers=h)
+    finally:
+        app.dependency_overrides.pop(get_donation_ai, None)
+    assert r.status_code == 422 and reason in r.text, r.text  # the rule itself, not the photo check
+    assert fake.calls == 0
+    assert count(f"SELECT count(*) FROM donation_forms WHERE id={fid} AND status='DRAFT'") == 1
+
+
+def test_catalog_definition_drift_blocks_submit(client):
+    h = login_as(client, 'donor1', 'DONOR')
+    fid = client.post('/api/v3/donations', json={'lines': [notebook()]}, headers=h).json()['id']
+    with db.get_db(write=True) as c:
+        c.execute("UPDATE item_types SET definition_json='{}' WHERE id='NOTEBOOK'")
+    r = client.post(f'/api/v3/donations/{fid}/submit', headers=h)
+    assert r.status_code == 422 and 'definition changed' in r.text
 
 
 def test_submit_without_photos_is_422_not_stub(client):

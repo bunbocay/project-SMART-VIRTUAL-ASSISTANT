@@ -79,6 +79,7 @@ def upload_image(form_id: int, line_id: int, file: UploadFile = File(...), conse
         data = file.file.read(media.MAX_IMAGE_BYTES + 1)
         media.check_size(data)
         mime = media.detect_mime(data)
+        media.verify_image(data, mime)  # R1-02: decode, not just signature
         with get_db() as c:
             dsvc.precheck_image(c, user.id, form_id, line_id)  # no file written if this fails
         key, sha = media.store(data, mime)
@@ -100,6 +101,7 @@ def read_image(form_id: int, line_id: int, image_id: int, user: UserOut = Depend
     try:
         with get_db() as c:
             row = dsvc.get_image_row(c, user.id, user.role == 'ADMIN', form_id, line_id, image_id)
+        media.verify_stored(row['storage_key'], row['sha256'])  # R1-02: missing or changed file -> 409, not 500
         return FileResponse(media.path_for(row['storage_key']), media_type=row['mime_type'])
     except ServiceError as e:
         raise _fail(e)

@@ -181,3 +181,51 @@ def test_inventory_routes_are_admin_only(client):
     admin = admin_headers(client)
     assert client.get('/api/v3/inventory', headers=admin).status_code == 200
     assert client.get('/api/v3/inventory/9999', headers=admin).status_code == 404
+
+
+def test_inactive_item_type_refused_at_finalize(client):
+    # T03: G6 approval must not create stock from a type switched off after the draft was saved.
+    donor = login_as(client, 'donor1', 'DONOR')
+    form_id, (nb,) = setup_approved(client, donor, [notebook(5)], [5])
+    with db.get_db(write=True) as c:
+        c.execute("UPDATE item_types SET active=0 WHERE id='NOTEBOOK'")
+    with pytest.raises(ServiceError) as e:
+        create_lots(form_id, 'APPROVED', [lot_dict(nb, notebook(5), 5)])
+    assert e.value.status == 422
+    assert count('SELECT count(*) FROM inventory_lots') == 0
+
+
+def test_backpack_with_broken_straps_not_put_into_stock(client):
+    # T12 / R1-04: a backpack whose straps are not intact must never become available stock.
+    donor = login_as(client, 'donor1', 'DONOR')
+    bag = {'item_type_id': 'BACKPACK', 'subtype': 'SCHOOL',
+           'attributes': {'straps_intact': 'NO', 'zipper_works': 'YES'}, 'quantity': 2, 'condition': 'GOOD'}
+    form_id, (bp,) = setup_approved(client, donor, [bag], [2])
+    with pytest.raises(ServiceError) as e:
+        create_lots(form_id, 'APPROVED', [lot_dict(bp, bag, 2)])
+    assert e.value.status == 422
+    assert count('SELECT count(*) FROM inventory_lots') == 0
+
+
+def test_incomplete_pair_not_put_into_stock(client):
+    # T12: one shoe of a pair is not stock.
+    donor = login_as(client, 'donor1', 'DONOR')
+    shoes = {'item_type_id': 'SHOES', 'subtype': 'SPORT',
+             'attributes': {'size_eu': 42, 'complete_pair': 'NO'}, 'quantity': 1, 'condition': 'GOOD'}
+    form_id, (sh,) = setup_approved(client, donor, [shoes], [1])
+    with pytest.raises(ServiceError) as e:
+        create_lots(form_id, 'APPROVED', [lot_dict(sh, shoes, 1)])
+    assert e.value.status == 422
+    assert count('SELECT count(*) FROM inventory_lots') == 0
+
+
+def test_lots_for_a_revised_form_are_refused(client):
+    # T13: the approval was for revision 1; the form was revised afterwards, so no lots may be created.
+    donor = login_as(client, 'donor1', 'DONOR')
+    form_id, (nb,) = setup_approved(client, donor, [notebook(5)], [5])
+    payload = DonationReviewIn(decision='APPROVED', revision=2, lots=[lot_dict(nb, notebook(5), 5)])
+    with pytest.raises(ServiceError) as e:
+        with db.get_db(write=True) as c:
+            isvc.create_approved_lots(c, form_id, payload)
+    assert e.value.status == 409
+    assert count('SELECT count(*) FROM inventory_lots') == 0
