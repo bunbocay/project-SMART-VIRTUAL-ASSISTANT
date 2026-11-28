@@ -72,7 +72,7 @@ def cancel(form_id: int, user: UserOut = Depends(D)):
 
 @router.post('/donations/{form_id}/lines/{line_id}/images', status_code=201, response_model=ImageOut)
 def upload_image(form_id: int, line_id: int, file: UploadFile = File(...), consent: bool = Form(...),
-                 user: UserOut = Depends(D)):
+                 expected_revision: int | None = Form(None), user: UserOut = Depends(D)):
     try:
         if not consent:
             raise ServiceError(422, 'Consent to upload this photo is required')
@@ -82,6 +82,8 @@ def upload_image(form_id: int, line_id: int, file: UploadFile = File(...), conse
         media.verify_image(data, mime)  # R1-02: decode, not just signature
         with get_db() as c:
             revision = dsvc.precheck_image(c, user.id, form_id, line_id)  # no file written if this fails
+        if expected_revision is not None and expected_revision != revision:  # R2-02: tab is showing an old revision
+            raise _fail(ServiceError(409, 'Form was revised; reload it and upload the photo again'))
         key, sha = media.store(data, mime)
         try:
             with get_db(write=True) as c:

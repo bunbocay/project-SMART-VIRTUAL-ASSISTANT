@@ -13,6 +13,7 @@ try:
 except ImportError:  # decoder missing: uploads must fail closed
     Image = None
 from app.v3.database import BASE
+from app.v3.review_service import ReviewError, verify_evidence_bytes  # R2-03: same guard as G6 approval
 from app.v3.service_errors import ServiceError
 
 MIN_IMAGES_PER_LINE = 1
@@ -62,8 +63,11 @@ def verify_image(data: bytes, mime: str) -> None:
             probe.verify()
         with Image.open(BytesIO(data)) as img:
             img.load()  # full decode: catches truncated or corrupt data
+        verify_evidence_bytes(mime, data)  # R2-03: structure + decode + dimension rules as G6
     except ServiceError:
         raise
+    except ReviewError:
+        raise ServiceError(422, 'Image is outside the evidence safety limits')
     except Exception:
         raise ServiceError(422, 'Image cannot be decoded')
 

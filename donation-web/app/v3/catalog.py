@@ -425,3 +425,18 @@ def read_catalog_sync_status(conn) -> dict:
         'item_count': len(CATALOG),
         'active_count': sum(1 for r in rows if r['active'] == 1),
     }
+
+
+def catalog_drift(conn, item_type_id: str) -> str | None:
+    """R2-06: the DB row must still match the canonical catalog item. Returns a reason, or None.
+    Compares name/category/unit too: a unit change does not touch definition_json."""
+    seed = BY_ID.get(item_type_id)
+    row = conn.execute('SELECT name, category, unit, definition_json FROM item_types WHERE id=?',
+                       (item_type_id,)).fetchone()
+    if seed is None or row is None:
+        return 'item type is no longer in the catalog'
+    if (row['name'], row['category'], row['unit']) != (seed['name'], seed['category'], seed['unit']):
+        return 'catalog name, category or unit changed since the draft was saved'
+    if json.loads(row['definition_json']) != json.loads(json.dumps(seed, ensure_ascii=False)):
+        return 'catalog definition changed since the draft was saved'
+    return None

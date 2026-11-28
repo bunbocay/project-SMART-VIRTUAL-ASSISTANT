@@ -24,7 +24,7 @@ from fastapi import HTTPException
 
 import app.v3.database as db_mod
 from app.v3.auth import utc
-from app.v3.catalog import BY_ID, validate_attributes
+from app.v3.catalog import BY_ID, catalog_drift, validate_attributes
 from app.v3.contracts import (
     DonationLineOut,
     DonationOut,
@@ -400,6 +400,12 @@ def _decode_and_verify_image_bytes(mime_type: str, raw_bytes: bytes, image_id: i
             "CORRUPT_EVIDENCE_IMAGE",
             f"Image {image_id} failed full image decode verification",
         ) from exc
+
+
+def verify_evidence_bytes(mime_type: str, raw_bytes: bytes, image_id: int = 0) -> None:
+    """Public entry for G3 upload checks (R2-03): the same structure, decode, format and dimension rules
+    G6 applies at approval. Raises ReviewError when G6 would refuse the photo."""
+    _decode_and_verify_image_bytes(mime_type, raw_bytes, image_id)
 
 
 def _verify_evidence_image_on_disk(
@@ -997,6 +1003,12 @@ class ReviewService:
                     "Real G3 InventoryService is not configured; operational Donor approval is disabled",
                 )
 
+            # R2-06 (G6 fail-closed): refuse approval when a line's catalog item changed since the draft was
+            # reviewed. Checked before any write, so the approval transaction rolls back cleanly.
+            for src_line in lines_by_id.values():
+                drift = catalog_drift(conn, src_line["item_type_id"])
+                if drift:
+                    raise ReviewError(409, "CATALOG_CHANGED", f"Line {src_line['id']}: {drift}")
             conn.execute(
                 "INSERT INTO review_records(donation_id, revision, admin_id, source, decision, reason, created_at) "
                 "VALUES(?, ?, ?, 'ADMIN', 'APPROVED', ?, ?)",

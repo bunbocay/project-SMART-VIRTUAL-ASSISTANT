@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from app.v3 import donation_media as media
 from app.v3.contracts import Assessment, DonationIn, DonationOut, DonationLineOut
-from app.v3.catalog import BY_ID, validate_attributes
+from app.v3.catalog import BY_ID, catalog_drift, validate_attributes  # drift check shared with G6
 from app.v3.service_errors import ServiceError, StaleSubmit
 from app.v3.verification import FUNCTIONAL_SAFETY_FIELDS  # one safety list shared with G6 (R2-04)
 
@@ -25,21 +25,6 @@ FOOD_CATEGORIES = ('PACKAGED_FOOD', 'BEVERAGE')
 # not by category. Category OTHER mixes hygiene items (sealed required) with blankets etc. (not required).
 FUNCTIONAL_FLAGS = tuple(sorted(FUNCTIONAL_SAFETY_FIELDS))
 EXPIRY_BUFFER_DAYS = 0  # ADR06 buffer not signed off; 0 = expired only when the date has passed
-
-
-def catalog_drift(conn, item_type_id: str) -> str | None:
-    """R2-06: the DB row must still match the canonical catalog item. Returns a reason, or None.
-    Compares name/category/unit too: a unit change does not touch definition_json."""
-    seed = BY_ID.get(item_type_id)
-    row = conn.execute('SELECT name, category, unit, definition_json FROM item_types WHERE id=?',
-                       (item_type_id,)).fetchone()
-    if seed is None or row is None:
-        return 'item type is no longer in the catalog'
-    if (row['name'], row['category'], row['unit']) != (seed['name'], seed['category'], seed['unit']):
-        return 'catalog name, category or unit changed since the draft was saved'
-    if json.loads(row['definition_json']) != json.loads(json.dumps(seed, ensure_ascii=False)):
-        return 'catalog definition changed since the draft was saved'
-    return None
 
 
 def _check_catalog_active(conn, lines) -> None:

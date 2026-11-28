@@ -137,7 +137,7 @@
         const consent = el('input', undefined, { type: 'checkbox' }); const cl = el('label', ' Tôi đồng ý dùng ảnh này để xét duyệt (không chụp mặt/giấy tờ). '); cl.prepend(consent);
         const up = el('button', 'Tải ảnh lên', { type: 'button' });
         up.addEventListener('click', async () => {
-          if (!file.files[0]) return; const fd = new FormData(); fd.append('file', file.files[0]); fd.append('consent', consent.checked ? 'true' : 'false');
+          if (!file.files[0]) return; const fd = new FormData(); fd.append('file', file.files[0]); fd.append('consent', consent.checked ? 'true' : 'false'); fd.append('expected_revision', String(f.revision));
           const u = await api('/donations/' + id + '/lines/' + ln.id + '/images', { method: 'POST', body: fd }); msg(u, 'Đã tải ảnh.'); if (u.status === 201) openDetail(id);
         });
         [file, cl, up].forEach((n) => box.appendChild(n));
