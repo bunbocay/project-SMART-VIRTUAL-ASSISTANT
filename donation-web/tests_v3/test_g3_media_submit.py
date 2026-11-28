@@ -221,13 +221,13 @@ def test_ai_exception_becomes_unavailable_never_pass(client):
     assert count("SELECT count(*) FROM ai_assessments WHERE status='PASS'") == 0
 
 
-def test_default_provider_without_g2_is_unavailable(client):
+def test_default_provider_is_g2_and_unavailable_without_key(client):
     h = login_as(client, 'donor1', 'DONOR')
     fid, (line,) = make_form(client, h)
     with_photos(client, h, fid, line)
     r = client.post(f'/api/v3/donations/{fid}/submit', headers=h)
     assert r.status_code == 200
-    assert count("SELECT count(*) FROM ai_assessments WHERE status='UNAVAILABLE' AND provider='none'") == 1
+    assert count("SELECT count(*) FROM ai_assessments WHERE status='UNAVAILABLE' AND provider='groq'") == 1
 
 
 def test_no_edit_or_second_submit_while_pending(client):
@@ -240,12 +240,13 @@ def test_no_edit_or_second_submit_while_pending(client):
     assert client.patch(f'/api/v3/donations/{fid}', json={'lines': [notebook(9)]}, headers=h).status_code == 409
 
 
-def test_edit_refused_while_lines_have_photos(client):
-    # Replacing lines would orphan photos, so PATCH is blocked until photo management is designed.
+def test_edit_allowed_with_photos_but_old_photos_not_reused(client):
+    # G3-R1-03: editing is allowed now; the old photos stay as history but are not reused.
     h = login_as(client, 'donor1', 'DONOR')
     fid, (line,) = make_form(client, h)
     with_photos(client, h, fid, line)
-    assert client.patch(f'/api/v3/donations/{fid}', json={'lines': [notebook(9)]}, headers=h).status_code == 409
+    r = client.patch(f'/api/v3/donations/{fid}', json={'lines': [notebook(9)]}, headers=h)
+    assert r.status_code == 200 and r.json()['lines'][0]['image_ids'] == []
 
 
 def test_audit_events_written_for_upload_and_submit(client):

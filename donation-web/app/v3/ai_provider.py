@@ -1,8 +1,7 @@
 """Donation AI provider wiring (G3-03).
 
-No real provider exists in this repo yet (G2 owns the Groq call). Until G2 merges, the default
-returns UNAVAILABLE, so the flow goes to Admin review and never auto-passes. Tests override
-get_donation_ai with a fake. When G2 lands, replace get_donation_ai, keep the same port.
+Default is the G2 service (V3AIService). Without GROQ_API_KEY / AI_VISION_MODEL it returns UNAVAILABLE,
+so the flow goes to Admin review and never auto-passes. Tests override get_donation_ai with a fake.
 """
 from app.v3.contracts import Assessment
 
@@ -16,4 +15,5 @@ class UnavailableAI:
 
 
 def get_donation_ai():
-    return UnavailableAI()
+    from app.v3.ai_service import V3AIService  # local import: avoids an import cycle at module load
+    return V3AIService()

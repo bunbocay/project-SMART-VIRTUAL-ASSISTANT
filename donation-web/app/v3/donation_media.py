@@ -8,7 +8,10 @@ from io import BytesIO
 import os
 import uuid
 from pathlib import Path
-from PIL import Image
+try:
+    from PIL import Image
+except ImportError:  # decoder missing: uploads must fail closed
+    Image = None
 from app.v3.database import BASE
 from app.v3.service_errors import ServiceError
 
@@ -43,6 +46,8 @@ _PIL_FORMAT = {'image/jpeg': 'JPEG', 'image/png': 'PNG', 'image/webp': 'WEBP'}
 
 def verify_image(data: bytes, mime: str) -> None:
     """R1-02: the bytes must really decode as the claimed format. A magic-byte signature is not enough."""
+    if Image is None:
+        raise ServiceError(503, 'Image decoder unavailable; uploads are disabled')
     try:
         with Image.open(BytesIO(data)) as probe:
             if probe.format != _PIL_FORMAT[mime]:

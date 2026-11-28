@@ -14,7 +14,7 @@ from app.v3.auth import require_role
 from app.v3.contracts import Assessment, DonationIn, DonationOut, ImageOut, LotOut, UserOut
 from app.v3.database import get_db
 from app.v3.g3_models import BlockIn, WithdrawIn
-from app.v3.service_errors import ServiceError
+from app.v3.service_errors import ServiceError, StaleSubmit
 
 router = APIRouter(prefix='/api/v3', tags=['G3 Donor & Inventory'])
 D = require_role('DONOR')
@@ -129,6 +129,11 @@ def submit(form_id: int, user: UserOut = Depends(D), ai=Depends(get_donation_ai)
         with get_db(write=True) as c:
             return dsvc.finish_submit(c, user.id, form_id, revision, assessment,
                                       getattr(ai, 'provider', 'unknown'), getattr(ai, 'model', ''), attempt)
+    except StaleSubmit as e:
+        # Evidence/catalog changed under the AI call: free the form so the donor is not stuck.
+        with get_db(write=True) as c:
+            dsvc.release_submit(c, user.id, form_id, attempt)
+        raise _fail(e)
     except ServiceError as e:
         raise _fail(e)
     except Exception:

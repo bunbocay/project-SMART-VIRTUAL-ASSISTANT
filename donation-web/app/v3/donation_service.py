@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from app.v3 import donation_media as media
 from app.v3.contracts import Assessment, DonationIn, DonationOut, DonationLineOut
 from app.v3.catalog import BY_ID, validate_attributes
-from app.v3.service_errors import ServiceError
+from app.v3.service_errors import ServiceError, StaleSubmit
 
 EDITABLE_STATUSES = ('DRAFT', 'NEEDS_REVIEW')
 
@@ -38,7 +38,7 @@ def _hard_violations(conn, form_id: int) -> list[str]:
     today = datetime.now(VN_TZ).date()
     problems: list[str] = []
     rows = conn.execute(
-        'SELECT dl.line_order, dl.item_type_id, dl.subtype, dl.attributes_json, dl.expiry_date, '
+        'SELECT dl.line_order, dl.item_type_id, dl.subtype, dl.attributes_json, dl.expiry_date, dl.condition, '
         'it.active, it.category, it.definition_json '
         'FROM donation_lines dl JOIN item_types it ON it.id=dl.item_type_id '
         'WHERE dl.donation_id=? ORDER BY dl.line_order', (form_id,)).fetchall()
@@ -57,6 +57,10 @@ def _hard_violations(conn, form_id: int) -> list[str]:
         except ValueError as exc:
             problems.append(f'line {n}: {exc}')
             continue
+        if r['condition'] == 'UNUSABLE':
+            problems.append(f'line {n}: UNUSABLE items cannot be submitted for stock')
+        elif r['category'] in FOOD_CATEGORIES and r['condition'] != 'GOOD':
+            problems.append(f'line {n}: food and drink must be condition GOOD')
         expiry = r['expiry_date']
         if r['category'] in FOOD_CATEGORIES and expiry is None:
             problems.append(f'line {n}: expiry date is required for food and drink')
@@ -113,24 +117,38 @@ def revise_draft(conn, donor_id: int, form_id: int, payload: DonationIn) -> None
     row = load_form(conn, form_id, donor_id)
     if row['status'] not in EDITABLE_STATUSES:
         raise ServiceError(409, f"Form in status {row['status']} cannot be edited")
-    has_images = conn.execute(
-        'SELECT 1 FROM donation_images i JOIN donation_lines l ON l.id=i.donation_line_id '
-        'WHERE l.donation_id=? LIMIT 1', (form_id,)).fetchone()
-    if has_images:
-        # Lines are replaced wholesale; image rows reference line IDs, so block until image
-        # management (G3-02) defines how images are carried over or removed.
-        raise ServiceError(409, 'Form has uploaded images; line replacement not yet supported')
-    conn.execute('DELETE FROM donation_lines WHERE donation_id=?', (form_id,))
-    _insert_lines(conn, form_id, payload)
-    conn.execute('UPDATE donation_forms SET revision=revision+1, updated_at=? WHERE id=?',
-                 (utc_now(), form_id))
+    old_lines = conn.execute('SELECT * FROM donation_lines WHERE donation_id=? ORDER BY line_order', (form_id,)).fetchall()
+    _check_catalog_active(conn, payload.lines)
+    # G3-R1-03: lines are updated in place by line_order so line ids and photos of earlier revisions are
+    # kept (history is never deleted). Photos of an older revision are not reused: submit and image_ids
+    # only look at the current revision, so the donor uploads fresh evidence for the new content.
+    for extra in old_lines[len(payload.lines):]:
+        if conn.execute('SELECT 1 FROM donation_images WHERE donation_line_id=? LIMIT 1', (extra['id'],)).fetchone():
+            raise ServiceError(409, f"Line {extra['line_order']} has photos and cannot be removed; keep it or cancel the form")
+    before = [{'line_order': r['line_order'], 'item_type_id': r['item_type_id'], 'subtype': r['subtype'],
+               'attributes': json.loads(r['attributes_json']), 'quantity': r['quantity'],
+               'condition': r['condition'], 'expiry_date': r['expiry_date']} for r in old_lines]
+    now = utc_now()
+    for order, line in enumerate(payload.lines, start=1):
+        args = (line.item_type_id, line.subtype, json.dumps(line.attributes, ensure_ascii=False, sort_keys=True),
+                line.condition, line.expiry_date, line.quantity)
+        if order <= len(old_lines):
+            conn.execute('UPDATE donation_lines SET item_type_id=?,subtype=?,attributes_json=?,condition=?,'
+                         'expiry_date=?,quantity=?,updated_at=? WHERE id=?', (*args, now, old_lines[order - 1]['id']))
+        else:
+            conn.execute('INSERT INTO donation_lines(donation_id,line_order,item_type_id,subtype,attributes_json,'
+                         'condition,expiry_date,quantity) VALUES(?,?,?,?,?,?,?,?)', (form_id, order, *args))
+    for extra in old_lines[len(payload.lines):]:
+        conn.execute('DELETE FROM donation_lines WHERE id=?', (extra['id'],))
+    conn.execute('UPDATE donation_forms SET revision=revision+1, updated_at=? WHERE id=?', (now, form_id))
+    audit(conn, donor_id, 'donation_form', form_id, 'REVISED', {'from_revision': row['revision'], 'before': before})
 
 
 def cancel_draft(conn, donor_id: int, form_id: int) -> None:
     row = load_form(conn, form_id, donor_id)
-    # Only DRAFT is cancelled here. Other states need a policy decision (ADR08).
-    if row['status'] != 'DRAFT':
-        raise ServiceError(409, f"Only DRAFT forms can be cancelled, got {row['status']}")
+    # Donor may cancel any state it may also edit. Sent/approved forms need a policy decision (ADR08).
+    if row['status'] not in EDITABLE_STATUSES:
+        raise ServiceError(409, f"Only DRAFT or NEEDS_REVIEW forms can be cancelled, got {row['status']}")
     conn.execute("UPDATE donation_forms SET status='CANCELLED', updated_at=? WHERE id=?",
                  (utc_now(), form_id))
 
@@ -141,7 +159,8 @@ def to_out(conn, row) -> DonationOut:
     out_lines = []
     for ln in lines:
         image_ids = [r['id'] for r in conn.execute(
-            'SELECT id FROM donation_images WHERE donation_line_id=? ORDER BY id', (ln['id'],))]
+            'SELECT id FROM donation_images WHERE donation_line_id=? AND revision=? ORDER BY id',
+            (ln['id'], row['revision']))]
         out_lines.append(DonationLineOut(
             id=ln['id'], line_order=ln['line_order'], item_type_id=ln['item_type_id'],
             subtype=ln['subtype'], attributes=json.loads(ln['attributes_json']),
@@ -210,6 +229,24 @@ def get_image_row(conn, user_id: int, is_admin: bool, form_id: int, line_id: int
     return row
 
 
+def _evidence_paths(conn, form_id: int, revision: int) -> list[str]:
+    """Photos of the given revision: count per line, file present, hash unchanged (R1-02). Returns paths."""
+    lines = conn.execute('SELECT id, line_order FROM donation_lines WHERE donation_id=? ORDER BY line_order',
+                         (form_id,)).fetchall()
+    paths: list[str] = []
+    for ln in lines:
+        stored = conn.execute(
+            'SELECT storage_key, sha256 FROM donation_images WHERE donation_line_id=? AND revision=? ORDER BY id',
+            (ln['id'], revision)).fetchall()
+        if not (media.MIN_IMAGES_PER_LINE <= len(stored) <= media.MAX_IMAGES_PER_LINE):
+            raise ServiceError(422, f"Line {ln['line_order']} needs "
+                                    f"{media.MIN_IMAGES_PER_LINE}-{media.MAX_IMAGES_PER_LINE} photos at revision {revision}")
+        for r in stored:
+            media.verify_stored(r['storage_key'], r['sha256'])
+        paths.extend(str(media.path_for(r['storage_key'])) for r in stored)
+    return paths
+
+
 def begin_submit(conn, donor_id: int, form_id: int):
     """Hard checks, then mark PENDING_AI. Returns (revision, form snapshot, image paths).
     The caller commits, then calls AI outside any write transaction."""
@@ -226,18 +263,7 @@ def begin_submit(conn, donor_id: int, form_id: int):
     problems = _hard_violations(conn, form_id)
     if problems:
         raise ServiceError(422, 'Form cannot be submitted: ' + '; '.join(problems[:5]))
-    paths: list[str] = []
-    for ln in lines:
-        stored = conn.execute(
-            'SELECT storage_key, sha256 FROM donation_images WHERE donation_line_id=? AND revision=? ORDER BY id',
-            (ln['id'], row['revision'])).fetchall()
-        keys = [r['storage_key'] for r in stored]
-        if not (media.MIN_IMAGES_PER_LINE <= len(keys) <= media.MAX_IMAGES_PER_LINE):
-            raise ServiceError(422, f"Line {ln['line_order']} needs "
-                                    f"{media.MIN_IMAGES_PER_LINE}-{media.MAX_IMAGES_PER_LINE} photos at revision {row['revision']}")
-        for r in stored:  # R1-02: the file must still exist and match its upload hash
-            media.verify_stored(r['storage_key'], r['sha256'])
-        paths.extend(str(media.path_for(k)) for k in keys)
+    paths = _evidence_paths(conn, form_id, row['revision'])
     attempt = utc_now()  # this attempt's token; only the attempt holding it may finish or release
     conn.execute("UPDATE donation_forms SET status='PENDING_AI', updated_at=? WHERE id=?", (attempt, form_id))
     audit(conn, donor_id, 'donation_form', form_id, 'SUBMIT_STARTED', {'revision': row['revision']})
@@ -251,6 +277,16 @@ def finish_submit(conn, donor_id: int, form_id: int, revision: int, assessment: 
     row = load_form(conn, form_id, donor_id)
     if row['status'] != 'PENDING_AI' or row['revision'] != revision or row['updated_at'] != attempt:
         raise ServiceError(409, 'Form changed or was resubmitted during AI assessment')
+    # Re-check what the AI looked at: the catalog or the photos may have changed while the call ran.
+    try:
+        problems = _hard_violations(conn, form_id)
+        if not problems:
+            _evidence_paths(conn, form_id, revision)
+    except ServiceError as exc:
+        problems = [exc.message]
+    if problems:
+        raise StaleSubmit(409, 'Evidence or catalog changed during AI assessment; result discarded: '
+                          + '; '.join(problems[:3]))
     conn.execute(
         'INSERT INTO ai_assessments(donation_id,revision,status,provider,model,result_json,created_at) '
         'VALUES(?,?,?,?,?,?,?)',
@@ -296,3 +332,15 @@ def purge_expired_images(conn, days: int = PURGE_AFTER_DAYS, now: datetime | Non
         audit(conn, None, 'donation_image', r['id'], 'IMAGE_PURGED', {'form_id': r['form_id']})
         keys.append(r['storage_key'])
     return keys
+
+
+def reconcile_stuck_submits(conn, older_than_seconds: int = STALE_AI_SECONDS) -> list[int]:
+    """Return PENDING_AI forms abandoned for longer than the window to NEEDS_REVIEW (donor can resubmit).
+    Safe to run repeatedly; never passes a form and never writes an assessment."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=older_than_seconds)).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    ids = [r['id'] for r in conn.execute(
+        "SELECT id FROM donation_forms WHERE status='PENDING_AI' AND updated_at < ?", (cutoff,))]
+    for fid in ids:
+        conn.execute("UPDATE donation_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=?", (utc_now(), fid))
+        audit(conn, None, 'donation_form', fid, 'SUBMIT_RECONCILED', {})
+    return ids

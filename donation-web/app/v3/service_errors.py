@@ -9,3 +9,7 @@ class ServiceError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
+
+
+class StaleSubmit(ServiceError):
+    """Raised when evidence or catalog changed while the AI was running; the router releases the form."""

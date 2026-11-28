@@ -2,7 +2,7 @@
 
 create_approved_lots is called by G6 inside G6's own transaction (same connection).
 This module never commits, never opens get_db, and never calls external services.
-Block/withdraw (G3-05 write side) is NOT implemented: depends on ADR08/09.
+Block/withdraw (G3-05 write side) are implemented below; unblock/cancel stay with G6 (ADR08/09).
 """
 import json
 import sqlite3
