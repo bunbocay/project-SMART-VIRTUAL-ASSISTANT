@@ -1,4 +1,4 @@
-# Tấm Lòng Vàng — Hệ thống Quyên góp Theo Sự kiện (Python + FastAPI + SQL)
+# Hệ thống Quyên góp Theo Sự kiện (Python + FastAPI + SQL)
 
 Phiên bản Python của hệ thống quản lý chiến dịch quyên góp và phân phát hiện vật theo mô hình sự kiện, sử dụng **FastAPI**, **SQLite**, **Jinja2**, **SciPy MILP**, **Pillow** và **Groq**.
 
