@@ -140,10 +140,10 @@ async function loadItemFields(itemTypeId) {
     let input;
     if (f.kind === 'enum') {
       input = document.createElement('select');
-      if (!f.required) {
+      {
         const emptyOpt = document.createElement('option');
         emptyOpt.value = '';
-        emptyOpt.textContent = mode === 'donation' ? '-- Không rõ (null/bỏ qua) --' : '-- Không yêu cầu --';
+        emptyOpt.textContent = f.required ? '-- Chọn giá trị thực tế --' : mode === 'donation' ? '-- Không rõ (null/bỏ qua) --' : '-- Không yêu cầu --';
         input.appendChild(emptyOpt);
       }
       for (const v of f.values) {
@@ -226,5 +226,8 @@ modeEl.addEventListener('change', () => {
 formEl.addEventListener('submit', (e) => {
   e.preventDefault();
   const payload = buildLinePayload();
+  if (modeEl.value === 'donation' && currentSpec && currentSpec.fields.some(f => f.submit_requires === 'YES' && payload?.attributes?.[f.key] !== 'YES')) {
+    outputEl.textContent = 'Chưa đủ xác nhận an toàn để gửi phiếu; cần kiểm tra vật phẩm thực tế.'; return;
+  }
   outputEl.textContent = JSON.stringify(payload, null, 2);
 });

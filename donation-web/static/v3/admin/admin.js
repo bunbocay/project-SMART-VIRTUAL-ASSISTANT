@@ -221,14 +221,12 @@
               style: "width: 90px;",
               "aria-label": `Số lượng lô dòng ${line.id}`,
             });
-            const condOptions = line.condition === "USABLE"
-              ? [el("option", { value: "USABLE", text: "USABLE" })]
-              : [
-                el("option", { value: "GOOD", text: "GOOD" }),
-                el("option", { value: "USABLE", text: "USABLE" }),
-              ];
+            // Real G3 currently accepts only exact source-line slices.
+            // Condition/attribute edits remain an ADR08 decision, not a UI override.
+            const condOptions = [el("option", { value: line.condition, text: line.condition })];
             const condSelect = el("select", { "aria-label": `Tình trạng lô dòng ${line.id}` }, condOptions);
-            condSelect.value = defaultCond === "USABLE" || line.condition === "USABLE" ? "USABLE" : "GOOD";
+            condSelect.value = line.condition;
+            condSelect.disabled = true;
 
             const rowDiv = el("div", { className: "lot-split-row" }, [qtyInput, condSelect]);
             const entry = { qtyInput, condSelect };
@@ -321,7 +319,7 @@
                     subtype: line.subtype,
                     attributes: line.attributes,
                     quantity: q,
-                    condition: condSelect.value,
+                    condition: line.condition,
                     expiry_date: line.expiry_date,
                   });
                 }

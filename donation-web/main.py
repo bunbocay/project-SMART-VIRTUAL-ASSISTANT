@@ -17,7 +17,7 @@ for router in (auth,catalog_ai.router,donations.router,requests.router,allocatio
 @app.get('/api/v3/health')
 def health():
     initialize()
-    return {'status':'ok','schema_version':3,'stage':'foundation','business_modules':'pending'}
+    return {'status':'ok','schema_version':3,'stage':'integration','business_modules':'G2-G6','acceptance':'pending'}
 @app.get('/',include_in_schema=False)
 def root(): return FileResponse(BASE/'static'/'v3'/'index.html')
 app.mount('/static/v3',StaticFiles(directory=BASE/'static'/'v3'),name='v3-static')

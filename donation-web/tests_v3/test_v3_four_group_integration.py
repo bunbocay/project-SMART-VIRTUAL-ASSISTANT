@@ -153,7 +153,7 @@ def test_catalog_disabled_and_drift(env):
 
 @pytest.mark.parametrize('text,mode,expected',[
     ('tặng 5 quyển vở và 2 balo','donation','NEEDS_CLARIFICATION'),
-    ('tặng 2 vở ô ly A5 100 trang mới và 3 balo laptop chống nước cũ','donation','READY'),
+    ('tặng 2 vở ô ly A5 100 trang mới và 3 balo laptop chống nước cũ','donation','NEEDS_CLARIFICATION'),
     ('cần 2 balo laptop chống nước','request','READY'),
     ('tặng -2 vở ô ly mới','donation','NEEDS_CLARIFICATION'),
     ('tặng 100001 vở ô ly mới','donation','NEEDS_CLARIFICATION'),

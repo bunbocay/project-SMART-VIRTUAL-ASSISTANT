@@ -7,12 +7,14 @@ import os
 import re
 import unicodedata
 from pathlib import Path
+from datetime import datetime, date
+from zoneinfo import ZoneInfo
 from typing import Any, Callable, Literal
 
 from dotenv import load_dotenv
 from pydantic import ValidationError
 
-from app.v3.catalog import BY_ID, CATALOG, validate_attributes
+from app.v3.catalog import BY_ID, CATALOG, validate_attributes, donation_required_fields, donation_unconfirmed_fields
 from app.v3 import intake_text
 from app.v3.contracts import AIDraftIn, AIDraftOut, Assessment, DonationIn, DonationOut, RequestIn, RequestOut
 
@@ -82,7 +84,7 @@ def _call_with_retry(fn: Callable[[], Any], *, max_retries: int = MAX_AI_RETRIES
 def _build_catalog_summary() -> str:
     lines = []
     for item in CATALOG:
-        req = ",".join(item["required"]) or "-"
+        req = ",".join(donation_required_fields(item["id"])) or "-"
         subs = ",".join(item["subtypes"])
         lines.append(f"{item['id']}({item['name']};cat={item['category']};sub=[{subs}];req=[{req}];attrs={json.dumps(item['attributes'], ensure_ascii=False, separators=(',', ':'))})")
     return "\n".join(lines)
@@ -99,7 +101,7 @@ def build_v3_text_prompt(mode: Literal["donation", "request"]) -> str:
             'Quy ước donation: "mới"/"tốt"/"nguyên vẹn" -> condition="GOOD"; "cũ"/"còn dùng tốt"/"khá" -> condition="USABLE"; nếu không nêu tình trạng thì condition=null và thêm "lines.0.condition" vào missing_fields. '
             'Nếu không nêu subtype và có nhiều lựa chọn, để null và hỏi lại; chỉ tự chọn nếu danh mục có đúng một subtype. '
             'PACKAGED_FOOD/BEVERAGE bắt buộc có expiry_date (nếu thiếu, để null và thêm "lines.0.expiry_date" vào missing_fields). '
-            'Nếu thiếu thuộc tính trong req=[...], không bịa mà thêm "lines.0.attributes.<ten_attr>" vào missing_fields.'
+            'Nếu thiếu thuộc tính trong req=[...], không bịa mà thêm "lines.0.attributes.<ten_attr>" vào missing_fields. Các cờ an toàn phải được người tặng xác nhận tường minh YES; không suy ra từ mới/tốt/cũ.'
         )
     else:
         schema_hint = (
@@ -107,7 +109,8 @@ def build_v3_text_prompt(mode: Literal["donation", "request"]) -> str:
             '"subtype": str|null, "requirements": dict, "quantity": int (>0), '
             '"min_condition": "GOOD"|"USABLE"}]}. '
             'Quy ước request: nếu không nêu subtype cụ thể để subtype=null; nếu không nêu min_condition mặc định "USABLE"; nếu không nêu purpose rõ ràng thì tóm tắt ngắn gọn từ văn bản gốc vào purpose; '
-            'requirements chỉ giữ thuộc tính được yêu cầu, không dùng null.'
+            'requirements chỉ giữ thuộc tính được yêu cầu, không dùng null. '
+            'Không tạo READY nếu yêu cầu mâu thuẫn an toàn (sealed, complete_pair, straps_intact, zipper_works, closure_works, strap_intact, works = NO). Giữ dữ liệu gốc, hỏi lại; không tự đổi NO thành YES hoặc bỏ yêu cầu.'
         )
     return (
         "Bạn là trợ lý trích xuất dữ liệu V3 cho F6U. "
@@ -246,9 +249,22 @@ def _normalize_and_validate_v3(mode: Literal["donation", "request"], raw_data: A
     missing = list(dict.fromkeys(x.strip() for x in raw_missing))
 
     cleaned = _clean_partial_v3_draft(mode, raw_data.get("draft"))
-    if not cleaned.get("lines") or any(line.get("item_type_id") not in BY_ID for line in cleaned["lines"]):
+    if not cleaned.get("lines") or any(not isinstance(line.get("item_type_id"), str) or line["item_type_id"] not in BY_ID for line in cleaned["lines"]):
         return _unavailable(mode, "Không xác định được dòng vật phẩm hợp lệ trong danh mục chuẩn V3.")
 
+    if mode == "donation":
+        for i, line in enumerate(cleaned['lines']):
+            for key in donation_unconfirmed_fields(line['item_type_id'], line['attributes']):
+                missing.append(f'lines.{i}.attributes.{key}')
+            if line['condition'] == 'UNUSABLE' or (BY_ID[line['item_type_id']]['category'] in ('PACKAGED_FOOD','BEVERAGE') and line['condition'] != 'GOOD'):
+                missing.append(f'lines.{i}.condition')
+            if line.get('expiry_date'):
+                try:
+                    if date.fromisoformat(line['expiry_date']) < datetime.now(ZoneInfo('Asia/Ho_Chi_Minh')).date():
+                        missing.append(f'lines.{i}.expiry_date')
+                except (ValueError, TypeError):
+                    missing.append(f'lines.{i}.expiry_date')
+        missing = list(dict.fromkeys(missing))
     model = DonationIn if mode == "donation" else RequestIn
     try:
         validated = model.model_validate(cleaned)
@@ -355,6 +371,26 @@ def parse_draft(
         )
         result = _normalize_and_validate_v3(payload.mode, raw_json)
         offline = _offline_parse_draft(payload)
+        if payload.mode == 'donation' and result.status != 'UNAVAILABLE':
+            # Do not let a provider invent an affirmative safety declaration.
+            # Align by line order and canonical item; ambiguity requires manual entry.
+            known = offline.draft.get('lines', [])
+            for i, line in enumerate(result.draft.get('lines', [])):
+                source = known[i] if len(known) == len(result.draft['lines']) and known[i].get('item_type_id') == line.get('item_type_id') else {}
+                for key in donation_required_fields(line['item_type_id']):
+                    if key not in _FUNCTIONAL_SAFETY_KEYS:
+                        continue
+                    explicit = source.get('attributes', {}).get(key)
+                    if explicit is not None:
+                        line['attributes'][key] = explicit
+                    else:
+                        line['attributes'].pop(key, None)
+                    if explicit != 'YES':
+                        path = f'lines.{i}.attributes.{key}'
+                        if path not in result.missing_fields: result.missing_fields.append(path)
+            if result.missing_fields:
+                result.status = 'NEEDS_CLARIFICATION'
+                result.message = 'Cần xác nhận rõ các trường bắt buộc; AI không tự xác nhận an toàn.'
         if result.status == "READY":
             # If the deterministic extractor knows explicit fields, do not silently discard them.
             known = offline.draft.get("lines", [])

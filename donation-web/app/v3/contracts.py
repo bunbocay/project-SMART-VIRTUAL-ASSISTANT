@@ -1,8 +1,8 @@
 """V3 contract. V2 contracts remain unchanged for regression and reference."""
 from typing import Literal, Annotated
 from datetime import date
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-from app.v3.catalog import validate_attributes
+from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
+from app.v3.catalog import validate_attributes, validate_request_requirements
 Role=Literal['DONOR','RECIPIENT','ADMIN']
 Condition=Literal['GOOD','USABLE','UNUSABLE']
 MinCondition=Literal['GOOD','USABLE']
@@ -41,6 +41,12 @@ class RequestLineIn(Model):
     def check(self): validate_attributes(self.item_type_id,self.subtype,self.requirements,supply=False); return self
 class RequestIn(Model):
     purpose:str=Field(min_length=1,max_length=1000); lines:list[RequestLineIn]=Field(min_length=1,max_length=100)
+    @field_validator('lines')
+    @classmethod
+    def safe_requirements(cls, lines):
+        for line in lines:
+            validate_request_requirements(line.item_type_id, line.subtype, line.requirements)
+        return lines
 class Assessment(Model):
     status:Literal['PASS','NEEDS_REVIEW','UNAVAILABLE']; summary:str; flags:list[str]=Field(default_factory=list)
     @model_validator(mode='after')

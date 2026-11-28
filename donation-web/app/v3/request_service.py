@@ -4,7 +4,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from sqlite3 import Connection
 from fastapi import HTTPException
-from app.v3.catalog import validate_attributes
+from app.v3.catalog import read_catalog_sync_status, validate_request_requirements
 from app.v3.contracts import (
     Assessment,
     Demand,
@@ -127,6 +127,10 @@ def _get_owned_form(conn: Connection, recipient_id: int, form_id: int):
 
 
 def _validate_lines_hard_rules(conn: Connection, lines) -> None:
+    if not read_catalog_sync_status(conn)['definition_in_sync']:
+        raise HTTPException(409, 'CATALOG_DRIFT: canonical item definitions out of sync')
+    if not lines:
+        raise HTTPException(422, 'Request must have at least one line')
     for line in lines:
         item = conn.execute(
             'SELECT id, active FROM item_types WHERE id=?',
@@ -134,9 +138,9 @@ def _validate_lines_hard_rules(conn: Connection, lines) -> None:
         ).fetchone()
         if item is None or item['active'] != 1:
             raise HTTPException(422, f"Item type {line['item_type_id']} is unavailable")
-        reqs = json.loads(line['requirements_json'])
         try:
-            validate_attributes(line['item_type_id'], line['subtype'], reqs, supply=False)
+            reqs = json.loads(line['requirements_json'])
+            validate_request_requirements(line['item_type_id'], line['subtype'], reqs)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
@@ -382,7 +386,7 @@ def finalize_ai_assessment(
         try:
             validate_request_ready_for_approval(conn, form_id)
             _validate_lines_hard_rules(conn, lines)
-        except HTTPException:
+        except HTTPException as exc:
             # Leave review_records(request_id, revision) free for Admin exception review
             cur = conn.execute(
                 "UPDATE request_forms SET status='NEEDS_REVIEW', updated_at=? WHERE id=? AND status='PENDING_AI' AND revision=? AND updated_at=?",
@@ -395,7 +399,7 @@ def finalize_ai_assessment(
                     'request_form',
                     form_id,
                     'REQUEST_NEEDS_REVIEW',
-                    {'revision': expected_revision, 'reason': 'hard_revalidation_failed'},
+                    {'revision': expected_revision, 'reason': 'hard_revalidation_failed', 'detail': str(exc.detail)},
                 )
         else:
             conn.execute(

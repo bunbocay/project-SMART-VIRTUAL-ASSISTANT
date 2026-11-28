@@ -1,5 +1,6 @@
 const TOKEN_KEY = 'f6u_v3_token';
 let catalogItems = [];
+let requestSafetyYes = new Set();
 
 const getToken = () => sessionStorage.getItem(TOKEN_KEY) || '';
 const setToken = (t) => (t ? sessionStorage.setItem(TOKEN_KEY, t) : sessionStorage.removeItem(TOKEN_KEY));
@@ -38,6 +39,7 @@ function actionButton(label, cls) {
 async function loadCatalog() {
   const res = await api('/api/v3/catalog');
   catalogItems = res.items || [];
+  requestSafetyYes = new Set(res.request_safety_yes || []);
 }
 
 function populateSubtypes(itemSelect, subtypeSelect, selectedSubtype = '') {
@@ -83,12 +85,19 @@ function renderAttributes(itemSelect, attrsContainer, initialReqs = {}) {
       blank.value = '';
       blank.textContent = '(Bất kỳ)';
       control.appendChild(blank);
-      for (const v of spec.values || []) {
+      const values = requestSafetyYes.has(key) ? (spec.values || []).filter(v => v === "YES") : (spec.values || []);
+      for (const v of values) {
         const opt = document.createElement('option');
         opt.value = v;
         opt.textContent = v;
         if (currentVal === v) opt.selected = true;
         control.appendChild(opt);
+      }
+      if (currentVal != null && currentVal !== '' && !values.includes(currentVal)) {
+        const invalid = node('option', `${currentVal} (không hợp lệ — cần sửa)`);
+        invalid.value = currentVal;
+        invalid.selected = true;
+        control.appendChild(invalid);
       }
     } else if (spec.kind === 'int') {
       control = document.createElement('input');

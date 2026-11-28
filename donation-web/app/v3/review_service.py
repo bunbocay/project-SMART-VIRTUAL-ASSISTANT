@@ -24,7 +24,7 @@ from fastapi import HTTPException
 
 import app.v3.database as db_mod
 from app.v3.auth import utc
-from app.v3.catalog import BY_ID, catalog_drift, validate_attributes
+from app.v3.catalog import BY_ID, catalog_drift, read_catalog_sync_status, validate_request_requirements, unconfirmed_functional_fields, read_intake_expiry_days
 from app.v3.contracts import (
     DonationLineOut,
     DonationOut,
@@ -906,8 +906,10 @@ class ReviewService:
             ).fetchall()
             lines_by_id = {int(r["id"]): r for r in line_rows}
 
-            min_expiry_cfg = _read_setting(conn, "min_expiry_days", 0)
-            min_expiry_days = int(min_expiry_cfg) if type(min_expiry_cfg) is int and min_expiry_cfg > 0 else 0
+            try:
+                min_expiry_days = read_intake_expiry_days(conn)
+            except (ValueError, TypeError) as exc:
+                raise ReviewError(409, "INVALID_POLICY_CONFIG", "Invalid min_expiry_days configuration") from exc
             today_vn = _vn_now(self.clock).date()
 
             qty_by_line: dict[int, int] = {}
@@ -938,6 +940,11 @@ class ReviewService:
                         f"Lot item_type_id {lot.item_type_id!r} != source line {src['item_type_id']!r}",
                     )
 
+                if lot.condition != src['condition']:
+                    raise ReviewError(422, 'LOT_CONDITION_MISMATCH', 'Lot condition must match current donation line; request revision instead')
+                if lot.subtype != src['subtype'] or lot.attributes != json.loads(src['attributes_json']) or lot.expiry_date != src['expiry_date']:
+                    raise ReviewError(422, 'LOT_SOURCE_MISMATCH', 'Lot subtype, attributes and expiry must match current donation line; request revision instead')
+
                 item_db = conn.execute(
                     "SELECT active FROM item_types WHERE id = ?",
                     (lot.item_type_id,),
@@ -949,6 +956,9 @@ class ReviewService:
                         f"Item type {lot.item_type_id!r} is inactive or missing in catalog",
                     )
 
+                missing = unconfirmed_functional_fields(lot.item_type_id, lot.attributes)
+                if missing:
+                    raise ReviewError(422, "UNSAFE_FUNCTIONAL_DEFECT", f"Unconfirmed functional fields: {', '.join(missing)}")
                 try:
                     check_supply_safety(
                         Supply(
@@ -1005,6 +1015,8 @@ class ReviewService:
 
             # R2-06 (G6 fail-closed): refuse approval when a line's catalog item changed since the draft was
             # reviewed. Checked before any write, so the approval transaction rolls back cleanly.
+            if not read_catalog_sync_status(conn)["definition_in_sync"]:
+                raise ReviewError(409, "CATALOG_CHANGED", "Canonical item definitions out of sync")
             for src_line in lines_by_id.values():
                 drift = catalog_drift(conn, src_line["item_type_id"])
                 if drift:
@@ -1174,6 +1186,8 @@ class ReviewService:
         line_rows: list[sqlite3.Row],
     ) -> None:
         """Fail-closed validation of policy, cost provenance, exact holds, allowance, and ledger-based family caps."""
+        if not read_catalog_sync_status(conn)["definition_in_sync"]:
+            raise ReviewError(409, "CATALOG_DRIFT", "Canonical item definitions out of sync")
         policy_status = _read_setting(conn, "policy_status", "DRAFT")
         if policy_status != "ACTIVE":
             raise ReviewError(
@@ -1238,11 +1252,10 @@ class ReviewService:
                 )
 
             try:
-                validate_attributes(
+                validate_request_requirements(
                     item_type_id,
                     row["subtype"],
                     json.loads(row["requirements_json"]),
-                    supply=False,
                 )
             except ValueError as exc:
                 raise ReviewError(
