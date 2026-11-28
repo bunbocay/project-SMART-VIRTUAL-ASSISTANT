@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block content %}
+<div style="max-width: 680px; margin: 0 auto;">
+  <div style="text-align:center; margin-bottom:20px;">
+    <h1 style="margin:0;">Tài khoản &amp; Phân quyền Hệ thống</h1>
+    <p style="color:#64748b; font-size:14px;">Chọn đúng 1 trong 3 tư cách khi đăng ký để hệ thống cấp quyền truy cập tương ứng.</p>
+  </div>
+
+  <div class="tabs-grid-3" style="grid-template-columns: repeat(2, 1fr); margin-bottom:16px;">
+    <button type="button" id="btn-mode-reg" class="tab-btn active-emerald" onclick="switchAuthMode('register')">Đăng ký tài khoản mới</button>
+    <button type="button" id="btn-mode-login" class="tab-btn" onclick="switchAuthMode('login')">Đăng nhập</button>
+  </div>
+
+  <div id="auth-alert" class="alert hidden"></div>
+
+  <form id="register-form" class="card">
+    <label class="form-label">Chọn quyền tư cách (chỉ chọn 1 trong 3) *</label>
+    <div class="grid-3" style="margin-bottom:16px;">
+      <button type="button" class="card role-card" data-role="donor" onclick="selectRole('donor')" style="text-align:left; cursor:pointer; border-color:#059669; background:#ecfdf5;">
+        <strong>Người quyên góp</strong>
+        <p style="font-size:11px; color:#64748b; margin:6px 0 0;">Trang chủ &amp; Quyên góp</p>
+      </button>
+      <button type="button" class="card role-card" data-role="recipient" onclick="selectRole('recipient')" style="text-align:left; cursor:pointer;">
+        <strong>Người nhận quyên góp</strong>
+        <p style="font-size:11px; color:#64748b; margin:6px 0 0;">Trang chủ &amp; Phiếu nhận</p>
+      </button>
+      <button type="button" class="card role-card" data-role="admin" onclick="selectRole('admin')" style="text-align:left; cursor:pointer;">
+        <strong>Admin</strong>
+        <p style="font-size:11px; color:#64748b; margin:6px 0 0;">Quản trị &amp; Kho (Full Access)</p>
+      </button>
+    </div>
+
+    <div class="grid-2">
+      <div class="form-group">
+        <label class="form-label">Tên hiển thị *</label>
+        <input class="form-control" id="reg-display" required placeholder="VD: Nguyễn Văn A" />
+      </div>
+      <div class="form-group">
+        <label class="form-label">Username (duy nhất) *</label>
+        <input class="form-control" id="reg-username" required placeholder="VD: nguyenvana" />
+      </div>
+      <div class="form-group">
+        <label class="form-label">Email *</label>
+        <input type="email" class="form-control" id="reg-email" required placeholder="email@gmail.com" />
+      </div>
+      <div class="form-group">
+        <label class="form-label">Mật khẩu (&ge; 6 ký tự) *</label>
+        <input type="password" class="form-control" id="reg-password" minlength="6" required placeholder="••••••" />
+      </div>
+    </div>
+
+    <div id="rep-fields" class="hidden" style="background:#fffbeb; border:1px solid #fde68a; border-radius:12px; padding:14px; margin-bottom:14px;">
+      <strong style="font-size:12px; color:#92400e;">THÔNG TIN NGƯỜI ĐẠI DIỆN (bắt buộc cho Người nhận)</strong>
+      <div class="grid-2" style="margin-top:10px;">
+        <div class="form-group">
+          <label class="form-label">Họ và tên (theo CCCD) *</label>
+          <input class="form-control" id="reg-fullname" placeholder="Nguyễn Thị Hoa" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Số CCCD/CMND (9 hoặc 12 số) *</label>
+          <input class="form-control" id="reg-cccd" placeholder="012345678901" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Ngày sinh *</label>
+          <input type="date" class="form-control" id="reg-dob" value="1990-01-01" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Giới tính *</label>
+          <select class="form-control" id="reg-gender">
+            <option value="female">Nữ</option>
+            <option value="male">Nam</option>
+            <option value="other">Khác</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <button type="submit" class="btn btn-primary" style="width:100%;">Đăng ký &amp; Kích hoạt quyền</button>
+  </form>
+
+  <div id="login-form-wrap" class="card hidden">
+    <form id="login-form">
+      <div class="form-group">
+        <label class="form-label">Username hoặc Email *</label>
+        <input class="form-control" id="login-id" required placeholder="minhtam_92" />
+      </div>
+      <div class="form-group">
+        <label class="form-label">Mật khẩu *</label>
+        <input type="password" class="form-control" id="login-pw" required placeholder="••••••" />
+      </div>
+      <button type="submit" class="btn btn-primary" style="width:100%;">Đăng nhập</button>
+    </form>
+
+    <hr style="border:none; border-top:1px solid #e2e8f0; margin:18px 0;" />
+    <div style="font-size:11px; font-weight:700; color:#94a3b8; margin-bottom:8px;">ĐĂNG NHẬP NHANH TÀI KHOẢN MẪU</div>
+    <div class="grid-3">
+      <button type="button" class="btn btn-outline" onclick="quickLogin('minhtam_92')">Người quyên góp (minhtam_92)</button>
+      <button type="button" class="btn btn-outline" onclick="quickLogin('lothimai')">Người nhận (lothimai)</button>
+      <button type="button" class="btn btn-outline" onclick="quickLogin('admin_kho')">Admin (admin_kho)</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/js/auth.js"></script>
+{% endblock %}

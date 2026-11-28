@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block content %}
+<div id="recipient-guard" class="hidden"></div>
+<div id="recipient-app" class="hidden">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px; margin-bottom:20px;">
+    <div>
+      <h1 style="margin:0;">Phiếu Nhận Quyên Góp (Recipient)</h1>
+      <p id="recipient-subtitle" style="margin:4px 0 0; font-size:13px; color:#64748b;"></p>
+    </div>
+
+    <div class="tabs-grid-3">
+      <button type="button" class="tab-btn active-indigo" data-tab="create" onclick="switchReceiveTab('create')">Tạo phiếu nhận quyên góp</button>
+      <button type="button" class="tab-btn" data-tab="edit" onclick="switchReceiveTab('edit')">Chỉnh sửa phiếu (<span id="r-cnt-edit">0</span>)</button>
+      <button type="button" class="tab-btn" data-tab="status" onclick="switchReceiveTab('status')">Tình trạng phiếu (<span id="r-cnt-status">0</span>)</button>
+      <button type="button" class="tab-btn" data-tab="rejected" onclick="switchReceiveTab('rejected')">Từ chối phiếu (<span id="r-cnt-rejected">0</span>)</button>
+      <button type="button" class="tab-btn" data-tab="accepted" onclick="switchReceiveTab('accepted')">Tiếp nhận phiếu (<span id="r-cnt-accepted">0</span>)</button>
+      <button type="button" class="tab-btn" data-tab="gratitude" onclick="switchReceiveTab('gratitude')">Tấm lòng vàng (<span id="r-cnt-gratitude">0</span>)</button>
+    </div>
+  </div>
+
+  <div id="recipient-alert" class="alert hidden"></div>
+
+  <!-- TAB 1: TẠO PHIẾU NHẬN QUYÊN GÓP -->
+  <div id="rtab-create" class="grid-5">
+    <form id="create-receive-form" class="card col-span-3">
+      <h2 style="margin-top:0; font-size:17px;">Tạo Phiếu nhận quyên góp</h2>
+      <div id="receive-create-fields"></div>
+      <button type="submit" class="btn btn-indigo" style="width:100%;">Tạo phiếu nhận quyên góp</button>
+    </form>
+    <div class="col-span-2">
+      <h2 style="margin-top:0; font-size:17px;">Kho đồ hiện có (<span id="r-wh-count">0</span>)</h2>
+      <p style="font-size:12px; color:#64748b;">Bấm <strong>Chọn nhận món này</strong> để điền nhanh sang phiếu bên trái.</p>
+      <div id="recipient-warehouse-list" style="display:flex; flex-direction:column; gap:12px;"></div>
+    </div>
+  </div>
+
+  <!-- TAB 2: CHỈNH SỬA PHIẾU -->
+  <div id="rtab-edit" class="grid-5 hidden">
+    <div class="col-span-2">
+      <h2 style="margin-top:0; font-size:17px;">Chọn phiếu Đang cho phép sửa</h2>
+      <div id="r-editable-list" style="display:flex; flex-direction:column; gap:10px;"></div>
+    </div>
+    <div class="col-span-3">
+      <form id="edit-receive-form" class="card hidden">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px; margin-bottom:14px;">
+          <div>
+            <h2 id="r-edit-title" style="margin:0; font-size:17px;">Chỉnh sửa phiếu</h2>
+            <div id="r-edit-countdown" style="font-size:12px; font-weight:700; color:#0284c7; margin-top:2px;"></div>
+          </div>
+          <button type="button" class="btn btn-outline" onclick="cancelReceiveEdit()">Hủy chọn</button>
+        </div>
+        <div id="receive-edit-fields"></div>
+        <button type="submit" class="btn btn-sky" style="width:100%;">Lưu chỉnh sửa phiếu</button>
+      </form>
+      <div id="r-edit-placeholder" class="card" style="text-align:center; color:#64748b;">
+        Chọn một phiếu ở cột bên trái để chỉnh sửa thông tin.
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 3: TÌNH TRẠNG PHIẾU (CHỜ DUYỆT & YÊU CẦU BỔ SUNG) -->
+  <div id="rtab-status" class="hidden">
+    <h2 style="margin-top:0; font-size:17px;">Tình trạng Phiếu (Chờ duyệt &amp; Yêu cầu bổ sung)</h2>
+    <form id="supplement-receive-form" class="card hidden" style="max-width:740px; margin:0 auto 20px; border-color:#fdba74;">
+      <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #fed7aa; padding-bottom:10px; margin-bottom:14px;">
+        <div>
+          <h3 id="r-supp-title" style="margin:0;">Bổ sung thông tin phiếu</h3>
+          <p style="margin:4px 0 0; font-size:12px; color:#c2410c;">Thông tin cũ đã điền sẵn. Hãy bổ sung thêm và gửi lại cho Admin.</p>
+        </div>
+        <button type="button" class="btn btn-outline" onclick="cancelSupplement()">Quay lại</button>
+      </div>
+      <div id="receive-supp-fields"></div>
+      <button type="submit" class="btn" style="width:100%; background:#ea580c; color:#fff;">Gửi lại phiếu bổ sung</button>
+    </form>
+    <div id="r-status-list" class="grid-2"></div>
+  </div>
+
+  <!-- TAB 4: TỪ CHỐI PHIẾU -->
+  <div id="rtab-rejected" class="hidden">
+    <h2 style="margin-top:0; font-size:17px;">Phiếu nhận quyên góp bị từ chối</h2>
+    <div id="r-rejected-list" style="display:flex; flex-direction:column; gap:12px;"></div>
+  </div>
+
+  <!-- TAB 5: TIẾP NHẬN PHIẾU (QR CODE) -->
+  <div id="rtab-accepted" class="hidden">
+    <h2 style="margin-top:0; font-size:17px;">Tiếp nhận phiếu — Mã QR nhận đồ</h2>
+    <div id="r-accepted-list" class="grid-2"></div>
+  </div>
+
+  <!-- TAB 6: TẤM LÒNG VÀNG -->
+  <div id="rtab-gratitude" class="hidden">
+    <h2 style="margin-top:0; font-size:17px;">Tấm lòng vàng — Món đồ đã nhận</h2>
+    <div id="r-gratitude-list" class="grid-2"></div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/js/recipient.js"></script>
+{% endblock %}

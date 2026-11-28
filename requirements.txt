@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+pytest
+httpx
+pydantic>=2,<3
+tzdata
+python-dotenv
+groq
+python-multipart
+jinja2
+itsdangerous
+
+# G5 MILP solver (review shared dependency before merge)
+scipy==1.17.0
+Pillow>=10.4.0,<13

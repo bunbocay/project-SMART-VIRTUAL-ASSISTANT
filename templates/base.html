@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}Tấm Lòng Vàng | Quyên góp Theo Sự kiện{% endblock %}</title>
+  <link rel="stylesheet" href="/static/css/style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+</head>
+<body>
+  <header class="navbar">
+    <div class="navbar-inner">
+      <a href="/" class="brand">
+        <span class="brand-icon">♥</span>
+        <div>
+          <span>Tấm Lòng Vàng</span>
+          <span class="brand-sub">Quyên góp theo Sự kiện (Python + SQL)</span>
+        </div>
+      </a>
+
+      <nav class="nav-links" id="main-nav"></nav>
+
+      <div class="nav-actions" id="nav-actions"></div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="full-access-banner" class="alert alert-warn hidden"></div>
+    {% block content %}{% endblock %}
+  </main>
+
+  <div id="nav-denied-toast" class="toast-fixed hidden"></div>
+
+  <script src="/static/js/common.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

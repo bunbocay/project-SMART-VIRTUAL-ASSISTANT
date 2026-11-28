@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block content %}
+<div id="admin-guard" class="hidden"></div>
+<div id="admin-app" class="hidden">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px; margin-bottom:20px;">
+    <div>
+      <h1 style="margin:0;">Quản trị &amp; Kho</h1>
+      <p style="margin:4px 0 0; font-size:13px; color:#64748b;">Quét QR tiếp nhận phiếu quyên góp, xét duyệt phiếu nhận đồ và quản lý kho hàng.</p>
+    </div>
+    <div class="tabs-grid-3">
+      <button type="button" class="tab-btn active-emerald" data-tab="donations" onclick="switchAdminTab('donations')">Quản trị phiếu quyên góp</button>
+      <button type="button" class="tab-btn" data-tab="recipients" onclick="switchAdminTab('recipients')">Quản trị phiếu nhận đồ (<span id="a-cnt-rec">0</span>)</button>
+      <button type="button" class="tab-btn" data-tab="warehouse" onclick="switchAdminTab('warehouse')">Kho (<span id="a-cnt-wh">0</span>)</button>
+    </div>
+  </div>
+
+  <div id="admin-alert" class="alert hidden"></div>
+
+  <!-- TAB 1: QUẢN TRỊ PHIẾU QUYÊN GÓP -->
+  <div id="atab-donations" class="grid-5">
+    <div class="col-span-2" style="display:flex; flex-direction:column; gap:16px;">
+      <div class="card">
+        <h3 style="margin-top:0; font-size:15px;">Nhập hình ảnh mã QR phiếu quyên góp</h3>
+        <p style="font-size:12px; color:#64748b;">Chỉ những phiếu có mã QR được tải lên tại đây mới mở ra để xác minh (Đang xác minh).</p>
+        <label style="display:block; border:2px dashed #6ee7b7; background:#ecfdf5; border-radius:12px; padding:18px; text-align:center; cursor:pointer; font-size:13px; font-weight:600; color:#065f46;">
+          Chọn ảnh mã QR (.png / .jpg) để mở phiếu
+          <input type="file" id="admin-qr-donation" accept="image/*" class="hidden" onchange="handleAdminDonationQr(event)" />
+        </label>
+      </div>
+      <div>
+        <h3 style="font-size:14px; margin:0 0 8px;">Phiếu đã tiếp nhận qua QR (<span id="a-scanned-cnt">0</span>)</h3>
+        <div id="a-scanned-list" style="display:flex; flex-direction:column; gap:10px;"></div>
+      </div>
+    </div>
+    <div class="col-span-3" id="a-donation-detail"></div>
+  </div>
+
+  <!-- TAB 2: QUẢN TRỊ PHIẾU NHẬN ĐỒ -->
+  <div id="atab-recipients" class="grid-5 hidden">
+    <div class="col-span-2">
+      <h3 style="margin-top:0; font-size:16px;">Phiếu nhận quyên góp (<span id="a-rec-cnt">0</span>)</h3>
+      <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px;">
+        <button type="button" class="btn btn-outline a-rec-filter" data-filter="all" onclick="setAdminRecFilter('all')">Tất cả</button>
+        <button type="button" class="btn btn-outline a-rec-filter" data-filter="pending" onclick="setAdminRecFilter('pending')">Chờ duyệt</button>
+        <button type="button" class="btn btn-outline a-rec-filter" data-filter="needs_more_info" onclick="setAdminRecFilter('needs_more_info')">Yêu cầu bổ sung</button>
+        <button type="button" class="btn btn-outline a-rec-filter" data-filter="approved" onclick="setAdminRecFilter('approved')">Đã tiếp nhận</button>
+        <button type="button" class="btn btn-outline a-rec-filter" data-filter="rejected" onclick="setAdminRecFilter('rejected')">Từ chối</button>
+      </div>
+      <div id="a-rec-list" style="display:flex; flex-direction:column; gap:10px;"></div>
+    </div>
+    <div class="col-span-3" id="a-rec-detail"></div>
+  </div>
+
+  <!-- TAB 3: KHO -->
+  <div id="atab-warehouse" class="hidden">
+    <div class="card" style="margin-bottom:20px; border-color:#c7d2fe;">
+      <h3 style="margin-top:0; font-size:15px;">Đối chiếu ảnh mã QR Phiếu nhận quyên góp (Xuất kho &amp; Trao tay)</h3>
+      <p style="font-size:12px; color:#64748b;">Chọn một hoặc nhiều ảnh mã QR phiếu nhận đồ để tự động trừ kho và chuyển sang <strong>Đã trao tay</strong>.</p>
+      <label style="display:block; border:2px dashed #a5b4fc; background:#eef2ff; border-radius:12px; padding:18px; text-align:center; cursor:pointer; font-size:13px; font-weight:600; color:#3730a3;">
+        Chọn một hoặc nhiều ảnh mã QR phiếu nhận đồ (.png / .jpg) để xuất kho
+        <input type="file" id="admin-qr-handover" accept="image/*" multiple class="hidden" onchange="handleAdminWarehouseQr(event)" />
+      </label>
+    </div>
+
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:12px;">
+      <h2 style="margin:0; font-size:17px;">Kho hàng Sự kiện (<span id="a-wh-cnt">0</span> lô hàng)</h2>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-outline a-wh-filter" data-filter="all" onclick="setAdminWhFilter('all')">Tất cả</button>
+        <button type="button" class="btn btn-outline a-wh-filter" data-filter="available" onclick="setAdminWhFilter('available')">Sẵn sàng phân phát</button>
+        <button type="button" class="btn btn-outline a-wh-filter" data-filter="distributed" onclick="setAdminWhFilter('distributed')">Đã trao tay</button>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Tên món đồ</th>
+            <th>Danh mục</th>
+            <th>Số lượng</th>
+            <th>Size</th>
+            <th>Màu sắc</th>
+            <th>Chất liệu</th>
+            <th>Tình trạng</th>
+            <th>Trạng thái</th>
+          </tr>
+        </thead>
+        <tbody id="a-wh-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/js/admin.js"></script>
+{% endblock %}

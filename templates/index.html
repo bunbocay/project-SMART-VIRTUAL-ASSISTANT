@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero">
+  <span class="badge" style="background: rgba(255,255,255,0.2); color: #fff; border-color: rgba(255,255,255,0.3);">
+    ĐANG MỞ CỔNG TIẾP NHẬN QUYÊN GÓP &bull; SỰ KIỆN 31/12/2026
+  </span>
+  <h1>{{ event.name }}</h1>
+  <p>{{ event.description }}</p>
+  <div style="display:flex; gap:12px; flex-wrap:wrap; margin-top:18px;">
+    <a href="/donate" class="btn" style="background:#fff; color:#065f46;">Tạo Phiếu Quyên Góp →</a>
+    <a href="/recipient" class="btn" style="background:rgba(255,255,255,0.15); color:#fff; border-color:rgba(255,255,255,0.3);">Phiếu Nhận Quyên Góp</a>
+  </div>
+</section>
+
+<section class="grid-4" style="margin-bottom: 24px;">
+  <div class="card">
+    <div style="font-size:13px; color:#64748b;">Phiếu quyên góp</div>
+    <div style="font-size:28px; font-weight:700; margin-top:6px;">{{ stats.tickets }}</div>
+  </div>
+  <div class="card">
+    <div style="font-size:13px; color:#64748b;">Hiện vật sẵn sàng</div>
+    <div style="font-size:28px; font-weight:700; color:#047857; margin-top:6px;">{{ stats.available_qty }}</div>
+  </div>
+  <div class="card">
+    <div style="font-size:13px; color:#64748b;">Phiếu nhận quyên góp</div>
+    <div style="font-size:28px; font-weight:700; margin-top:6px;">{{ stats.receives }}</div>
+  </div>
+  <div class="card">
+    <div style="font-size:13px; color:#64748b;">Lượt Đã trao tay</div>
+    <div style="font-size:28px; font-weight:700; color:#d97706; margin-top:6px;">{{ stats.handovers }}</div>
+  </div>
+</section>
+
+<section class="card">
+  <h2 style="margin-top:0; font-size:18px;">5 Danh mục hiện vật tiếp nhận</h2>
+  <div class="grid-3">
+    {% for cat in categories %}
+    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:12px;">
+      <strong>{{ cat.id }}. {{ cat.name }}</strong>
+      <p style="margin:4px 0 0; font-size:12px; color:#64748b;">{{ cat.description }}</p>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

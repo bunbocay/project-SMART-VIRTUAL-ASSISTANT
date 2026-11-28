@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block content %}
+<div id="donate-guard" class="hidden"></div>
+<div id="donate-app" class="hidden">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px; margin-bottom:20px;">
+    <div>
+      <h1 style="margin:0;">Cổng Quyên góp</h1>
+      <p id="donor-subtitle" style="margin:4px 0 0; font-size:13px; color:#64748b;"></p>
+    </div>
+
+    <div class="tabs-grid-3">
+      <button type="button" class="tab-btn active-emerald" data-tab="donate" onclick="switchDonateTab('donate')">Phiếu quyên góp</button>
+      <button type="button" class="tab-btn" data-tab="edit" onclick="switchDonateTab('edit')">Chỉnh sửa phiếu (<span id="cnt-edit">0</span>)</button>
+      <button type="button" class="tab-btn" data-tab="tracking" onclick="switchDonateTab('tracking')">Tình trạng món đồ</button>
+      <button type="button" class="tab-btn" data-tab="rejected" onclick="switchDonateTab('rejected')">Từ chối phiếu (<span id="cnt-rejected">0</span>)</button>
+      <button type="button" class="tab-btn" data-tab="feedback" onclick="switchDonateTab('feedback')">Phản hồi phiếu (<span id="cnt-feedback">0</span>)</button>
+      <button type="button" class="tab-btn" data-tab="gratitude" onclick="switchDonateTab('gratitude')">Tấm lòng vàng (<span id="cnt-gratitude">0</span>)</button>
+    </div>
+  </div>
+
+  <div id="donate-alert" class="alert hidden"></div>
+
+  <!-- TAB 1: PHIẾU QUYÊN GÓP -->
+  <div id="tab-donate" class="grid-5">
+    <form id="create-donation-form" class="card col-span-2">
+      <h2 style="margin-top:0; font-size:17px;">Tạo Phiếu Quyên Góp Mới</h2>
+      <div id="donate-form-fields"></div>
+      <button type="submit" class="btn btn-primary" style="width:100%;">Xác nhận &amp; Sinh mã QR</button>
+    </form>
+    <div class="col-span-3">
+      <h2 style="margin-top:0; font-size:17px;">Phiếu Quyên Góp của bạn (<span id="cnt-all">0</span>)</h2>
+      <div id="tickets-list" style="display:flex; flex-direction:column; gap:14px;"></div>
+    </div>
+  </div>
+
+  <!-- TAB 2: CHỈNH SỬA PHIẾU -->
+  <div id="tab-edit" class="grid-5 hidden">
+    <div class="col-span-2">
+      <h2 style="margin-top:0; font-size:17px;">Chọn phiếu Đang cho phép sửa</h2>
+      <div id="editable-tickets-list" style="display:flex; flex-direction:column; gap:10px;"></div>
+    </div>
+    <div class="col-span-3">
+      <form id="edit-donation-form" class="card hidden">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px; margin-bottom:14px;">
+          <div>
+            <h2 id="edit-ticket-title" style="margin:0; font-size:17px;">Chỉnh sửa phiếu</h2>
+            <div id="edit-ticket-countdown" style="font-size:12px; font-weight:700; color:#0284c7; margin-top:2px;"></div>
+          </div>
+          <button type="button" class="btn btn-outline" onclick="cancelEditTicket()">Hủy chọn</button>
+        </div>
+        <div id="edit-form-fields"></div>
+        <button type="submit" class="btn btn-sky" style="width:100%;">Lưu chỉnh sửa phiếu</button>
+      </form>
+      <div id="edit-placeholder" class="card" style="text-align:center; color:#64748b;">
+        Chọn một phiếu ở cột bên trái để chỉnh sửa thông tin món đồ.
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 3: TÌNH TRẠNG MÓN ĐỒ -->
+  <div id="tab-tracking" class="hidden">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px;">
+      <h2 style="margin:0; font-size:17px;">Theo dõi Tình trạng Món đồ</h2>
+      <div style="display:flex; flex-wrap:wrap; gap:6px;">
+        <button type="button" class="btn btn-outline track-filter" data-filter="all" onclick="setTrackFilter('all')">Tất cả</button>
+        <button type="button" class="btn btn-outline track-filter" data-filter="post_arrived" onclick="setTrackFilter('post_arrived')">Bưu điện: Trụ sở đã tiếp nhận</button>
+        <button type="button" class="btn btn-outline track-filter" data-filter="post_not_arrived" onclick="setTrackFilter('post_not_arrived')">Bưu điện: Chưa đến trụ sở</button>
+        <button type="button" class="btn btn-outline track-filter" data-filter="direct_sent" onclick="setTrackFilter('direct_sent')">Trực tiếp: Trụ sở đã tiếp nhận</button>
+        <button type="button" class="btn btn-outline track-filter" data-filter="direct_not_sent" onclick="setTrackFilter('direct_not_sent')">Trực tiếp: Chưa gửi trực tiếp</button>
+      </div>
+    </div>
+    <div id="tracking-list" class="grid-2"></div>
+  </div>
+
+  <!-- TAB 4: TỪ CHỐI PHIẾU -->
+  <div id="tab-rejected" class="hidden">
+    <h2 style="margin-top:0; font-size:17px;">Từ chối phiếu</h2>
+    <div id="rejected-list" style="display:flex; flex-direction:column; gap:14px;"></div>
+  </div>
+
+  <!-- TAB 5: PHẢN HỒI PHIẾU -->
+  <div id="tab-feedback" class="hidden">
+    <h2 style="margin-top:0; font-size:17px;">Phản hồi phiếu — Đối chiếu tại trụ sở</h2>
+    <p style="font-size:12px; color:#64748b;"><span class="text-red">Chữ đỏ</span> là thông tin Admin đã chỉnh sửa; <span class="text-green">chữ xanh lá</span> là thông tin giữ nguyên.</p>
+    <div id="feedback-list" style="display:flex; flex-direction:column; gap:16px;"></div>
+  </div>
+
+  <!-- TAB 6: TẤM LÒNG VÀNG -->
+  <div id="tab-gratitude" class="hidden">
+    <h2 style="margin-top:0; font-size:17px;">Tấm lòng vàng — Món đồ đã trao tay</h2>
+    <div id="gratitude-list" class="grid-2"></div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/js/donate.js"></script>
+{% endblock %}
