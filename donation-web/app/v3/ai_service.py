@@ -107,7 +107,8 @@ def build_v3_text_prompt(mode: Literal["donation", "request"]) -> str:
             '"subtype": str|null, "requirements": dict, "quantity": int (>0), '
             '"min_condition": "GOOD"|"USABLE"}]}. '
             'Quy ước request: nếu không nêu subtype cụ thể để subtype=null; nếu không nêu min_condition mặc định "USABLE"; nếu không nêu purpose rõ ràng thì tóm tắt ngắn gọn từ văn bản gốc vào purpose; '
-            'requirements chỉ giữ thuộc tính được yêu cầu, không dùng null.'
+            'requirements chỉ giữ thuộc tính được yêu cầu, không dùng null. '
+            'Không tạo READY nếu yêu cầu mâu thuẫn an toàn (sealed, complete_pair, straps_intact, zipper_works, closure_works, strap_intact, works = NO). Giữ dữ liệu gốc, hỏi lại; không tự đổi NO thành YES hoặc bỏ yêu cầu.'
         )
     return (
         "Bạn là trợ lý trích xuất dữ liệu V3 cho F6U. "

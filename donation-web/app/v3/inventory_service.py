@@ -7,7 +7,7 @@ Block/withdraw (G3-05 write side) are implemented below; unblock/cancel stay wit
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from app.v3.catalog import BY_ID
+from app.v3.catalog import BY_ID, read_catalog_sync_status
 from app.v3.contracts import DonationReviewIn, LotOut
 from app.v3.donation_service import audit, catalog_drift, utc_now
 from app.v3.service_errors import ServiceError
@@ -68,6 +68,8 @@ def create_approved_lots(conn, donation_id: int, payload: DonationReviewIn) -> l
         raise ServiceError(409, 'Donation must be APPROVED before creating lots')
     if payload.revision != form['revision']:
         raise ServiceError(409, 'Donation was revised after review; lots not created')
+    if not read_catalog_sync_status(conn)['definition_in_sync']:
+        raise ServiceError(409, 'catalog definitions out of sync')
 
     existing = conn.execute(
         'SELECT 1 FROM inventory_lots l JOIN donation_lines d ON d.id=l.donation_line_id '

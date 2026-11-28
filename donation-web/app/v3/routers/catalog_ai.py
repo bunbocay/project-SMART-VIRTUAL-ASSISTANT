@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from app.v3.ai_service import parse_draft
 from app.v3.auth import require_role
-from app.v3.catalog import get_dynamic_fields, lookup, read_catalog_sync_status, suggest_catalog
+from app.v3.catalog import get_dynamic_fields, lookup, read_catalog_sync_status, suggest_catalog, request_safety_keys
 from app.v3.contracts import AIDraftIn, AIDraftOut, UserOut
 from app.v3.database import get_db
 
@@ -10,8 +10,10 @@ def _catalog_state():
     with get_db() as conn:
         sync = read_catalog_sync_status(conn)
         active = {r[0] for r in conn.execute("SELECT id FROM item_types WHERE active=1")}
-    if not sync["in_sync"]:
-        raise HTTPException(status_code=503, detail="Catalog DB seed out of sync with Python source")
+    if not sync["definition_in_sync"]:
+        raise HTTPException(status_code=503, detail="Catalog definitions out of sync with Python source")
+    if sync["seed_cost_mismatches"]:
+        raise HTTPException(status_code=503, detail="Catalog token cost differs from seed; approved token policy/ADR required")
     return sync, active
 
 router = APIRouter(prefix='/api/v3', tags=['G2 Catalog & AI'])
@@ -24,6 +26,7 @@ def catalog(q: str = Query(default='', max_length=200)):
         'items': [item for item in lookup(q) if item['id'] in active],
         'policy_status': sync['policy_status'],
         'catalog_version': sync['catalog_version'],
+        'request_safety_yes': list(request_safety_keys()),
     }
 
 

@@ -96,6 +96,36 @@ def get_attribute_operator(key: str, spec: dict) -> str:
     return 'eq'
 
 
+def request_safety_keys() -> tuple[str, ...]:
+    return tuple(sorted(k for k, op in ATTRIBUTE_OPERATORS.items() if op == 'safety_yes'))
+
+
+def unconfirmed_functional_fields(item_type_id, attrs) -> tuple[str, ...]:
+    """Operational G3 stock must explicitly confirm every defined functional flag.
+
+    The pure matching model and historical snapshots retain their existing policy;
+    this is a live-data admission/provenance check, not a new scoring rule.
+    """
+    item = BY_ID.get(item_type_id)
+    if item is None:
+        raise ValueError('Unsupported item type')
+    return tuple(k for k in request_safety_keys() if k not in ('sealed', 'complete_pair')
+                 and k in item['attributes'] and attrs.get(k) != 'YES')
+
+
+def validate_request_requirements(item_type_id, subtype, requirements):
+    """Reject demands that cannot be satisfied by any eligible safe supply.
+
+    Optional demand fields remain optional. Historical response/snapshot DTOs
+    remain readable so existing invalid demands can be cancelled.
+    """
+    item = validate_attributes(item_type_id, subtype, requirements, supply=False)
+    for key in request_safety_keys():
+        if key in requirements and requirements[key] != 'YES':
+            raise ValueError(f'Request requirement {key} must be YES or omitted (safety rule)')
+    return item
+
+
 def get_dynamic_fields(item_type_id: str, *, mode: str = 'donation') -> dict:
     """Return canonical dynamic form/attribute schema for a catalog item without mutating BY_ID."""
     if mode not in ('donation', 'request'):
@@ -115,7 +145,7 @@ def get_dynamic_fields(item_type_id: str, *, mode: str = 'donation') -> dict:
             'operator': get_attribute_operator(key, spec),
         }
         if 'values' in spec:
-            entry['values'] = list(spec['values'])
+            entry['values'] = (['YES'] if not is_supply and key in request_safety_keys() else list(spec['values']))
         if 'min' in spec:
             entry['min'] = spec['min']
         if 'max' in spec:
@@ -357,7 +387,7 @@ def build_line_payload(
             payload['unit'] = item['unit']
         return payload
     reqs = {k: v for k, v in raw_attrs.items() if v is not None and v != ''}
-    item = validate_attributes(item_type_id, subtype, reqs, supply=False)
+    item = validate_request_requirements(item_type_id, subtype, reqs)
     payload = {
         'item_type_id': item['id'],
         'subtype': subtype,
@@ -376,6 +406,14 @@ def get_catalog_fingerprint() -> str:
     return hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
 
+def definition_matches_seed(value, seed) -> bool:
+    try:
+        return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False) == json.dumps(
+            seed, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    except (TypeError, ValueError):
+        return False
+
+
 def read_catalog_sync_status(conn) -> dict:
     """Verify DB item_types seed matches Python CATALOG and read real DB policy_status."""
     rows = conn.execute(
@@ -383,28 +421,33 @@ def read_catalog_sync_status(conn) -> dict:
     ).fetchall()
     db_by_id = {r['id']: r for r in rows}
     mismatches: list[str] = []
+    definition_mismatches: list[str] = []
+    seed_cost_mismatches: list[str] = []
 
     for item_id, item in sorted(BY_ID.items()):
         row = db_by_id.get(item_id)
         if row is None:
             mismatches.append(f'missing:{item_id}')
+            definition_mismatches.append(f'missing:{item_id}')
             continue
         try:
             db_def = json.loads(row['definition_json'])
         except (TypeError, ValueError):
             mismatches.append(f'invalid_json:{item_id}')
+            definition_mismatches.append(f'invalid_json:{item_id}')
             continue
-        if (
-            row['name'] != item['name']
-            or row['category'] != item['category']
-            or row['unit'] != item['unit']
-            or row['token_cost'] != item['token_cost']
-            or db_def != item
-        ):
+        structural = (any(row[k] != item[k] for k in ('name', 'category', 'unit')) or not definition_matches_seed(db_def, item))
+        cost = row['token_cost'] != item['token_cost']
+        if structural:
+            definition_mismatches.append(f'divergent:{item_id}')
+        if cost:
+            seed_cost_mismatches.append(item_id)
+        if structural or cost:
             mismatches.append(f'divergent:{item_id}')
 
     for extra_id in sorted(set(db_by_id) - set(BY_ID)):
         mismatches.append(f'extra:{extra_id}')
+        definition_mismatches.append(f'extra:{extra_id}')
 
     policy_row = conn.execute("SELECT value_json FROM settings WHERE key='policy_status'").fetchone()
     policy_status = DEFAULT_SETTINGS['policy_status']
@@ -421,6 +464,9 @@ def read_catalog_sync_status(conn) -> dict:
         'catalog_fingerprint': get_catalog_fingerprint(),
         'in_sync': len(mismatches) == 0,
         'mismatches': mismatches,
+        'definition_in_sync': not definition_mismatches,
+        'definition_mismatches': definition_mismatches,
+        'seed_cost_mismatches': seed_cost_mismatches,
         'policy_status': policy_status,
         'item_count': len(CATALOG),
         'active_count': sum(1 for r in rows if r['active'] == 1),
@@ -437,6 +483,10 @@ def catalog_drift(conn, item_type_id: str) -> str | None:
         return 'item type is no longer in the catalog'
     if (row['name'], row['category'], row['unit']) != (seed['name'], seed['category'], seed['unit']):
         return 'catalog name, category or unit changed since the draft was saved'
-    if json.loads(row['definition_json']) != json.loads(json.dumps(seed, ensure_ascii=False)):
+    try:
+        definition = json.loads(row['definition_json'])
+    except (TypeError, ValueError):
+        return 'catalog definition is malformed'
+    if not definition_matches_seed(definition, seed):
         return 'catalog definition changed since the draft was saved'
     return None

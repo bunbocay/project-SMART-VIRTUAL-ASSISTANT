@@ -4,7 +4,7 @@ Candidate policy remains disabled until owners explicitly approve deployment.
 from datetime import datetime, timezone, timedelta
 import hashlib, json, uuid, sqlite3
 from app.v3 import database as db
-from app.v3.catalog import BY_ID
+from app.v3.catalog import BY_ID, read_catalog_sync_status, unconfirmed_functional_fields
 from app.v3.compatibility import (MatchingContext, MatchingInputError, seed_context,
     POLICY_VERSION,VN,parse_timestamp,build_candidate_graph,MIN_NUMERIC)
 from app.v3.contracts import RunIn,RunOut,Proposal,AllocationLine,Snapshot
@@ -35,18 +35,27 @@ def put_setting(c,key,value):
 def context_from_connection(c):
     if setting(c,'policy_status')!='ACTIVE' or setting(c,'g5_policy_version')!=POLICY_VERSION:
         raise PolicyNotActive('G5 policy not approved/active; run offline benchmark until shared ADR is approved')
-    rows=c.execute('SELECT * FROM item_types ORDER BY id').fetchall()
-    # Current adapter deliberately refuses divergent catalog definition, no silent use of stale seed.
-    if {r['id'] for r in rows} != set(BY_ID): raise PolicyNotActive('Catalog changed: review G2 matching adapter')
-    active=set()
-    for r in rows:
-        item=BY_ID[r['id']]
-        if json.loads(r['definition_json'])!=item or any(r[k]!=item[k] for k in ('name','category','unit')):
-            raise PolicyNotActive('Catalog changed: review G2 matching adapter')
-        if r['active']==1: active.add(r['id'])
+    alias=setting(c,'allocation_policy_version')
+    if alias is not None and (not isinstance(alias,str) or alias!=POLICY_VERSION):
+        raise PolicyNotActive('INVALID_POLICY_CONFIG: conflicting allocation_policy_version and g5_policy_version')
+    if not read_catalog_sync_status(c)['definition_in_sync']:
+        raise PolicyNotActive('Catalog changed: review G2 matching adapter')
+    active={r[0] for r in c.execute('SELECT id FROM item_types WHERE active=1')}
     expiry=setting(c,'min_expiry_days')
-    if type(expiry) is not int or expiry<0: raise PolicyNotActive('min_expiry_days is not approved')
+    if type(expiry) is not int or not 0<=expiry<=36500: raise PolicyNotActive('min_expiry_days is not approved')
     return seed_context(min_expiry_days=expiry,active_item_ids=active)
+
+def _checked_live_snapshot(c):
+    snap = snapshot_from_connection(c)
+    for lot in snap.items:
+        # Existing G5 matching excludes explicit NO. A live lot with missing/unknown
+        # functional evidence could otherwise pass if the recipient omitted the field.
+        unknown = [k for k in unconfirmed_functional_fields(lot.item_type_id, lot.attributes)
+                   if lot.attributes.get(k) is None]
+        if unknown:
+            raise RunConflict(f'LOT_SAFETY_UNCONFIRMED: lot {lot.lot_id}, fields {", ".join(unknown)}; block/reconcile lot before allocation')
+    return snap
+
 
 def context_json(ctx):
     return dict(policy_version=ctx.policy_version,catalog_hash=digest(json.loads(ctx.catalog_json)),
@@ -114,7 +123,7 @@ def create_run(config:RunIn,*,actor_id:int|None,triggered_by='MANUAL',now=None):
     with db.get_db(write=True) as c:
         if triggered_by=='MANUAL': _admin(c,actor_id)
         elif actor_id is not None: raise RunConflict('Scheduled run has no user actor')
-        ctx=context_from_connection(c); snap=snapshot_from_connection(c); state=state_hash(snap,ctx)
+        ctx=context_from_connection(c); snap=_checked_live_snapshot(c); state=state_hash(snap,ctx)
         batch='g5:'+state
         key=(_scheduled_key(c,cfg,now) if triggered_by=='SCHEDULED' else 'manual:'+digest([batch,cfg.algorithm,cfg.alpha]))
         receipt_key='g5_receipt:'+key if triggered_by=='SCHEDULED' else None
@@ -154,7 +163,7 @@ def create_run(config:RunIn,*,actor_id:int|None,triggered_by='MANUAL',now=None):
                 if setting(c,'scheduled_algorithm')!=cfg.algorithm or (cfg.algorithm=='C' and setting(c,'g5_scheduled_alpha')!=cfg.alpha) or setting(c,'schedule_local')!=key.split(':',2)[2]:
                     raise RunConflict('Schedule changed while solving')
             current=context_from_connection(c)
-            if state_hash(snapshot_from_connection(c),current)!=state: raise RunConflict('Snapshot changed; run again')
+            if state_hash(_checked_live_snapshot(c),current)!=state: raise RunConflict('Snapshot changed; run again')
             if c.execute("SELECT 1 FROM allocation_runs WHERE status='APPROVED' AND json_extract(config_json,'$.batch_id')=?",(batch,)).fetchone(): raise RunConflict('Batch already approved')
             found=c.execute("SELECT id FROM allocation_runs WHERE json_extract(config_json,'$.trigger_key')=?",(key,)).fetchone()
             if found: return _get(c,found[0])
@@ -169,7 +178,7 @@ def create_run(config:RunIn,*,actor_id:int|None,triggered_by='MANUAL',now=None):
 def compare(alpha:float):
     """Read-only benchmark of live snapshot; no approvable rows written."""
     with db.get_db() as c:
-        ctx=context_from_connection(c); snap=snapshot_from_connection(c)
+        ctx=context_from_connection(c); snap=_checked_live_snapshot(c)
     results=[]
     graph=build_candidate_graph(snap,ctx)
     for algo in 'ABC':

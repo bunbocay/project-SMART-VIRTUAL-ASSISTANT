@@ -121,9 +121,17 @@ def attributes(item, text):
     if word(text,'co ngan laptop'): put('laptop_compartment','YES')
     if word(text,'khong co ngan laptop'): put('laptop_compartment','NO')
     if any(word(text,x) for x in ('niem phong','nguyen seal','sealed','chua mo')): put('sealed','YES')
-    if any(word(text,x) for x in ('da mo','mat seal','khong niem phong')): put('sealed','NO')
+    if any(word(text,x) for x in ('da mo','mat seal','khong niem phong','khong con niem phong','khong sealed','khong nguyen seal')): put('sealed','NO')
     if word(text,'du doi'): put('complete_pair','YES')
-    if word(text,'thieu doi'): put('complete_pair','NO')
+    if any(word(text,x) for x in ('thieu doi','khong du doi','khong thanh doi')): put('complete_pair','NO')
+    for key, phrases in {
+        'works': ('khong viet duoc', 'khong hoat dong'),
+        'straps_intact': ('quai bi hong', 'quai hong', 'quai dut'),
+        'strap_intact': ('quai bi hong', 'quai hong', 'quai dut'),
+        'zipper_works': ('khoa keo bi hong', 'khoa keo hong', 'khoa keo khong hoat dong'),
+        'closure_works': ('khoa bi hong', 'khoa hong', 'khoa khong hoat dong'),
+    }.items():
+        if any(word(text, phrase) for phrase in phrases): put(key, 'NO')
     for phrase, value in [('co nho','SMALL'),('co vua','MEDIUM'),('co lon','LARGE')]:
         if word(text,phrase) and value in specs.get('size',{}).get('values',[]): put('size',value)
     m = re.search(r'\bsize\s*(xs|s|m|l|xl|xxl)\b',text)

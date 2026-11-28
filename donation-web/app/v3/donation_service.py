@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from app.v3 import donation_media as media
 from app.v3.contracts import Assessment, DonationIn, DonationOut, DonationLineOut
-from app.v3.catalog import BY_ID, catalog_drift, validate_attributes  # drift check shared with G6
+from app.v3.catalog import BY_ID, catalog_drift, validate_attributes, read_catalog_sync_status  # drift check shared with G6
 from app.v3.service_errors import ServiceError, StaleSubmit
 from app.v3.verification import FUNCTIONAL_SAFETY_FIELDS  # one safety list shared with G6 (R2-04)
 
@@ -39,6 +39,8 @@ def _hard_violations(conn, form_id: int) -> list[str]:
     """Hard rules re-read from the stored rows at submit: the catalog may have changed since the draft was saved."""
     today = datetime.now(VN_TZ).date()
     problems: list[str] = []
+    if not read_catalog_sync_status(conn)['definition_in_sync']:
+        problems.append('catalog definitions out of sync')
     rows = conn.execute(
         'SELECT dl.line_order, dl.item_type_id, dl.subtype, dl.attributes_json, dl.expiry_date, dl.condition, '
         'it.active, it.category, it.definition_json '

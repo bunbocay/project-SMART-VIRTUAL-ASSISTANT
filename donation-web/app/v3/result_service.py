@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, Callable, Literal
 
 from app.v3.auth import utc
-from app.v3.catalog import BY_ID
+from app.v3.catalog import BY_ID, catalog_drift, definition_matches_seed, unconfirmed_functional_fields
 from app.v3.contracts import (
     AllocationLine,
     DecisionIn,
@@ -41,7 +41,6 @@ from app.v3.verification import (
     VerificationError,
     _digest_canonical,
     check_pair_compatibility,
-    check_supply_safety,
     compute_catalog_hash,
 )
 
@@ -99,7 +98,7 @@ def _verify_live_catalog_and_expiry(conn: sqlite3.Connection) -> tuple[frozenset
                 "CATALOG_DRIFT",
                 f"Live item_types[{item_id!r}] has malformed definition_json",
             ) from exc
-        if parsed_def != expected or any(row[k] != expected[k] for k in ("name", "category", "unit")):
+        if not definition_matches_seed(parsed_def, expected) or any(row[k] != expected[k] for k in ("name", "category", "unit")):
             raise ResultError(
                 409,
                 "CATALOG_DRIFT",
@@ -183,6 +182,7 @@ def _load_result_row(conn: sqlite3.Connection, commitment_id: int) -> sqlite3.Ro
 
 
 def _ensure_lot_safe_for_handover(
+    conn: sqlite3.Connection,
     row: sqlite3.Row,
     *,
     clock: Callable[[], datetime] | None = None,
@@ -200,10 +200,12 @@ def _ensure_lot_safe_for_handover(
             "INACTIVE_ITEM_TYPE",
             f"Item type {row['item_type_id']!r} is inactive; handover is blocked",
         )
+    drift = catalog_drift(conn, row["item_type_id"])
+    if drift:
+        raise ResultError(409, "CATALOG_DRIFT", f"Lot {row['lot_id']}: {drift}")
     today_vn = _vn_now(clock).date()
     try:
-        check_supply_safety(
-            Supply(
+        supply = Supply(
                 lot_id=int(row["lot_id"]),
                 item_type_id=row["item_type_id"],
                 subtype=row["lot_subtype"],
@@ -211,11 +213,22 @@ def _ensure_lot_safe_for_handover(
                 condition=row["lot_condition"],
                 expiry_date=row["lot_expiry_date"],
                 quantity=max(1, int(row["lot_approved_quantity"])),
-            ),
-            today_vn,
-            min_expiry_days=0,
         )
-    except VerificationError as exc:
+        missing = unconfirmed_functional_fields(supply.item_type_id, supply.attributes)
+        if missing:
+            raise ValueError(f'Unconfirmed functional fields: {", ".join(missing)}')
+        # Revalidate against current demand too; no new transfer of a lot that
+        # has become incompatible since approval. Cancellation remains available.
+        line = conn.execute("SELECT * FROM v_request_quantities WHERE id=?", (row["request_line_id"],)).fetchone()
+        if line is None or line["form_status"] != "APPROVED":
+            raise ValueError('Committed demand is no longer APPROVED')
+        demand = Demand(request_id=line["request_id"], request_line_id=line["id"],
+                        line_order=line["line_order"], approved_at=line["approved_at"],
+                        item_type_id=line["item_type_id"], subtype=line["subtype"],
+                        requirements=json.loads(line["requirements_json"]),
+                        min_condition=line["min_condition"], quantity=max(1, int(row["reserved_quantity"])))
+        check_pair_compatibility(supply, demand, today_vn, min_expiry_days=0)
+    except (VerificationError, ValueError, TypeError) as exc:
         raise ResultError(
             409,
             "LOT_UNSAFE_FOR_HANDOVER",
@@ -555,11 +568,17 @@ class ResultService:
                             "STALE_SUPPLY",
                             f"Lot {lot_id} live available {avail} < required {req_qty}",
                         )
+                    live_attrs = json.loads(lot_row["attributes_json"])
+                    if not isinstance(live_attrs, dict):
+                        raise _StaleRunError("STALE_COMPATIBILITY", f"Lot {lot_id} attributes are invalid")
+                    missing = unconfirmed_functional_fields(lot_row["item_type_id"], live_attrs)
+                    if missing:
+                        raise _StaleRunError("STALE_COMPATIBILITY", f"Lot {lot_id} unconfirmed functional fields: {', '.join(missing)}")
                     live_supplies[lot_id] = Supply(
                         lot_id=lot_id,
                         item_type_id=lot_row["item_type_id"],
                         subtype=lot_row["subtype"],
-                        attributes=json.loads(lot_row["attributes_json"]),
+                        attributes=live_attrs,
                         condition=lot_row["condition"],
                         expiry_date=lot_row["expiry_date"],
                         quantity=avail,
@@ -703,7 +722,7 @@ class ResultService:
             ):
                 return _row_to_result_out(row)
 
-            _ensure_lot_safe_for_handover(row, clock=self.clock)
+            _ensure_lot_safe_for_handover(conn, row, clock=self.clock)
 
             reserved = int(row["reserved_quantity"])
             if reserved <= 0:
@@ -763,7 +782,7 @@ class ResultService:
             ):
                 return _row_to_result_out(row)
 
-            _ensure_lot_safe_for_handover(row, clock=self.clock)
+            _ensure_lot_safe_for_handover(conn, row, clock=self.clock)
 
             if row["ready_at"] is None:
                 raise ResultError(409, "COMMITMENT_NOT_READY", "Commitment must be marked READY before receipt")
