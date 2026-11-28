@@ -10,3 +10,4 @@ python-multipart
 
 # G5 MILP solver (review shared dependency before merge)
 scipy==1.17.0
+Pillow>=10.4.0,<13

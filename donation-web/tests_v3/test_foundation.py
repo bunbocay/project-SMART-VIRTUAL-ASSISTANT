@@ -72,7 +72,8 @@ def test_auth_and_fail_closed(client):
     assert client.get('/api/v3/allocation/snapshot',headers=d).status_code==403
     assert client.get('/api/v3/donations',headers=r).status_code==403
     assert client.get('/api/v3/donations',headers=d).status_code==200  # G3-01 implemented: list of own drafts
-    assert client.get('/api/v3/requests',headers=r).status_code==501
+    assert client.get('/api/v3/requests',headers=r).status_code==200
+    assert client.get('/api/v3/tokens',headers=r).status_code==409
     assert client.post('/api/v3/auth/logout',headers=d).status_code==204
     assert client.get('/api/v3/auth/me',headers=d).status_code==401
     with db.get_db() as c: assert 'local-test-pass' not in c.execute('select password_hash from users limit 1').fetchone()[0]

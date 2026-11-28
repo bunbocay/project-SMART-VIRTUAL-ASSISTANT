@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>F6U · Kết nối sẻ chia — Kết Quả &amp; Giao Nhận Trực Tuyến</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <style>
+    :root {
+      --brand: #B42332; --brand-hover: #931B2A; --brand-soft: #FDECEF;
+      --canvas: #F8F7F7; --surface: #FFFFFF; --text: #212129; --muted: #535661;
+      --border: #E4E0E1; --control-border: #85818A; --focus: #175CD3;
+      --success: #067647; --success-bg: #ECFDF3;
+      --warning: #92400E; --warning-bg: #FFFAEB;
+      --danger: #B42318; --danger-bg: #FEF3F2;
+      --info: #175CD3; --info-bg: #EFF8FF;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+      font-size: 17px; line-height: 1.6; color: var(--text); background: var(--canvas);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; min-height: 70px; flex-wrap: wrap; gap: 12px; }
+    header .brand { color: var(--brand); font-weight: 700; font-size: 20px; }
+    header a { color: var(--text); text-decoration: none; margin-left: 16px; font-size: 16px; font-weight: 500; }
+    header a:hover { color: var(--brand); }
+    main { max-width: 1180px; margin: 24px auto; padding: 0 20px 48px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 18px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input, button { font: inherit; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--control-border); min-height: 44px; }
+    button { background: var(--brand); color: #fff; border: none; cursor: pointer; font-weight: 600; }
+    button:hover:not(:disabled) { background: var(--brand-hover); }
+    button.secondary { background: var(--surface); color: var(--text); border: 1px solid var(--control-border); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 14px; font-weight: 600; background: #ECE9EA; color: var(--text); }
+    .badge.ok { background: var(--success-bg); color: var(--success); }
+    .badge.warn { background: var(--warning-bg); color: var(--warning); }
+    .badge.err { background: var(--danger-bg); color: var(--danger); }
+    .badge.info { background: var(--info-bg); color: var(--info); }
+    .banner { padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; display: none; font-weight: 500; }
+    .banner.show { display: block; }
+    .banner.err { background: var(--danger-bg); color: var(--danger); border: 1px solid #FECDCA; }
+    .banner.ok { background: var(--success-bg); color: var(--success); border: 1px solid #ABEFC6; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 16px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
+    .notice { font-size: 15px; color: var(--muted); margin: 8px 0 0; }
+    @media (max-width: 767px) { :root { font-size: 16px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <span class="brand">F6U · Kết nối sẻ chia</span>
+      <a href="../index.html">Trang chủ V3</a>
+      <a href="../admin/index.html">Cổng Admin</a>
+    </div>
+    <span id="whoami" class="badge">Chưa đăng nhập</span>
+  </header>
+
+  <main>
+    <div id="banner" class="banner" role="alert"></div>
+
+    <section class="card">
+      <div class="row">
+        <input id="login-user" type="text" placeholder="Username (Donor / Recipient / Admin)" autocomplete="username" aria-label="Username" />
+        <input id="login-pass" type="password" placeholder="Mật khẩu" autocomplete="current-password" aria-label="Mật khẩu" />
+        <button id="btn-login" type="button">Đăng nhập</button>
+        <button id="btn-refresh" type="button" class="secondary">Tải lại kết quả</button>
+      </div>
+      <p class="notice">
+        Hệ thống chỉ hiển thị các cam kết thuộc quyền sở hữu của bạn và không chia sẻ thông tin định danh/liên hệ của đối phương. Trạng thái phản ánh xác nhận trực tuyến trên hệ thống (không thay thế biên bản kiểm đếm vật lý).
+      </p>
+    </section>
+
+    <section id="results-container" class="card"></section>
+  </main>
+
+  <script src="./results.js"></script>
+</body>
+</html>

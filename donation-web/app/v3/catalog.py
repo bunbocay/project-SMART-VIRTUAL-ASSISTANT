@@ -1,5 +1,9 @@
 """Shared seed catalog. Proposed token weights, not an approved policy."""
+import hashlib
+import json
 from app.common.contracts import normalize_name
+
+CATALOG_VERSION = '2026-11-23-seed-v3'
 
 def enum(*values): return {'kind':'enum','values':list(values)}
 def integer(minimum=1, maximum=10000): return {'kind':'int','min':minimum,'max':maximum}
@@ -41,6 +45,7 @@ def validate_attributes(item_type_id, subtype, attrs, *, supply):
     item=BY_ID.get(item_type_id)
     if item is None: raise ValueError('Unsupported item type')
     if subtype not in item['subtypes'] and (supply or subtype is not None): raise ValueError('Unsupported subtype')
+    if not isinstance(attrs, dict): raise ValueError('Attributes must be a dict')
     for key,val in attrs.items():
         spec=item['attributes'].get(key)
         if spec is None: raise ValueError(f'Unknown attribute: {key}')
@@ -53,3 +58,370 @@ def validate_attributes(item_type_id, subtype, attrs, *, supply):
     if attrs.get('blank_pages') is not None and attrs.get('pages') is not None and attrs['blank_pages']>attrs['pages']: raise ValueError('blank_pages exceeds pages')
     if attrs.get('laptop_compartment')=='NO' and attrs.get('max_laptop_inches') is not None: raise ValueError('Inconsistent laptop attributes')
     return item
+
+
+CANONICAL_DISTINCTIONS = {
+    'BACKPACK': 'Balo đeo vai (subtypes: KIDS/SCHOOL/GENERAL/LAPTOP, attrs: straps_intact, zipper_works, laptop_compartment). Khác SCHOOL_BAG; không gộp canonical ID.',
+    'SCHOOL_BAG': 'Cặp xách/đeo chéo (subtypes: HAND_CARRY/SHOULDER, attrs: strap_intact, closure_works). Khác BACKPACK; chỉ chung family BAG cho quota.',
+    'TEXTBOOK': 'Sách giáo khoa chính khóa; tách biệt với REFERENCE_BOOK.',
+    'REFERENCE_BOOK': 'Sách tham khảo/bài tập bổ trợ; tách biệt với TEXTBOOK.',
+    'T_SHIRT': 'Áo thun/áo phông cổ tròn hoặc polo mềm; tách biệt với SHIRT (áo sơ mi).',
+    'SHIRT': 'Áo sơ mi có cúc/cổ; tách biệt với T_SHIRT.',
+    'SHOES': 'Giày (SPORT/GENERAL); tách biệt với SANDALS.',
+    'SANDALS': 'Dép/quai hậu (SLIDE/SANDAL); tách biệt với SHOES.',
+}
+
+# ADR06 candidate operators (mirrored from G5 compatibility draft; not auto-enforced as policy).
+ATTRIBUTE_OPERATORS = {
+    'capacity_l': 'gte',
+    'pages': 'gte',
+    'blank_pages': 'gte',
+    'max_laptop_inches': 'gte_numeric_enum',
+    'water_resistance': 'gte_ordinal',
+    'sealed': 'safety_yes',
+    'complete_pair': 'safety_yes',
+    'straps_intact': 'safety_yes',
+    'zipper_works': 'safety_yes',
+    'closure_works': 'safety_yes',
+    'strap_intact': 'safety_yes',
+    'works': 'safety_yes',
+}
+
+
+def get_attribute_operator(key: str, spec: dict) -> str:
+    if key in ATTRIBUTE_OPERATORS:
+        return ATTRIBUTE_OPERATORS[key]
+    if spec.get('kind') == 'text':
+        return 'text_eq'
+    return 'eq'
+
+
+def get_dynamic_fields(item_type_id: str, *, mode: str = 'donation') -> dict:
+    """Return canonical dynamic form/attribute schema for a catalog item without mutating BY_ID."""
+    if mode not in ('donation', 'request'):
+        raise ValueError('Unsupported mode')
+    item = BY_ID.get(item_type_id)
+    if item is None:
+        raise ValueError('Unsupported item type')
+    is_supply = mode == 'donation'
+    required_set = set(item['required'])
+    fields = []
+    for key, spec in item['attributes'].items():
+        entry = {
+            'key': key,
+            'kind': spec['kind'],
+            'required': is_supply and key in required_set,
+            'allow_null': is_supply and key not in required_set,
+            'operator': get_attribute_operator(key, spec),
+        }
+        if 'values' in spec:
+            entry['values'] = list(spec['values'])
+        if 'min' in spec:
+            entry['min'] = spec['min']
+        if 'max' in spec:
+            entry['max'] = spec['max']
+        fields.append(entry)
+    return {
+        'item_type_id': item['id'],
+        'name': item['name'],
+        'category': item['category'],
+        'unit': item['unit'],
+        'family': item['family'],
+        'subtype': {
+            'required': is_supply,
+            'allow_null': not is_supply,
+            'options': list(item['subtypes']),
+        },
+        'condition': {
+            'field': 'condition' if is_supply else 'min_condition',
+            'required': True,
+            'options': ['GOOD', 'USABLE', 'UNUSABLE'] if is_supply else ['GOOD', 'USABLE'],
+        },
+        'expiry_date': {
+            'applicable': is_supply,
+            'required': is_supply and item['category'] in ('PACKAGED_FOOD', 'BEVERAGE'),
+            'format': 'YYYY-MM-DD',
+        },
+        'fields': fields,
+    }
+
+
+def get_canonical_map() -> dict[str, dict]:
+    """Read-only canonical summary map for G2-01/G2-02 without altering seed CATALOG/BY_ID."""
+    result = {}
+    for item in CATALOG:
+        req = list(item['required'])
+        req_set = set(req)
+        opt = [k for k in item['attributes'] if k not in req_set]
+        result[item['id']] = {
+            'id': item['id'],
+            'name': item['name'],
+            'category': item['category'],
+            'unit': item['unit'],
+            'family': item['family'],
+            'subtypes': list(item['subtypes']),
+            'aliases': list(item['aliases']),
+            'required_attributes': req,
+            'optional_attributes': opt,
+            'expiry_required_on_supply': item['category'] in ('PACKAGED_FOOD', 'BEVERAGE'),
+            'distinction_note': CANONICAL_DISTINCTIONS.get(item['id']),
+        }
+    return result
+
+
+def resolve_canonical(query: str) -> dict:
+    """Resolve user query to canonical item(s) without arbitrary OTHER fallback."""
+    q = normalize_name(query)
+    if not q:
+        return {'status': 'AMBIGUOUS', 'item_type_id': None, 'candidates': [], 'reason': 'EMPTY_QUERY'}
+
+    exact = []
+    for item in CATALOG:
+        terms = [item['id'], item['name'], *item['aliases']]
+        if any(q == normalize_name(t) for t in terms):
+            exact.append(item)
+    if len(exact) == 1:
+        return {'status': 'EXACT', 'item_type_id': exact[0]['id'], 'candidates': exact, 'reason': 'EXACT_MATCH'}
+
+    hits = lookup(query)
+    if len(hits) == 1:
+        return {'status': 'EXACT', 'item_type_id': hits[0]['id'], 'candidates': hits, 'reason': 'UNIQUE_SUBSTRING'}
+    if len(hits) > 1:
+        return {'status': 'AMBIGUOUS', 'item_type_id': None, 'candidates': hits, 'reason': 'MULTIPLE_CANDIDATES'}
+    return {'status': 'UNSUPPORTED', 'item_type_id': None, 'candidates': [], 'reason': 'NOT_IN_CATALOG'}
+
+
+def _levenshtein(a: str, b: str) -> int:
+    if len(a) < len(b):
+        a, b = b, a
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        new = [i]
+        for j, y in enumerate(b, 1):
+            new.append(min(row[j] + 1, new[-1] + 1, row[j - 1] + (x != y)))
+        row = new
+    return row[-1]
+
+
+def _similarity_score(q: str, term: str) -> float:
+    if q == term:
+        return 1.0
+    qs, ts = set(q.split()), set(term.split())
+    jaccard = len(qs & ts) / len(qs | ts) if (qs or ts) else 0.0
+    lev = 1.0 - (_levenshtein(q, term) / max(len(q), len(term), 1))
+    return 0.6 * lev + 0.4 * jaccard
+
+
+def suggest_catalog(query: str, *, limit: int = 5, active_ids: set[str] | None = None) -> dict:
+    """Intake autocomplete/lookup with ADR06 similarity threshold and explicit confirmation."""
+    q = normalize_name(query)
+    if not q:
+        return {
+            'query': query,
+            'status': 'EMPTY',
+            'requires_confirmation': False,
+            'confirmed_item_type_id': None,
+            'suggested_item_type_id': None,
+            'candidates': [],
+        }
+
+    scored = []
+    exact_ids = []
+    substring_ids = []
+    for item in CATALOG:
+        if active_ids is not None and item["id"] not in active_ids:
+            continue
+        terms = [normalize_name(item['id'].replace('_', ' ')), normalize_name(item['name']), *(normalize_name(a) for a in item['aliases'])]
+        best = max(_similarity_score(q, t) for t in terms if t)
+        is_exact = q == normalize_name(item['id']) or any(q == t for t in terms)
+        is_sub = any(q in normalize_name(v) for v in (item['name'], *item['aliases']))
+        if is_exact:
+            best = 1.0
+            exact_ids.append(item['id'])
+        elif is_sub:
+            best = max(best, 0.85)
+            substring_ids.append(item['id'])
+        scored.append((best, is_exact, is_sub, item))
+
+    scored.sort(key=lambda x: (-x[0], x[3]['id']))
+
+    def _to_candidate(score, is_exact, is_sub, item):
+        return {
+            'id': item['id'],
+            'name': item['name'],
+            'label': f"{item['id']} — {item['name']}",
+            'category': item['category'],
+            'unit': item['unit'],
+            'family': item['family'],
+            'score': round(score, 4),
+            'match_reason': 'EXACT' if is_exact else 'SUBSTRING' if is_sub else 'SIMILARITY',
+            'distinction_note': CANONICAL_DISTINCTIONS.get(item['id']),
+        }
+
+    if len(exact_ids) == 1:
+        top = next(x for x in scored if x[3]['id'] == exact_ids[0])
+        return {
+            'query': query,
+            'status': 'EXACT',
+            'requires_confirmation': False,
+            'confirmed_item_type_id': top[3]['id'],
+            'suggested_item_type_id': top[3]['id'],
+            'candidates': [_to_candidate(*x) for x in scored[:limit] if x[0] >= 0.45],
+        }
+
+    if len(substring_ids) > 1:
+        sub_cands = [_to_candidate(*x) for x in scored if x[2]][:limit]
+        return {
+            'query': query,
+            'status': 'AMBIGUOUS',
+            'requires_confirmation': True,
+            'confirmed_item_type_id': None,
+            'suggested_item_type_id': None,
+            'candidates': sub_cands,
+        }
+
+    if len(substring_ids) == 1:
+        top = next(x for x in scored if x[3]['id'] == substring_ids[0])
+        return {
+            'query': query,
+            'status': 'SUGGEST_CONFIRMATION',
+            'requires_confirmation': True,
+            'confirmed_item_type_id': None,
+            'suggested_item_type_id': top[3]['id'],
+            'candidates': [_to_candidate(*x) for x in scored[:limit] if x[0] >= 0.45],
+        }
+
+    top_score = scored[0][0] if scored else 0.0
+    second_score = scored[1][0] if len(scored) > 1 else 0.0
+    if top_score >= 0.75 and (top_score - second_score) >= 0.10:
+        return {
+            'query': query,
+            'status': 'SUGGEST_CONFIRMATION',
+            'requires_confirmation': True,
+            'confirmed_item_type_id': None,
+            'suggested_item_type_id': scored[0][3]['id'],
+            'candidates': [_to_candidate(*x) for x in scored[:limit] if x[0] >= 0.45],
+        }
+
+    close = [_to_candidate(*x) for x in scored[:limit] if x[0] >= 0.55]
+    if close:
+        return {
+            'query': query,
+            'status': 'AMBIGUOUS',
+            'requires_confirmation': True,
+            'confirmed_item_type_id': None,
+            'suggested_item_type_id': None,
+            'candidates': close,
+        }
+
+    return {
+        'query': query,
+        'status': 'UNSUPPORTED',
+        'requires_confirmation': False,
+        'confirmed_item_type_id': None,
+        'suggested_item_type_id': None,
+        'candidates': [],
+    }
+
+
+def build_line_payload(
+    item_type_id: str,
+    subtype: str | None,
+    raw_attrs: dict,
+    *,
+    mode: str,
+    quantity: int,
+    condition: str,
+    expiry_date: str | None = None,
+    include_metadata: bool = True,
+) -> dict:
+    """Build normalized supply/demand line payload (set include_metadata=False for strict API schema)."""
+    if mode not in ('donation', 'request'):
+        raise ValueError('Unsupported mode')
+    if not isinstance(raw_attrs, dict):
+        raise ValueError('Attributes must be a dict')
+    is_supply = mode == 'donation'
+    if is_supply:
+        attrs = {k: (None if v == '' else v) for k, v in raw_attrs.items()}
+        item = validate_attributes(item_type_id, subtype, attrs, supply=True)
+        payload = {
+            'item_type_id': item['id'],
+            'subtype': subtype,
+            'attributes': attrs,
+            'quantity': quantity,
+            'condition': condition,
+            'expiry_date': expiry_date,
+        }
+        if include_metadata:
+            payload['category'] = item['category']
+            payload['unit'] = item['unit']
+        return payload
+    reqs = {k: v for k, v in raw_attrs.items() if v is not None and v != ''}
+    item = validate_attributes(item_type_id, subtype, reqs, supply=False)
+    payload = {
+        'item_type_id': item['id'],
+        'subtype': subtype,
+        'requirements': reqs,
+        'quantity': quantity,
+        'min_condition': condition,
+    }
+    if include_metadata:
+        payload['category'] = item['category']
+        payload['unit'] = item['unit']
+    return payload
+
+
+def get_catalog_fingerprint() -> str:
+    payload = json.dumps(BY_ID, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+
+def read_catalog_sync_status(conn) -> dict:
+    """Verify DB item_types seed matches Python CATALOG and read real DB policy_status."""
+    rows = conn.execute(
+        'SELECT id, name, category, unit, token_cost, definition_json, active FROM item_types ORDER BY id'
+    ).fetchall()
+    db_by_id = {r['id']: r for r in rows}
+    mismatches: list[str] = []
+
+    for item_id, item in sorted(BY_ID.items()):
+        row = db_by_id.get(item_id)
+        if row is None:
+            mismatches.append(f'missing:{item_id}')
+            continue
+        try:
+            db_def = json.loads(row['definition_json'])
+        except (TypeError, ValueError):
+            mismatches.append(f'invalid_json:{item_id}')
+            continue
+        if (
+            row['name'] != item['name']
+            or row['category'] != item['category']
+            or row['unit'] != item['unit']
+            or row['token_cost'] != item['token_cost']
+            or db_def != item
+        ):
+            mismatches.append(f'divergent:{item_id}')
+
+    for extra_id in sorted(set(db_by_id) - set(BY_ID)):
+        mismatches.append(f'extra:{extra_id}')
+
+    policy_row = conn.execute("SELECT value_json FROM settings WHERE key='policy_status'").fetchone()
+    policy_status = DEFAULT_SETTINGS['policy_status']
+    if policy_row is not None:
+        try:
+            parsed = json.loads(policy_row['value_json'])
+            if isinstance(parsed, str) and parsed.strip():
+                policy_status = parsed.strip()
+        except (TypeError, ValueError):
+            policy_status = DEFAULT_SETTINGS['policy_status']
+
+    return {
+        'catalog_version': CATALOG_VERSION,
+        'catalog_fingerprint': get_catalog_fingerprint(),
+        'in_sync': len(mismatches) == 0,
+        'mismatches': mismatches,
+        'policy_status': policy_status,
+        'item_count': len(CATALOG),
+        'active_count': sum(1 for r in rows if r['active'] == 1),
+    }
