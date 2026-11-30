@@ -1,58 +1,87 @@
-# F6U — V3 Foundation / Phase 1
+# F6U — V3 Phase 1: chuẩn bị test và nghiệm thu
 
-**Mốc đầu vào:** `project-SMART-VIRTUAL-ASSISTANT-integration-mvp (4).zip` (Groq); tham chiếu hồ sơ bàn giao 23/11/2026: 02, 04, 06, 07, 08 và Contract V2. Quyết định buổi họp sau hồ sơ được ưu tiên. Đây là bản nền để sáu thành viên phát triển, không phải sản phẩm cuối. Không đánh đồng việc có schema, API signature hoặc test với chức năng đã triển khai.
+## 1. Phạm vi và trạng thái
 
-## 1. Cài đặt và chạy (macOS / Python 3.12)
-Tại thư mục gốc repo:
+Bản này dành cho Phase 1 sau tích hợp G1–G6; không phải foundation 501 trước đây và không phải bản nghiệm thu Final. Đầu vào sửa lỗi: ZIP V3 sau merge metadata `a3d74dcbcd20701ee045843035a7c75f9ade080e`. Kiểm tra commit remote thực tế trước khi sử dụng. Giữ nguyên nghiệp vụ, schema và các thuật toán A/B/C; chỉ sửa khả năng phục hồi solver C và ngân sách timeout phía giao diện khi compare. Phase 2 chưa được triển khai trong bản sửa này. Xem `TEST_EVIDENCE.md` và `CONTRACT_V3.md`.
+
+## 2. Setup trên Mac (mỗi máy một môi trường riêng)
+
+Từ thư mục gốc repo đã cập nhật nhánh `integration/v3`:
+
 ```bash
 cd donation-web
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m app.v3.database
-python -m pytest -q tests tests_v3
-python -m app.v3.auth  # tạo admin local, nhập username/name/password qua prompt, không có pass mặc định
-python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
+python3.12 -m venv .venv   # chỉ tạo nếu chưa có môi trường phù hợp
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python --version
+node --version            # Node.js cần có để nghiệm thu JS behavioral tests
+.venv/bin/python -m pytest -q
 ```
-Mở http://127.0.0.1:8000/ và http://127.0.0.1:8000/docs. Đăng ký Donor/Recipient và đăng nhập qua Swagger; copy `access_token` vào Authorize (Bearer). `GET /api/v3/auth/me` kiểm tra role, `GET /api/v3/allocation/snapshot` chỉ Admin. `GET /api/v3/catalog?q=vở` dùng chung. API nghiệp vụ còn chờ triển khai trả 501 sau kiểm tra quyền/validation.
 
-Groq: `cp .env.example .env` nếu chưa có `.env`, điền `GROQ_API_KEY` local khi G2 cần. Không cần key để khởi động nền, test hoặc sử dụng catalog. `AI_MODEL=openai/gpt-oss-120b` giữ cấu hình text MVP; `AI_VISION_MODEL` để trống tới khi G2 xác minh model vision và test thật. Không gửi key lên Git. `.env` dùng cho AI; nếu cần đổi đường dẫn DB hãy export biến môi trường trước khi chạy.
+Không cần Groq key để chạy test offline. Không dùng lại database thật hoặc V2 để nghiệm thu. Nếu máy đã có `.venv` đúng Python 3.12, bỏ qua bước tạo. SciPy được pin 1.17.0; các gói khác theo requirements hiện có, ghi phiên bản thực tế khi báo kết quả. Một test JS cũ có thể return sớm nếu thiếu Node; không coi đó là đã nghiệm thu frontend.
 
-## 2. Phân biệt V2 và V3
-- `main.py`: V3, chỉ mount router `app/v3`, không mount route cũ, không dùng JS form cũ.
-- `legacy_main.py`, `app/api`, `app/common/contracts.py`, `app/db`, `app/services`, `static` (trừ `static/v3`): V2, giữ để tham chiếu và regression. Chỉ chạy legacy local nếu cần, không dùng làm hệ thống V3 hoặc public deploy: `python -m uvicorn legacy_main:app --host 127.0.0.1 --port 8001`.
-- `data/inventory_v3.db` là DB V3 mới, auto-create bằng `app.v3.database`. `data/inventory.db` vẫn thuộc V2. Không tự nhập dữ liệu V2 vào V3 vì chưa được duyệt và thiếu user/attributes.
-- Không gửi .db, .env, ảnh local hay .venv lên repo. Mỗi thành viên tự tạo DB. Không xóa DB có dữ liệu thật. DB test dùng tmp_path riêng. Khi thay schema sau bản nền, dùng migration tăng `user_version`, không sửa DDL rồi hy vọng DB cũ tự cập nhật. Chỉ reset DB local trống/dữ liệu test sau khi backup và thông báo. Không tự động migrate V2 thành supply đã duyệt.
-- `app/v3/schema.sql` là DDL khởi tạo; `app/v3/database.py` thực thi schema và seed trong transaction. Unknown/non-V3 DB bị từ chối. Giữ foreign_keys ON. Không gọi `executescript()` trong transaction nghiệp vụ.
+## 3. Tạo môi trường test offline (khuyến nghị)
 
-## 3. Trạng thái thực tế của nền
-| Thành phần | Có trong bản nền | Thành viên tiếp tục |
+Chạy `bash scripts/start_phase1_test.sh` từ `donation-web`. Script tạo DB và upload dir mới trong thư mục tạm, hỏi mật khẩu Admin, mở Uvicorn ở 127.0.0.1:8000. Script **không** chỉnh `.env`, không dùng DB cũ và đặt key/vision model rỗng cho session offline kể cả nếu `.env` đã có key. Ghi lại đường dẫn nó in ra nếu muốn dùng lại dữ liệu test. Không tự xóa thư mục demo khi đang sử dụng.
+
+Hoặc thực hiện thủ công trong cùng một terminal:
+
+```bash
+DEMO_DIR="$(mktemp -d)"
+export F6U_V3_DB_PATH="$DEMO_DIR/demo.sqlite"
+export F6U_V3_UPLOAD_DIR="$DEMO_DIR/uploads"
+export GROQ_API_KEY='' AI_VISION_MODEL=''
+.venv/bin/python -m app.v3.phase1_policy \
+  --create-isolated-db "$F6U_V3_DB_PATH" --accept-proposed-profile
+.venv/bin/python -m app.v3.auth
+.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+Mở `http://127.0.0.1:8000/` (website SPA), `http://127.0.0.1:8000/docs` (Swagger), `http://127.0.0.1:8000/api/v3/health` (health). Đăng ký hai tài khoản Donor, Recipient độc lập; Admin tạo bằng CLI (không đăng ký công khai). Dùng các browser profile/tab độc lập nếu test đồng thời. Chú ý sessionStorage cùng tab giữ intent chưa xác nhận, không xóa storage giữa thao tác đang retry.
+
+Profile được chọn rõ ràng cho DB test mới: 20 token/tháng; BAG, FOOTWEAR, BLANKET, JACKET cap 1 mỗi family; cost theo catalog; min expiry 7 ngày; B theo lịch 18:00 Asia/Ho_Chi_Minh; request_expiry_days chưa cấu hình. `python -m app.v3.phase1_policy` không có flag chỉ in cấu hình đề xuất. Không coi opt-in test là xác nhận chính sách production. Không có migration tự động từ V2 hay sửa policy của DB cũ.
+
+Nếu muốn **chạy lại cùng DB test**, dừng server cũ, export đúng hai đường dẫn đã in, đặt lại key offline hoặc live phù hợp, chạy `uvicorn main:app` (không gọi create-isolated-db lại). Nếu cổng 8000 đang bị chiếm, dừng server cũ hoặc dùng cổng khác.
+
+## 4. Groq thật và scheduler riêng
+
+G2 (Trí) xác minh model text và vision được tài khoản Groq hỗ trợ. Nếu chưa có `.env`, `cp .env.example .env`; điền `GROQ_API_KEY`, `AI_MODEL`, `AI_VISION_MODEL` trên máy local, không commit. Chạy lại với `bash scripts/start_phase1_test.sh --live-ai` để opt-in một DB test mới dùng cấu hình AI của shell/.env; script không xác minh credential/model và không in key. Nếu dùng lại DB đã có, bỏ export rỗng bằng `unset GROQ_API_KEY AI_VISION_MODEL` khi muốn nạp `.env`, rồi khởi động lại server. Không chạy live test nếu chưa được người giữ key đồng ý. AI unavailable vẫn có fallback xét duyệt, không phải live pass.
+
+Worker riêng trong terminal thứ hai, cùng repo và cùng DB/upload dir (copy hai lệnh export script in ra), `python` đúng venv:
+
+```bash
+.venv/bin/python -m app.v3.scheduler --watch
+```
+
+`--once` chỉ kiểm tra phút hiện tại; không dùng để ép giờ hệ thống. Worker chỉ chạy tại slot cấu hình, không tự bắt đầu cùng ASGI và không catch-up slot đã lỡ. Run now dùng cho chạy thủ công. Proposal không giữ kho trước duyệt; scheduler không auto approve. Không chạy đồng thời nhiều worker ngoài phạm vi demo nếu chưa nghiệm thu.
+
+## 5. Checklist test thật trên trình duyệt (không thay thế pytest)
+
+| ID | Người test | Thao tác và kết quả mong đợi |
 |---|---|---|
-| G1 | Auth API scrypt, session bearer 8 giờ, role riêng, admin CLI, landing page | Profile, auth UX, quản trị session/rate limit, giao diện chung, security hardening |
-| G2 | Catalog seed, validation, search tên/alias, contract AI | Groq V3 prompt, AI ảnh và nhu cầu, schema thuộc tính hoàn thiện, autocomplete UI, fallback |
-| G3 | Contract + schema phiếu/ảnh/lô + router có kiểm quyền | CRUD phiếu/ảnh, bảo mật file, tạo lô sau duyệt, kho/withdrawal, UI |
-| G4 | Contract + schema yêu cầu/ledger/queue, view held/remaining | Kiểm tra token/giữ/hoàn/consume, tự động duyệt/ngoại lệ, CRUD phiếu, UI |
-| G5 | Snapshot read-only, typed A/B/C input/output, V2 A làm tham chiếu | Compatibility V3, A/B/C thật, scheduler, benchmark, proposal persistence, UI |
-| G6 | Schema review/run/commitment/handover/audit, SQL guard cơ bản, routes | Review service, verifier A/B/C, approve/cancel/handover atomic, history, UI |
+| T01 | G1 | Đăng ký/login riêng Donor/Recipient; Admin CLI; đăng xuất; thử route sai, quyền sai, session hết hạn; không xem dữ liệu người khác. |
+| T02 | G2 | Lookup `vở`, `tập`, `tập vở` về NOTEBOOK; thử tên mơ hồ, typo, không dấu; không tự thay loại hoặc thuộc tính an toàn. |
+| T03 | G3 | Donor tạo phiếu 4 vở subtype hợp lệ, ảnh tổng hợp có consent; lưu nháp, submit; chưa có lot trước Admin duyệt. |
+| T04 | G3/G6 | Admin xem ảnh/assessment/revision, duyệt đúng số lượng; 4 vở khả dụng. Thử ảnh sai, phiếu cũ, Donor rút món khi chưa giữ. |
+| T05 | G4 | Hai Recipient, mỗi người cần 4 vở; offline vào NEEDS_REVIEW, Admin duyệt nếu hard rules đạt. Mỗi người HOLD 4 token. Thử yêu cầu 21 vở, 2 balo, dữ liệu không hợp lệ; không vào queue. |
+| T06 | G5 | Admin compare A/B/C trên cùng snapshot: A cấp (4,0), B (2,2), C alpha=.2 (2,2), alpha=.5 (4,0) với cùng fixture chỉ 4 vở, đúng thứ tự approved_at. Compare không ghi run. |
+| T07 | G5/G6 | Tạo proposal, xem context, metrics và chi tiết; chỉ approve một phương án, tạo commitments nguyên tử. Từ chối proposal hoặc stale snapshot không giữ kho. |
+| T08 | G6/G1 | Chọn B ở T07: Donor báo ready từng commitment, Recipient nhận 1/2, retry đúng key không ghi trùng, Admin cancel DEMAND_WITHDRAWN phần còn lại. Token và stock đối soát đúng; kiểm các mode hủy khác bằng test tự động. |
+| T09 | G5 | Chạy `test_g5_c_presolve_recovery.py` trên Mac; 15 alpha của snapshot nhiều loại, oracle, API C approve/handover. Thử Compare/Run now C .5 trên dữ liệu nhiều loại; không bỏ qua solver errors. |
+| T10 | G1 | Thao tác UI desktop/mobile, kiểm loading, ảnh private, lỗi 401/403/409/422/503, lookup race, double click, modal retry, storage fail-safe; không xóa key khi kết quả chưa rõ. |
+| T11 | G2 | Live text/vision, có ca đúng, thiếu dữ liệu, provider timeout và fallback; ghi model, thời gian, expected/actual; không lộ key hoặc PII. |
+| T12 | G5/G6 | Scheduler 18h, duplicate slot, proposal approval, reconciliation, kiểm tra integrity/FK; ghi log và commit. |
 
-API stub 501 là có chủ đích, không phải phần đã hoàn thành. Auth chỉ là nền local, chưa đủ production (HTTPS, rate limit, CSRF nếu chuyển cookie, session revocation policy, audit/security review). Không cần thay toàn bộ stack. Kế thừa V2 nhưng không trộn V2 contracts với V3.
+Các ca test là synthetic, không chứng minh tiếp nhận/giao nhận hàng thật. Chụp minh chứng theo case ID, role, commit, dữ liệu đầu vào, expected/actual, pass/fail và thời điểm. Không dùng screenshot chứa thông tin cá nhân hoặc credential. Không ghi final pass nếu case chưa thực hiện. Nếu lỗi mới xuất hiện, giữ fixture/log, sửa nhánh riêng rồi regression lại.
 
-## 4. File ownership / song song
-Mỗi người code router nghiệp vụ + service + tests + UI riêng, giữ cấu trúc `app/v3/` và `static/v3/`. Không copy 6 phiên bản `schema.sql` hay `main.py`.
+## 6. Trách nhiệm và ranh giới
 
-| Nhóm | File chủ trì (thêm service tương ứng vào app/v3/) | FE | Test |
-|---|---|---|---|
-| G1 | auth.py; main.py (điều phối router), shared frontend | static/v3/auth/, shared/ | tests_v3/test_g1_*.py |
-| G2 | catalog.py; routers/catalog_ai.py; ai_service.py (V3) | static/v3/catalog/, ai/ | tests_v3/test_g2_*.py |
-| G3 | routers/donations.py; donation_service.py; inventory_service.py | static/v3/donor/, inventory/ | tests_v3/test_g3_*.py |
-| G4 | routers/requests.py; request_service.py; token_service.py | static/v3/recipient/, queue/ | tests_v3/test_g4_*.py |
-| G5 | routers/allocation.py; snapshot.py; compatibility.py; allocation_engine.py; scheduler.py | static/v3/allocation/ | tests_v3/test_g5_*.py |
-| G6 | routers/admin.py; review_service.py; verification.py; result_service.py | static/v3/admin/, results/ | tests_v3/test_g6_*.py |
+| G | Module |
+|---|---|
+| G1 Thư | auth, static/v3 SPA, client và UX |
+| G2 Trí | catalog, AI parser/assessment và fallback |
+| G3 Thành | Donor/ảnh/inventory, approved lots |
+| G4 Tiến | Recipient/Token/Queue |
+| G5 Danh | compatibility, engine A/B/C, snapshot, scheduler |
+| G6 Luân | review, independent verifier, approval, handover, reconciliation |
 
-Shared files `contracts.py`, `ports.py`, `database.py`, `schema.sql`, `requirements.txt`: một người điều phối (đề xuất G6 với G1/G5), PR riêng, báo cả nhóm trước khi đổi. Mỗi nhóm chỉnh frontend nghiệp vụ mình; G1 tích hợp layout. Tạo file mới theo phân vùng, không sửa nhiều module khác đồng thời. API client nên dùng cùng Bearer token; tránh lưu access token lâu trong localStorage (G1 chốt cơ chế). Không gắn mật khẩu/key vào HTML/JS.
-
-## 5. Đọc tiếp
-- `CONTRACT_V3.md`: dữ liệu, route, trạng thái, invariant, transaction và các quyết định chưa chốt.
-- `GIT_V3.md`: cách tạo nhánh nền từ integration/mvp và quy trình Pull Request.
-- `TEST_EVIDENCE.md`: phạm vi test đã thực hiện, giới hạn còn lại.
-- `fixtures/v3_snapshot_example.json`: fixture offline cho G5/G6, không phải dữ liệu thực.
+`main.py` chỉ mount V3. V2 `legacy_main.py`, `app/api`, `app/common`, `app/db`, `app/services` và static cũ giữ cho regression. Không dùng V2 hoặc mock preview làm evidence cho V3. SQLite schema v3 seed; không tự sửa DDL hay import DB cũ. Cập nhật `CONTRACT_V3.md` khi có contract thay đổi; các file ADR lịch sử không phải chính sách tự động kích hoạt. Physical intake, alias động, notifications, diagnostics/export nâng cao là Phase 2 target, không mở rộng trong patch này.
