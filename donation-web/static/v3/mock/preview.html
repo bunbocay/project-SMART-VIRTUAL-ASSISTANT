@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>F6U · Preview UI Mô Phỏng (Local Dev Only)</title>
+  <link rel="stylesheet" href="/static/v3/styles.css">
+</head>
+<body>
+  <div id="preview-root"></div>
+  <script type="module">
+    import { clear, el, formatDateTimeVN, formatNumberVN } from "../shared/dom.js";
+    import { renderAppShell } from "../shared/layout.js";
+    import { deriveCommitmentStatus, renderStatusBadge } from "../shared/status.js";
+    import { MOCK_DONATIONS, MOCK_RESULTS, MOCK_RUNS, MOCK_TOKEN_PREVIEW, MOCK_USERS } from "./fixtures.js";
+
+    const root = document.getElementById("preview-root");
+    let currentRole = "DONOR";
+    let currentScenario = "happy"; // happy | empty | loading | error
+
+    function buildControls() {
+      return el(
+        "div",
+        { className: "card", style: "margin-bottom: 20px;" },
+        el("h2", {}, "Bộ chọn xem trước bố cục (chỉ dùng nội bộ để review U1/U2)"),
+        el(
+          "div",
+          { className: "page-header-actions" },
+          ["DONOR", "RECIPIENT", "ADMIN"].map((role) =>
+            el(
+              "button",
+              {
+                type: "button",
+                className: currentRole === role ? "btn btn-primary" : "btn btn-secondary",
+                onClick: () => {
+                  currentRole = role;
+                  render();
+                },
+              },
+              `Vai trò: ${role}`,
+            ),
+          ),
+          ["happy", "empty", "loading", "error"].map((sc) =>
+            el(
+              "button",
+              {
+                type: "button",
+                className: currentScenario === sc ? "btn btn-outline-brand" : "btn btn-secondary",
+                onClick: () => {
+                  currentScenario = sc;
+                  render();
+                },
+              },
+              `Trạng thái: ${sc}`,
+            ),
+          ),
+        ),
+      );
+    }
+
+    function buildBody() {
+      if (currentScenario === "loading") {
+        return el("section", { className: "card", role: "status" }, el("p", { className: "muted" }, "Đang tải dữ liệu mô phỏng..."));
+      }
+      if (currentScenario === "empty") {
+        return el("section", { className: "empty-state" }, "Chưa có dữ liệu trong trạng thái rỗng (empty state).");
+      }
+      if (currentScenario === "error") {
+        return el(
+          "section",
+          { className: "alert alert-danger", role: "alert" },
+          el("div", { className: "alert-title" }, "Minh họa lỗi HTTP 409 / 501"),
+          el("p", { style: "margin:0" }, "Dữ liệu đã thay đổi hoặc chức năng đang phát triển. Không tự động giả kết quả thành công."),
+        );
+      }
+
+      if (currentRole === "DONOR") {
+        return el(
+          "section",
+          { className: "table-wrap" },
+          el(
+            "table",
+            { className: "data-table" },
+            el("caption", {}, "Phiếu quyên góp (Dữ liệu mô phỏng)"),
+            el(
+              "thead",
+              {},
+              el("tr", {}, el("th", { scope: "col" }, "Mã phiếu"), el("th", { scope: "col" }, "Cập nhật"), el("th", { scope: "col" }, "Số dòng"), el("th", { scope: "col" }, "Trạng thái")),
+            ),
+            el(
+              "tbody",
+              {},
+              MOCK_DONATIONS.map((d) =>
+                el(
+                  "tr",
+                  {},
+                  el("td", {}, `#${d.id}`),
+                  el("td", {}, formatDateTimeVN(d.updated_at)),
+                  el("td", { className: "tabular-nums" }, formatNumberVN(d.lines.length)),
+                  el("td", {}, renderStatusBadge("donor_form", d.status)),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      if (currentRole === "RECIPIENT") {
+        const c = MOCK_RESULTS[0];
+        return el(
+          "div",
+          { className: "stack" },
+          el(
+            "section",
+            { className: "card" },
+            el("h2", {}, "Card Hạn mức (Minh họa bố cục — chưa phải chính sách đã chốt)"),
+            el("p", { className: "small muted" }, MOCK_TOKEN_PREVIEW.note),
+            el(
+              "div",
+              { className: "grid-3" },
+              [
+                ["Khả dụng (mock)", MOCK_TOKEN_PREVIEW.available],
+                ["Đang giữ (mock)", MOCK_TOKEN_PREVIEW.held],
+                ["Đã dùng (mock)", MOCK_TOKEN_PREVIEW.used],
+              ].map(([k, v]) =>
+                el("div", { className: "card kpi-card" }, el("div", { className: "kpi-label" }, k), el("div", { className: "kpi-value tabular-nums" }, formatNumberVN(v))),
+              ),
+            ),
+          ),
+          el(
+            "section",
+            { className: "card" },
+            el("h2", {}, "Kết quả giao nhận một phần (Minh họa)"),
+            el("p", {}, `Cam kết #${c.commitment_id} · ${c.item_type_id}: Đã nhận ${c.received_quantity}/${c.quantity} · Đang giữ ${c.reserved_quantity} · Đã hủy ${c.cancelled_quantity}`),
+            renderStatusBadge("commitment_derived", deriveCommitmentStatus(c)),
+          ),
+        );
+      }
+
+      return el(
+        "section",
+        { className: "table-wrap" },
+        el(
+          "table",
+          { className: "data-table" },
+          el("caption", {}, "Danh sách đợt đề xuất phân bổ A/B/C (Dữ liệu mô phỏng)"),
+          el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Run ID"), el("th", { scope: "col" }, "Thuật toán"), el("th", { scope: "col" }, "Thời gian"), el("th", { scope: "col" }, "Trạng thái"))),
+          el(
+            "tbody",
+            {},
+            MOCK_RUNS.map((r) =>
+              el(
+                "tr",
+                {},
+                el("td", {}, `#${r.id}`),
+                el("td", {}, r.algorithm),
+                el("td", {}, formatDateTimeVN(r.created_at)),
+                el("td", {}, renderStatusBadge("run", r.status)),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    function render() {
+      clear(root);
+      const content = el("div", { className: "stack" }, buildControls(), buildBody());
+      root.appendChild(
+        renderAppShell({
+          user: MOCK_USERS[currentRole],
+          currentHash: `#/${currentRole.toLowerCase()}`,
+          onLogout: () => window.alert("Chế độ mô phỏng không gọi API đăng xuất thật."),
+          contentNode: content,
+          isMockBanner: true,
+        }),
+      );
+    }
+
+    render();
+  </script>
+</body>
+</html>
