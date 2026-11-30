@@ -1,1 +1,36 @@
-<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>F6U • V3 Foundation</title><link rel="stylesheet" href="/static/v3/styles.css"></head><body><main><p class="eyebrow">F6 UNLIMITED / DEVELOPMENT</p><h1>Intelligent Donation Allocation Assistant</h1><p>V3 — tích hợp G2–G6; giao diện chung G1 và nghiệm thu cuối còn chờ.</p><section><h2>Ba vai trò độc lập</h2><div class="roles"><article><h3>Donor</h3><p>Phiếu gửi, ảnh minh chứng và nguồn cung.</p><p><a href="/static/v3/donor.html">Phiếu quyên góp</a> · <a href="/static/v3/catalog/index.html">Tra cứu danh mục</a> · <a href="/static/v3/ai/index.html">Trợ lý AI</a> · <a href="/static/v3/results/index.html">Kết quả &amp; Giao nhận</a></p></article><article><h3>Recipient</h3><p>Phiếu nhận, token, hàng đợi.</p><p><a href="/static/v3/recipient/index.html">Phiếu nhu cầu &amp; Token</a> · <a href="/static/v3/ai/index.html">Trợ lý AI</a> · <a href="/static/v3/results/index.html">Kết quả &amp; Giao nhận</a></p></article><article><h3>Admin</h3><p>Xét duyệt, phân bổ và kết quả.</p><p><a href="/static/v3/inventory.html">Quản lý kho</a> · <a href="/static/v3/admin/index.html">Cổng Quản trị</a> · <a href="/static/v3/allocation/index.html">So sánh và đề xuất A/B/C</a> · <a href="/static/v3/queue/index.html">Hàng đợi nhu cầu</a> · <a href="/static/v3/results/index.html">Kết quả &amp; Giao nhận</a></p></article></div></section><section><h2>Kiểm tra môi trường</h2><p id="health">Đang kiểm tra...</p><p><a href="/docs">OpenAPI / Swagger</a> · <a href="/api/v3/catalog">Danh mục JSON</a></p><p>Chính sách vận hành chưa được phê duyệt sẽ bị chặn; AI trực tuyến cần cấu hình riêng.</p></section></main><script src="/static/v3/main.js" defer></script></body></html>
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>F6U · Kết nối sẻ chia</title>
+  <link rel="stylesheet" href="/static/v3/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Chuyển tới nội dung chính</a>
+  <div id="live-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  <div id="app" class="app-root">
+    <main id="main-content" class="boot-loading" tabindex="-1">
+      <div class="card boot-card" role="status">
+        <p class="boot-title">F6U · Kết nối sẻ chia</p>
+        <p class="muted">Đang khởi tạo ứng dụng và kiểm tra phiên làm việc...</p>
+      </div>
+    </main>
+  </div>
+  <nav class="legacy-tools-bar" aria-label="Cổng kiểm thử độc lập từng nhóm (G2–G6)">
+    <div class="legacy-tools-inner">
+      <span class="small muted">Cổng kiểm thử độc lập (Dev/QA):</span>
+      <a href="/static/v3/catalog/index.html">Danh mục G2</a>
+      <a href="/static/v3/ai/index.html">Trợ lý AI G2</a>
+      <a href="/static/v3/donor.html">Donor G3</a>
+      <a href="/static/v3/inventory.html">Kho G3</a>
+      <a href="/static/v3/recipient/index.html">Recipient G4</a>
+      <a href="/static/v3/queue/index.html">Hàng chờ G4</a>
+      <a href="/static/v3/allocation/index.html">Phân bổ G5</a>
+      <a href="/static/v3/admin/index.html">Quản trị G6</a>
+      <a href="/static/v3/results/index.html">Kết quả G6</a>
+    </div>
+  </nav>
+  <script type="module" src="/static/v3/main.js"></script>
+</body>
+</html>
