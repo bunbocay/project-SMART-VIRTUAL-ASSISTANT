@@ -455,7 +455,9 @@ export const api = {
       ...options,
       method: "GET",
       query: { alpha },
-      timeoutMs: 35000,
+      // B and C each have a separate 30s server solve budget. Leave room
+      // for both sequential solves and response encoding; retain cancellation.
+      timeoutMs: 70000,
     }),
 
   // Admin Review, Decision, Results, Handover & Reconciliation (G6)

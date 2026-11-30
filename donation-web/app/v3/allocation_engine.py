@@ -143,18 +143,31 @@ def _c(snap, graph, alpha, deadline):
     for i in T.values(): J[i]=(1-alpha)/(2*nr)
     for i,(_,q) in enumerate(edges): G[i]=1/(nq*demand[q])
     trace=[]; last=None; primary_bound=None; primary_gap=None
+    presolve=True; presolve_recovery=[]
     def solve(c,label):
-        nonlocal last,primary_bound,primary_gap
-        remaining=deadline-monotonic()
-        if remaining<=0: raise AllocationError('C_TIME_LIMIT at '+label)
+        nonlocal last,primary_bound,primary_gap,presolve
         rr=[];cc=[];vv=[]
         for k,d in enumerate(rows):
             for i,v in d.items():
                 if v: rr.append(k);cc.append(i);vv.append(v)
         mat=coo_matrix((vv,(rr,cc)),shape=(len(rows),n)).tocsc()
-        result=milp(-c,integrality=integ,bounds=Bounds(lower,upper),
-                    constraints=LinearConstraint(mat,np.array(lo),np.array(hi)),
-                    options={'time_limit':remaining,'mip_rel_gap':0.0})
+        constraints=LinearConstraint(mat,np.array(lo),np.array(hi))
+        def attempt():
+            remaining=deadline-monotonic()
+            if remaining<=0: raise AllocationError('C_TIME_LIMIT at '+label)
+            return milp(-c,integrality=integ,bounds=Bounds(lower,upper),
+                        constraints=constraints,
+                        options={'time_limit':remaining,'mip_rel_gap':0.0,'presolve':presolve})
+        result=attempt()
+        # A subsequent lexicographic stage retains the preceding feasible solution
+        # by construction. HiGHS can nevertheless report infeasible after presolve
+        # on the floating-point objective locks. Retry the identical model once,
+        # without presolve, within the original deadline. Do not weaken locks or
+        # treat a failed/limited solver result as an approvable proposal.
+        if result.status==2 and presolve and last is not None:
+            presolve=False
+            presolve_recovery.append(label)
+            result=attempt()
         if result.status!=0 or result.x is None or not np.all(np.isfinite(result.x)):
             raise AllocationError(f'C_SOLVER_STATUS_{result.status} at {label}')
         rounded=np.rint(result.x[:m+nq+nr]);
@@ -191,7 +204,8 @@ def _c(snap, graph, alpha, deadline):
     lines=_lines({edge:int(last[i]) for i,edge in enumerate(edges)})
     return lines,dict(solver='HiGHS via SciPy',solver_version=scipy.__version__,solver_status='OPTIMAL',
         mip_gap=primary_gap,objective_bound=primary_bound,primary_objective=j,secondary_objective=g,
-        solve_stages=len(trace),stage_trace=trace,objective_tolerance=1e-8,integrality_tolerance=1e-6)
+        solve_stages=len(trace),stage_trace=trace,objective_tolerance=1e-8,integrality_tolerance=1e-6,
+        presolve_recovery_stages=presolve_recovery)
 
 
 def solve(snapshot:Snapshot,config:RunIn,context:MatchingContext,*,time_limit=30.)->EngineResult:
