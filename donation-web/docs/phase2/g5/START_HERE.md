@@ -1,5 +1,7 @@
 # G5 Phase 2 — RC0 implementation candidate (02/12/2026)
 
+**Update 03/12/2026:** `PRODUCER_HARDENING_2026-12-03.md` supersedes the earlier candidate-only implementation status below. G5 producer/scheduler now accept an explicit trusted loader and were tested on disposable ACTIVE V4; normal app/router activation remains blocked. The old results are historical, not the current diff.
+
 Chủ trì: Nguyễn Công Danh. Dựa trên đúng `F6U_Phase2_Foundation_FULL_RC0.zip`, không suy ra remote HEAD từ ZIP. Đây là code phần lõi bổ sung G5 có thể chạy kiểm thử, chưa phải RC1 sign-off hoặc website đã kích hoạt Phase 2. Đọc `../MASTER_SPEC.md`, `../G5_DANH.md`, `../DATA_CONTRACT.md`, `../ACCEPTANCE.md` trước khi merge. Final Engineering Report EN (01/12) mục 6.1.1, 6.2.1, 6.3.1, 7.3.3, 8.1: giữ canonical types, A/B/C, invariants; Phase 2 mở rộng intake, alias overlay, notices, reason classification và export. Không đổi objective, không tạo allocator thứ hai.
 
 ## Thay đổi thực tế

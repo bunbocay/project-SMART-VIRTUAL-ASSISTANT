@@ -1,5 +1,7 @@
 # G5 ↔ G2/G3/G4/G6 — integration checklist (RC0, not activated)
 
+**Update 03/12/2026:** G5 producer code in `allocation_service.py` and `scheduler.py` now implements the single-service integration seam below. See `PRODUCER_HARDENING_2026-12-03.md` for actual interfaces, test evidence and remaining integrator/G6 responsibilities. Do not implement a second producer. Old descriptions of an unwired G5 producer are historical.
+
 ## Nguồn dữ liệu và quyền sở hữu
 Không sửa `schema.sql`, `contracts.py`, OpenAPI, `policy.example.json`, endpoint cũ, database.py, token_service, result_service của nhóm khác trong PR này. `g5.py` là candidate library: production callers chưa được nối. G1/G6 giữ giao diện/authorization/receipt. Sau freeze RC1, duy nhất integrator cập nhật initializer để mở V4 ACTIVE, xác nhận nguồn policy nội bộ và phối hợp hook dưới đây. Nếu foundation đổi version, **review lại CONTRACT_VERSION, schema, snapshot/metadata**; không bỏ kiểm tra để chạy.
 

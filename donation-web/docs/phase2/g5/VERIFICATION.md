@@ -1,5 +1,7 @@
 # G5 RC0 verification — 02/12/2026
 
+**Update 03/12/2026:** Results below are the original RC0 baseline. See `PRODUCER_HARDENING_2026-12-03.md` for the newer 20 tests, full regression, combined checks and benchmark. The earlier statement about no producer/scheduler wiring is superseded; actual activation remains pending.
+
 Measured here in Linux, Python 3.13.5, SciPy 1.17.0 (not macOS/Python 3.12; verify on teammate's environment). No production database, secrets, images, live Groq or scheduler. Synthetic fixtures only.
 
 - Original Phase 1 + foundation baseline: 817 passed, 3 warnings in 189.97 s.

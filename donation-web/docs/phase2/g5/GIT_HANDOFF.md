@@ -1,5 +1,7 @@
 # Push nhánh G5 an toàn (macOS/zsh)
 
+**Update 03/12/2026:** This file describes the original additive RC0 package only. For the existing G5 branch, use the new patch package `G5_HARDENING.patch` and `APPLY_AND_PR.md` supplied separately. Do not reapply the original overlay or require all changes to be additions: owner files `allocation_service.py` and `scheduler.py` now have reviewed changes. The shared Foundation files are not altered except those two G5-owned implementation files.
+
 Không upload FULL ZIP vào repo, không ghi đè code. Gói OVERLAY chỉ thêm file G5. Đọc START_HERE và INTEGRATION_HANDOFF. RC0 là ứng viên review, chưa phải Phase2 ACTIVE. Nếu remote foundation chưa tồn tại, thực hiện foundation PR trước; không tách G5 từ integration/v3 thuần. Không tự merge, không force-push.
 
 ```bash
