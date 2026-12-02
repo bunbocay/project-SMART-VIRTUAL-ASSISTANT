@@ -41,6 +41,154 @@ function renderTokenCards(t) {
   );
 }
 
+function renderAiAllowancePanel({ signal }) {
+  const host = el("section", { className: "card stack" }, el("h2", {}, "Lượt trợ lý AI hỗ trợ (tách biệt điểm vật phẩm)"), el("p", { className: "muted", role: "status" }, "Đang kiểm tra hạn mức AI..."));
+  api
+    .getAiAllowance({ signal })
+    .then((info) => {
+      clear(host);
+      host.appendChild(el("h2", {}, "Lượt trợ lý AI hỗ trợ (tách biệt điểm vật phẩm)"));
+      if (info?.daily_limit === null || info?.daily_limit === undefined) {
+        host.appendChild(
+          createAlert(
+            "info",
+            "Chưa thiết lập hạn mức AI",
+            "Lượt dùng AI không khấu trừ vào điểm yêu cầu vật phẩm. Bạn luôn có thể nhập và gửi phiếu thủ công.",
+          ),
+        );
+        return;
+      }
+      host.appendChild(
+        el(
+          "p",
+          { style: "margin:0" },
+          `Kỳ ${info.period_local || "hôm nay (VN)"}: đã dùng ${formatNumberVN(info.used_today || 0)}/${formatNumberVN(info.daily_limit)} lượt · Còn lại: ${formatNumberVN(info.remaining ?? 0)} lượt. Lỗi AI hoặc hết lượt không làm trừ điểm vật phẩm.`,
+        ),
+      );
+    })
+    .catch((err) => {
+      if (err instanceof ApiError && err.code === "ABORTED") return;
+      clear(host);
+      host.appendChild(el("h2", {}, "Lượt trợ lý AI hỗ trợ (tách biệt điểm vật phẩm)"));
+      if (err instanceof ApiError && err.status === 404) {
+        host.appendChild(
+          el("p", { className: "small muted", style: "margin:0" }, "Hạn mức lượt AI Phase 2 chưa được kích hoạt trên máy chủ; biểu mẫu thủ công luôn hoạt động bình thường và không trừ điểm vật phẩm khi AI lỗi."),
+        );
+      } else {
+        host.appendChild(createAlert("warning", "Chưa tải được hạn mức AI", err?.message || "Bạn vẫn có thể tạo và gửi phiếu thủ công."));
+      }
+    });
+  return host;
+}
+
+function renderOwnerNoticesPanel({ signal }) {
+  const host = el("section", { className: "card stack" }, el("h2", {}, "Thông báo của tôi"), el("p", { className: "muted", role: "status" }, "Đang tải thông báo..."));
+
+  async function loadNotices() {
+    try {
+      const page = await api.listNotices({ unread_only: false, limit: 20, offset: 0 }, { signal });
+      clear(host);
+      const items = Array.isArray(page?.items) ? page.items : [];
+      const unreadCount = Number(page?.unread_count || 0);
+      host.appendChild(
+        el(
+          "div",
+          { className: "inline-between" },
+          el("h2", { style: "margin:0" }, "Thông báo của tôi"),
+          el("span", { className: "badge" }, `Chưa đọc: ${formatNumberVN(unreadCount)}`),
+        ),
+      );
+      if (items.length === 0) {
+        host.appendChild(el("div", { className: "empty-state" }, "Chưa có thông báo mới."));
+        return;
+      }
+      for (const n of items) {
+        const markBtn = !n.read_at
+          ? el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                onClick: async () => {
+                  markBtn.disabled = true;
+                  try {
+                    await api.markNoticeRead(n.id, { signal });
+                    await loadNotices();
+                  } catch {
+                    markBtn.disabled = false;
+                  }
+                },
+              },
+              "Đánh dấu đã đọc",
+            )
+          : el("span", { className: "small muted" }, `Đã đọc ${formatDateTimeVN(n.read_at)}`);
+        host.appendChild(
+          el(
+            "article",
+            { className: "sub-card inline-between" },
+            el(
+              "div",
+              { className: "stack" },
+              el("strong", {}, n.type || "THÔNG BÁO"),
+              el("p", { style: "margin:0" }, n.message),
+              el("span", { className: "small muted" }, formatDateTimeVN(n.created_at)),
+            ),
+            markBtn,
+          ),
+        );
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "ABORTED") return;
+      clear(host);
+      host.appendChild(el("h2", {}, "Thông báo của tôi"));
+      if (err instanceof ApiError && err.status === 404) {
+        host.appendChild(el("p", { className: "small muted", style: "margin:0" }, "Cổng thông báo Phase 2 chưa được kích hoạt trên máy chủ."));
+      } else {
+        host.appendChild(createAlert("warning", "Không tải được thông báo", err?.message || "Lỗi kết nối."));
+      }
+    }
+  }
+
+  loadNotices();
+  return host;
+}
+
+function renderOwnerReasonsPanel({ signal }) {
+  const host = el("section", { className: "card stack" }, el("h2", {}, "Giải thích trạng thái ghép hàng (ẩn danh)"), el("p", { className: "muted", role: "status" }, "Đang tải lý do..."));
+  api
+    .getMyReasons({ limit: 20, offset: 0 }, { signal })
+    .then((page) => {
+      clear(host);
+      host.appendChild(el("h2", {}, "Giải thích trạng thái ghép hàng (ẩn danh)"));
+      const items = Array.isArray(page?.items) ? page.items : [];
+      if (items.length === 0) {
+        host.appendChild(el("div", { className: "empty-state" }, "Chưa có lý do tồn đọng nào cho các yêu cầu của bạn."));
+        return;
+      }
+      for (const r of items) {
+        host.appendChild(
+          el(
+            "article",
+            { className: "sub-card stack" },
+            el("div", { className: "inline-between" }, el("strong", {}, `${r.item_type_id || "Vật phẩm"} · ${r.reason_code || "INFO"}`), el("span", { className: "small muted" }, r.evaluated_at ? formatDateTimeVN(r.evaluated_at) : "")),
+            el("p", { style: "margin:0" }, r.message),
+          ),
+        );
+      }
+    })
+    .catch((err) => {
+      if (err instanceof ApiError && err.code === "ABORTED") return;
+      clear(host);
+      host.appendChild(el("h2", {}, "Giải thích trạng thái ghép hàng (ẩn danh)"));
+      if (err instanceof ApiError && err.status === 404) {
+        host.appendChild(el("p", { className: "small muted", style: "margin:0" }, "Chức năng giải thích lý do Phase 2 chưa được kích hoạt trên máy chủ."));
+      } else {
+        host.appendChild(createAlert("warning", "Không tải được giải thích trạng thái", err?.message || "Lỗi kết nối."));
+      }
+    });
+  return host;
+}
+
 /* ==================== 1. RECIPIENT DASHBOARD ==================== */
 function renderRecipientDashboard({ user, signal }) {
   const tokenHost = el("section", { className: "stack" }, el("p", { className: "muted", role: "status" }, "Đang tải hạn mức hỗ trợ..."));
@@ -124,7 +272,10 @@ function renderRecipientDashboard({ user, signal }) {
       ],
     ),
     tokenHost,
+    renderAiAllowancePanel({ signal }),
     requestsHost,
+    renderOwnerNoticesPanel({ signal }),
+    renderOwnerReasonsPanel({ signal }),
   );
 }
 
@@ -461,6 +612,9 @@ function renderRecipientRequestsList({ signal }) {
               el("div", { className: "inline-row" }, actions),
             ),
             el("p", { style: "margin:0" }, el("strong", {}, "Mục đích: "), f.purpose),
+            f.status === "APPROVED"
+              ? el("p", { className: "small muted", style: "margin:0" }, "Đã duyệt vào hàng chờ phân bổ (chưa đồng nghĩa đã ghép cam kết hoặc đã nhận hàng).")
+              : null,
             el(
               "p",
               { className: "small muted", style: "margin:0" },
@@ -508,6 +662,7 @@ function renderRecipientTokens({ signal }) {
     .then((t) => {
       clear(host);
       host.appendChild(renderTokenCards(t));
+      host.appendChild(renderAiAllowancePanel({ signal }));
       host.appendChild(
         el(
           "section",
