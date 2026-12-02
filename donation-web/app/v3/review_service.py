@@ -786,6 +786,7 @@ class ReviewService:
         strict_ports: bool = False,
         clock: Callable[[], datetime] | None = None,
         upload_dir: Path | str | None = None,
+        db_factory: Callable[..., Any] | None = None,
     ) -> None:
         if strict_ports and (inventory_service is None or request_service is None):
             raise RuntimeError("Real G3 InventoryService and G4 RequestService are required when strict_ports=True")
@@ -794,12 +795,13 @@ class ReviewService:
         # R5-06: never silently fall back to LocalInventoryPortAdapter for operational stock creation
         self.inventory_service: InventoryService | None = inventory_service
         self.request_service: RequestService = request_service or LocalRequestPortAdapter(clock=clock)
+        self._db_factory: Callable[..., Any] = db_factory or get_db
 
     # ------------------------------------------------------------------
     # G6-01 & G6-02: Donor reviews
     # ------------------------------------------------------------------
     def list_donation_reviews(self) -> list[DonationOut]:
-        with get_db() as conn:
+        with self._db_factory() as conn:
             rows = conn.execute(
                 "SELECT id FROM donation_forms "
                 "WHERE status IN ('PENDING_REVIEW', 'NEEDS_REVIEW') "
@@ -808,7 +810,7 @@ class ReviewService:
             return [_load_donation_out(conn, int(r["id"])) for r in rows]
 
     def get_donation_detail(self, form_id: int) -> DonationOut:
-        with get_db() as conn:
+        with self._db_factory() as conn:
             return _load_donation_out(conn, form_id)
 
     def review_donation(
@@ -818,7 +820,14 @@ class ReviewService:
         *,
         admin_id: int,
     ) -> DonationOut:
-        with get_db(write=True) as conn:
+        with self._db_factory(write=True) as conn:
+            admin_row = conn.execute(
+                "SELECT 1 FROM users WHERE id = ? AND role = 'ADMIN' AND active = 1",
+                (admin_id,),
+            ).fetchone()
+            if admin_row is None:
+                raise ReviewError(403, "ROLE_NOT_PERMITTED", "Active ADMIN actor is required for donation review")
+
             form = conn.execute("SELECT * FROM donation_forms WHERE id = ?", (form_id,)).fetchone()
             if form is None:
                 raise ReviewError(404, "DONATION_NOT_FOUND", f"Donation form {form_id} not found")
@@ -897,14 +906,41 @@ class ReviewService:
                     "Explicit reason is required when approving under UNAVAILABLE AI assessment",
                 )
 
-            if not payload.lots:
-                raise ReviewError(422, "LOTS_REQUIRED", "At least one approved lot is required for approval")
-
             line_rows = conn.execute(
                 "SELECT * FROM donation_lines WHERE donation_id = ? ORDER BY line_order, id",
                 (form_id,),
             ).fetchall()
             lines_by_id = {int(r["id"]): r for r in line_rows}
+
+            # Phase 2 G6-01 count gate: when p2_intake_counts table is present on this DB,
+            # every current line must be physically counted at the current revision before APPROVED.
+            counted_by_line: dict[int, int] | None = None
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'p2_intake_counts'"
+            ).fetchone() is not None:
+                counted_by_line = {}
+                for line_id, src in lines_by_id.items():
+                    cnt_row = conn.execute(
+                        "SELECT item_type_id, subtype, declared_quantity, counted_quantity "
+                        "FROM p2_intake_counts "
+                        "WHERE donation_id = ? AND donation_line_id = ? AND revision = ?",
+                        (form_id, line_id, payload.revision),
+                    ).fetchone()
+                    if (
+                        cnt_row is None
+                        or cnt_row["item_type_id"] != src["item_type_id"]
+                        or cnt_row["subtype"] != src["subtype"]
+                        or int(cnt_row["declared_quantity"]) != int(src["quantity"])
+                    ):
+                        raise ReviewError(
+                            409,
+                            "COUNT_REQUIRED",
+                            f"Donation line {line_id} requires physical intake count for revision {payload.revision}",
+                        )
+                    counted_by_line[line_id] = int(cnt_row["counted_quantity"])
+
+            if not payload.lots:
+                raise ReviewError(422, "LOTS_REQUIRED", "At least one approved lot is required for approval")
 
             try:
                 min_expiry_days = read_intake_expiry_days(conn)
@@ -980,6 +1016,12 @@ class ReviewService:
 
             for line_id, approved_qty in qty_by_line.items():
                 src = lines_by_id[line_id]
+                if counted_by_line is not None and approved_qty > counted_by_line[line_id]:
+                    raise ReviewError(
+                        422,
+                        "APPROVAL_EXCEEDS_COUNT",
+                        f"Approved quantity {approved_qty} exceeds counted quantity {counted_by_line[line_id]} for line {line_id}",
+                    )
                 if approved_qty > int(src["quantity"]):
                     raise ReviewError(
                         422,
@@ -1094,14 +1136,14 @@ class ReviewService:
     # G6-03: Recipient exception reviews
     # ------------------------------------------------------------------
     def list_request_reviews(self) -> list[RequestOut]:
-        with get_db() as conn:
+        with self._db_factory() as conn:
             rows = conn.execute(
                 "SELECT id FROM request_forms WHERE status = 'NEEDS_REVIEW' ORDER BY created_at, id"
             ).fetchall()
             return [_load_request_out(conn, int(r["id"])) for r in rows]
 
     def get_request_detail(self, form_id: int) -> RequestOut:
-        with get_db() as conn:
+        with self._db_factory() as conn:
             return _load_request_out(conn, form_id)
 
     @staticmethod
@@ -1384,7 +1426,7 @@ class ReviewService:
         *,
         admin_id: int,
     ) -> RequestOut:
-        with get_db(write=True) as conn:
+        with self._db_factory(write=True) as conn:
             form = conn.execute("SELECT * FROM request_forms WHERE id = ?", (form_id,)).fetchone()
             if form is None:
                 raise ReviewError(404, "REQUEST_NOT_FOUND", f"Request form {form_id} not found")

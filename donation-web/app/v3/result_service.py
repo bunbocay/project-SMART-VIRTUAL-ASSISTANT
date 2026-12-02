@@ -323,18 +323,20 @@ class ResultService:
         *,
         strict_ports: bool = False,
         clock: Callable[[], datetime] | None = None,
+        db_factory: Callable[..., Any] | None = None,
     ) -> None:
         if strict_ports and request_service is None:
             raise RuntimeError("Real G4 RequestService is required when strict_ports=True")
         self.clock = clock
         self.verifier = verifier or AllocationVerifier()
         self.request_service: RequestService = request_service or LocalRequestPortAdapter(clock=clock)
+        self._db_factory: Callable[..., Any] = db_factory or get_db
 
     # ------------------------------------------------------------------
     # G6-05: Allocation run decision (PROPOSED -> APPROVED/REJECTED/STALE)
     # ------------------------------------------------------------------
     def _mark_run_stale(self, run_id: int, *, admin_id: int, code: str, message: str) -> None:
-        with get_db(write=True) as conn:
+        with self._db_factory(write=True) as conn:
             now = utc()
             cur = conn.execute(
                 "UPDATE allocation_runs SET status = 'STALE', updated_at = ? "
@@ -378,7 +380,7 @@ class ResultService:
     ) -> RunOut:
         reason = payload.reason.strip()
         try:
-            with get_db(write=True) as conn:
+            with self._db_factory(write=True) as conn:
                 run = conn.execute("SELECT * FROM allocation_runs WHERE id = ?", (run_id,)).fetchone()
                 if run is None:
                     raise ResultError(404, "RUN_NOT_FOUND", f"Allocation run {run_id} not found")
@@ -552,9 +554,28 @@ class ResultService:
                     needed_demand[rlid] = needed_demand.get(rlid, 0) + qty
 
                 today_vn = _vn_now(self.clock).date()
+                legacy_reverify_only = False
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'p2_meta'"
+                ).fetchone() is not None:
+                    meta_row = conn.execute(
+                        "SELECT legacy_lot_policy FROM p2_meta WHERE id = 1"
+                    ).fetchone()
+                    if meta_row is not None and meta_row["legacy_lot_policy"] == "REVERIFY":
+                        legacy_reverify_only = True
 
                 live_supplies: dict[int, Supply] = {}
                 for lot_id, req_qty in needed_supply.items():
+                    if legacy_reverify_only:
+                        is_legacy = conn.execute(
+                            "SELECT 1 FROM p2_legacy_lots WHERE lot_id = ?",
+                            (lot_id,),
+                        ).fetchone()
+                        if is_legacy is not None:
+                            raise _StaleRunError(
+                                "STALE_SUPPLY",
+                                f"Legacy lot {lot_id} requires re-verification under REVERIFY policy",
+                            )
                     lot_row = conn.execute(
                         "SELECT v.*, t.active AS item_active "
                         "FROM v_inventory_quantities v "
@@ -680,7 +701,7 @@ class ResultService:
     # G6-06: Owner-scoped results & online handover
     # ------------------------------------------------------------------
     def list_results(self, user: UserOut) -> list[ResultOut]:
-        with get_db() as conn:
+        with self._db_factory() as conn:
             base_sql = (
                 "SELECT v.*, l.item_type_id "
                 "FROM v_commitment_quantities v "
@@ -708,7 +729,7 @@ class ResultService:
         donor_id: int,
     ) -> ResultOut:
         reason = payload.reason.strip()
-        with get_db(write=True) as conn:
+        with self._db_factory(write=True) as conn:
             row = _load_result_row(conn, commitment_id)
             if row is None or int(row["donor_id"]) != donor_id:
                 raise ResultError(404, "COMMITMENT_NOT_FOUND", f"Commitment {commitment_id} not found")
@@ -768,7 +789,7 @@ class ResultService:
         recipient_id: int,
     ) -> ResultOut:
         reason = payload.reason.strip()
-        with get_db(write=True) as conn:
+        with self._db_factory(write=True) as conn:
             row = _load_result_row(conn, commitment_id)
             if row is None or int(row["recipient_id"]) != recipient_id:
                 raise ResultError(404, "COMMITMENT_NOT_FOUND", f"Commitment {commitment_id} not found")
@@ -904,7 +925,7 @@ class ResultService:
             mode, cancel_demand, withdraw_supply
         )
 
-        with get_db(write=True) as conn:
+        with self._db_factory(write=True) as conn:
             row = _load_result_row(conn, commitment_id)
             if row is None:
                 raise ResultError(404, "COMMITMENT_NOT_FOUND", f"Commitment {commitment_id} not found")
