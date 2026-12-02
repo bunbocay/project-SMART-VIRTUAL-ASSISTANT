@@ -339,7 +339,17 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
     } catch (err) {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(feedbackBox);
-      feedbackBox.appendChild(createAlert("danger", "Không gọi được trợ lý AI", err?.message || "Vui lòng nhập tay bên dưới."));
+      if (err instanceof ApiError && err.status === 409) {
+        feedbackBox.appendChild(
+          createAlert(
+            "warning",
+            "Yêu cầu AI đã được xử lý trước đó hoặc xung đột",
+            `${err.message} Bản nháp hiện tại trong form của bạn vẫn được giữ nguyên.`,
+          ),
+        );
+      } else {
+        feedbackBox.appendChild(createAlert("danger", "Không gọi được trợ lý AI", err?.message || "Vui lòng nhập tay bên dưới."));
+      }
     } finally {
       parseBtn.disabled = false;
       parseBtn.textContent = "Phân tích bản nháp bằng AI";
@@ -359,6 +369,71 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
     el("div", { className: "inline-row" }, parseBtn),
     feedbackBox,
   );
+}
+
+/**
+ * Quy tắc thuộc tính có điều kiện (P2-R01..P2-R06, D2-03/D2-04).
+ */
+const CLOTHING_AGE_ITEMS = new Set(["T_SHIRT", "SHIRT", "JACKET", "TROUSERS", "SHORTS", "SKIRT"]);
+const BACKPACK_SIZE_RANGES = {
+  SMALL: { min: 1, max: 19 },
+  MEDIUM: { min: 20, max: 35 },
+  LARGE: { min: 36, max: 100 },
+};
+
+export function validateConditionalLineAttributes({ mode, itemTypeId, subtype, attrs }) {
+  if (!attrs || typeof attrs !== "object") return;
+  const isSupply = mode === "donation";
+
+  if (itemTypeId === "NOTEBOOK" && attrs.pages !== undefined && attrs.blank_pages !== undefined) {
+    if (Number(attrs.blank_pages) > Number(attrs.pages)) {
+      throw new Error("Số trang trắng (blank_pages) không được vượt tổng số trang (pages).");
+    }
+  }
+  if (itemTypeId === "BACKPACK") {
+    if (attrs.laptop_compartment === "NO" && attrs.max_laptop_inches !== undefined) {
+      throw new Error("Balo không có ngăn máy tính (NO) thì không nhập cỡ máy tính tối đa.");
+    }
+    if (attrs.size && attrs.capacity_l !== undefined) {
+      const range = BACKPACK_SIZE_RANGES[attrs.size];
+      const cap = Number(attrs.capacity_l);
+      if (range && Number.isFinite(cap)) {
+        if (isSupply && (cap < range.min || cap > range.max)) {
+          throw new Error(`Balo cỡ ${attrs.size} cần dung tích thực tế trong khoảng ${range.min}–${range.max}L.`);
+        }
+        if (!isSupply && cap > range.max) {
+          throw new Error(`Dung tích tối thiểu ${cap}L vượt quá khoảng của balo cỡ ${attrs.size} (tối đa ${range.max}L).`);
+        }
+      }
+    }
+  }
+  if (CLOTHING_AGE_ITEMS.has(itemTypeId)) {
+    if (attrs.age_group === "ADULT" && attrs.child_height_cm !== undefined) {
+      throw new Error("Không nhập chiều cao trẻ em cho vật phẩm người lớn (ADULT).");
+    }
+    if (attrs.age_group === "CHILD" && attrs.size !== undefined) {
+      throw new Error("Không nhập kích thước người lớn cho vật phẩm trẻ em (CHILD).");
+    }
+  }
+  if (itemTypeId === "PENCIL" && subtype === "WOOD" && attrs.lead_size_mm !== undefined) {
+    throw new Error("Bút chì gỗ (WOOD) không dùng cỡ ruột bút chì kim (lead_size_mm).");
+  }
+}
+
+function getForbiddenKeysForLine(itemTypeId, subtype, inputsMap) {
+  const forbidden = new Set();
+  if (itemTypeId === "BACKPACK" && inputsMap.get("laptop_compartment")?.value === "NO") {
+    forbidden.add("max_laptop_inches");
+  }
+  if (CLOTHING_AGE_ITEMS.has(itemTypeId)) {
+    const age = inputsMap.get("age_group")?.value;
+    if (age === "ADULT") forbidden.add("child_height_cm");
+    else if (age === "CHILD") forbidden.add("size");
+  }
+  if (itemTypeId === "PENCIL" && subtype === "WOOD") {
+    forbidden.add("lead_size_mm");
+  }
+  return forbidden;
 }
 
 /**
@@ -382,6 +457,34 @@ export function createLineEditorCard({
   let loadSeq = 0;
   let lookupSeq = 0;
   let specLoadError = null;
+  let inputsMap = new Map();
+  let fieldWrapsMap = new Map();
+
+  function applyConditionalControls(controllingEl = null, confirmClear = false) {
+    const itemTypeId = typeSelect.value;
+    const forbidden = getForbiddenKeysForLine(itemTypeId, subtypeSelect.value, inputsMap);
+    const conflictInputs = [...forbidden]
+      .map((k) => inputsMap.get(k))
+      .filter((inp) => inp && inp.value.trim() !== "");
+
+    if (confirmClear && conflictInputs.length > 0 && controllingEl) {
+      const msg = "Thay đổi lựa chọn này sẽ xóa giá trị đã nhập ở trường không tương thích. Bạn có muốn tiếp tục?";
+      if (typeof window !== "undefined" && typeof window.confirm === "function" && !window.confirm(msg)) {
+        controllingEl.value = controllingEl.dataset.prevValue ?? "";
+        return false;
+      }
+    }
+
+    for (const [k, inp] of inputsMap.entries()) {
+      const isHidden = forbidden.has(k);
+      inp.disabled = isHidden;
+      if (isHidden) inp.value = "";
+      const wrap = fieldWrapsMap.get(k);
+      if (wrap) wrap.hidden = isHidden;
+    }
+    if (controllingEl) controllingEl.dataset.prevValue = controllingEl.value;
+    return true;
+  }
 
   const lookupInput = el("input", {
     type: "search",
@@ -506,6 +609,8 @@ export function createLineEditorCard({
     const seq = ++loadSeq;
     currentSpec = null;
     specLoadError = null;
+    inputsMap = new Map();
+    fieldWrapsMap = new Map();
     clear(attrsGrid);
     attrsSection.hidden = true;
     expiryField.hidden = true;
@@ -612,25 +717,31 @@ export function createLineEditorCard({
           if (presetAttrs[f.key] !== undefined && presetAttrs[f.key] !== null) {
             inputNode.value = String(presetAttrs[f.key]);
           }
+          inputNode.dataset.prevValue = inputNode.value;
+
+          const fieldWrap = el(
+            "div",
+            { className: "field" },
+            el("label", { className: "field-label small" }, labelText),
+            isSafetyYes && isSupply
+              ? el("div", { className: "field-hint" }, "Chỉ chọn YES khi món đồ thực sự đạt điều kiện này.")
+              : null,
+            inputNode,
+          );
+          inputsMap.set(f.key, inputNode);
+          fieldWrapsMap.set(f.key, fieldWrap);
 
           inputNode.addEventListener("change", () => {
+            applyConditionalControls(inputNode, true);
             if (typeof onChange === "function") onChange();
           });
 
-          attrsGrid.appendChild(
-            el(
-              "div",
-              { className: "field" },
-              el("label", { className: "field-label small" }, labelText),
-              isSafetyYes && isSupply
-                ? el("div", { className: "field-hint" }, "Chỉ chọn YES khi món đồ thực sự đạt điều kiện này.")
-                : null,
-              inputNode,
-            ),
-          );
+          attrsGrid.appendChild(fieldWrap);
         }
       }
 
+      subtypeSelect.dataset.prevValue = subtypeSelect.value;
+      applyConditionalControls(null, false);
       if (typeof onChange === "function") onChange();
     } catch (err) {
       if (seq !== loadSeq || !card.isConnected || typeSelect.value !== itemTypeId) return;
@@ -643,6 +754,10 @@ export function createLineEditorCard({
   typeSelect.addEventListener("change", () => {
     cancelPendingLookup();
     loadSpec(typeSelect.value, null);
+  });
+  subtypeSelect.addEventListener("change", () => {
+    applyConditionalControls(subtypeSelect, true);
+    if (typeof onChange === "function") onChange();
   });
   qtyInput.addEventListener("input", () => {
     if (typeof onChange === "function") onChange();
@@ -704,6 +819,7 @@ export function createLineEditorCard({
 
     const attrs = {};
     for (const inp of attrsGrid.querySelectorAll("[data-attr-key]")) {
+      if (inp.disabled) continue;
       const key = inp.dataset.attrKey;
       const kind = inp.dataset.attrKind;
       const raw = inp.value.trim();
@@ -716,6 +832,13 @@ export function createLineEditorCard({
         attrs[key] = raw;
       }
     }
+
+    validateConditionalLineAttributes({
+      mode,
+      itemTypeId,
+      subtype: subtypeSelect.value || null,
+      attrs,
+    });
 
     if (isSupply) {
       const subtype = subtypeSelect.value;
