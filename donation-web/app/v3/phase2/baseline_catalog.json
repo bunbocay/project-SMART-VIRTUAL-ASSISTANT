@@ -1,0 +1,1189 @@
+[
+  {
+    "id": "BACKPACK",
+    "name": "Balo",
+    "category": "SCHOOL_SUPPLIES",
+    "unit": "PIECE",
+    "token_cost": 6,
+    "subtypes": [
+      "KIDS",
+      "SCHOOL",
+      "GENERAL",
+      "LAPTOP"
+    ],
+    "attributes": {
+      "size": {
+        "kind": "enum",
+        "values": [
+          "SMALL",
+          "MEDIUM",
+          "LARGE"
+        ]
+      },
+      "capacity_l": {
+        "kind": "int",
+        "min": 1,
+        "max": 100
+      },
+      "water_resistance": {
+        "kind": "enum",
+        "values": [
+          "WATERPROOF",
+          "RESISTANT",
+          "NONE"
+        ]
+      },
+      "laptop_compartment": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "max_laptop_inches": {
+        "kind": "enum",
+        "values": [
+          "13",
+          "14",
+          "15.6",
+          "17"
+        ]
+      },
+      "straps_intact": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "zipper_works": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      }
+    },
+    "aliases": [
+      "ba lô"
+    ],
+    "family": "BAG",
+    "required": []
+  },
+  {
+    "id": "SCHOOL_BAG",
+    "name": "Cặp xách",
+    "category": "SCHOOL_SUPPLIES",
+    "unit": "PIECE",
+    "token_cost": 6,
+    "subtypes": [
+      "HAND_CARRY",
+      "SHOULDER"
+    ],
+    "attributes": {
+      "size": {
+        "kind": "enum",
+        "values": [
+          "SMALL",
+          "MEDIUM",
+          "LARGE"
+        ]
+      },
+      "strap_intact": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "closure_works": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      }
+    },
+    "aliases": [
+      "cặp sách",
+      "cặp học sinh"
+    ],
+    "family": "BAG",
+    "required": []
+  },
+  {
+    "id": "NOTEBOOK",
+    "name": "Vở",
+    "category": "SCHOOL_SUPPLIES",
+    "unit": "BOOK",
+    "token_cost": 1,
+    "subtypes": [
+      "GRID",
+      "LINED",
+      "PLAIN"
+    ],
+    "attributes": {
+      "paper_size": {
+        "kind": "enum",
+        "values": [
+          "A4",
+          "A5",
+          "B5"
+        ]
+      },
+      "pages": {
+        "kind": "int",
+        "min": 1,
+        "max": 1000
+      },
+      "blank_pages": {
+        "kind": "int",
+        "min": 0,
+        "max": 1000
+      }
+    },
+    "aliases": [
+      "tập vở",
+      "quyển vở",
+      "tập"
+    ],
+    "family": "NOTEBOOK",
+    "required": []
+  },
+  {
+    "id": "TEXTBOOK",
+    "name": "Sách giáo khoa",
+    "category": "SCHOOL_SUPPLIES",
+    "unit": "BOOK",
+    "token_cost": 2,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "title": {
+        "kind": "text"
+      },
+      "grade": {
+        "kind": "int",
+        "min": 1,
+        "max": 12
+      },
+      "subject": {
+        "kind": "text"
+      },
+      "edition": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "TEXTBOOK",
+    "required": [
+      "title"
+    ]
+  },
+  {
+    "id": "REFERENCE_BOOK",
+    "name": "Sách tham khảo",
+    "category": "SCHOOL_SUPPLIES",
+    "unit": "BOOK",
+    "token_cost": 2,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "title": {
+        "kind": "text"
+      },
+      "grade": {
+        "kind": "int",
+        "min": 1,
+        "max": 12
+      },
+      "subject": {
+        "kind": "text"
+      },
+      "edition": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "REFERENCE_BOOK",
+    "required": [
+      "title"
+    ]
+  },
+  {
+    "id": "BALLPOINT_PEN",
+    "name": "Bút bi",
+    "category": "SCHOOL_SUPPLIES",
+    "unit": "PIECE",
+    "token_cost": 1,
+    "subtypes": [
+      "CAPPED",
+      "RETRACTABLE"
+    ],
+    "attributes": {
+      "ink_color": {
+        "kind": "enum",
+        "values": [
+          "BLUE",
+          "BLACK",
+          "RED",
+          "OTHER"
+        ]
+      },
+      "works": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      }
+    },
+    "aliases": [
+      "viết bi"
+    ],
+    "family": "BALLPOINT_PEN",
+    "required": []
+  },
+  {
+    "id": "PENCIL",
+    "name": "Bút chì",
+    "category": "SCHOOL_SUPPLIES",
+    "unit": "PIECE",
+    "token_cost": 1,
+    "subtypes": [
+      "WOOD",
+      "MECHANICAL"
+    ],
+    "attributes": {
+      "lead_grade": {
+        "kind": "text"
+      },
+      "lead_size_mm": {
+        "kind": "enum",
+        "values": [
+          "0.5",
+          "0.7",
+          "0.9"
+        ]
+      }
+    },
+    "aliases": [],
+    "family": "PENCIL",
+    "required": []
+  },
+  {
+    "id": "ERASER",
+    "name": "Tẩy",
+    "category": "SCHOOL_SUPPLIES",
+    "unit": "PIECE",
+    "token_cost": 1,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {},
+    "aliases": [
+      "gôm"
+    ],
+    "family": "ERASER",
+    "required": []
+  },
+  {
+    "id": "RULER",
+    "name": "Thước",
+    "category": "SCHOOL_SUPPLIES",
+    "unit": "PIECE",
+    "token_cost": 1,
+    "subtypes": [
+      "STRAIGHT",
+      "SET"
+    ],
+    "attributes": {
+      "length_cm": {
+        "kind": "int",
+        "min": 1,
+        "max": 100
+      }
+    },
+    "aliases": [
+      "thước kẻ"
+    ],
+    "family": "RULER",
+    "required": []
+  },
+  {
+    "id": "PENCIL_CASE",
+    "name": "Hộp bút",
+    "category": "SCHOOL_SUPPLIES",
+    "unit": "PIECE",
+    "token_cost": 2,
+    "subtypes": [
+      "HARD",
+      "POUCH"
+    ],
+    "attributes": {
+      "closure_works": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "size": {
+        "kind": "enum",
+        "values": [
+          "SMALL",
+          "MEDIUM",
+          "LARGE"
+        ]
+      }
+    },
+    "aliases": [
+      "túi bút"
+    ],
+    "family": "PENCIL_CASE",
+    "required": []
+  },
+  {
+    "id": "T_SHIRT",
+    "name": "Áo thun",
+    "category": "CLOTHING",
+    "unit": "PIECE",
+    "token_cost": 3,
+    "subtypes": [
+      "SHORT_SLEEVE",
+      "LONG_SLEEVE"
+    ],
+    "attributes": {
+      "age_group": {
+        "kind": "enum",
+        "values": [
+          "CHILD",
+          "ADULT"
+        ]
+      },
+      "size": {
+        "kind": "enum",
+        "values": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL"
+        ]
+      },
+      "child_height_cm": {
+        "kind": "int",
+        "min": 50,
+        "max": 170
+      },
+      "material": {
+        "kind": "text"
+      }
+    },
+    "aliases": [
+      "áo phông"
+    ],
+    "family": "T_SHIRT",
+    "required": []
+  },
+  {
+    "id": "SHIRT",
+    "name": "Áo sơ mi",
+    "category": "CLOTHING",
+    "unit": "PIECE",
+    "token_cost": 3,
+    "subtypes": [
+      "SHORT_SLEEVE",
+      "LONG_SLEEVE"
+    ],
+    "attributes": {
+      "age_group": {
+        "kind": "enum",
+        "values": [
+          "CHILD",
+          "ADULT"
+        ]
+      },
+      "size": {
+        "kind": "enum",
+        "values": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL"
+        ]
+      },
+      "child_height_cm": {
+        "kind": "int",
+        "min": 50,
+        "max": 170
+      },
+      "material": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "SHIRT",
+    "required": []
+  },
+  {
+    "id": "JACKET",
+    "name": "Áo khoác",
+    "category": "CLOTHING",
+    "unit": "PIECE",
+    "token_cost": 5,
+    "subtypes": [
+      "LIGHT",
+      "WARM"
+    ],
+    "attributes": {
+      "age_group": {
+        "kind": "enum",
+        "values": [
+          "CHILD",
+          "ADULT"
+        ]
+      },
+      "size": {
+        "kind": "enum",
+        "values": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL"
+        ]
+      },
+      "child_height_cm": {
+        "kind": "int",
+        "min": 50,
+        "max": 170
+      },
+      "material": {
+        "kind": "text"
+      },
+      "water_resistance": {
+        "kind": "enum",
+        "values": [
+          "WATERPROOF",
+          "RESISTANT",
+          "NONE"
+        ]
+      }
+    },
+    "aliases": [
+      "áo ấm"
+    ],
+    "family": "JACKET",
+    "required": []
+  },
+  {
+    "id": "TROUSERS",
+    "name": "Quần dài",
+    "category": "CLOTHING",
+    "unit": "PIECE",
+    "token_cost": 4,
+    "subtypes": [
+      "FABRIC",
+      "JEANS",
+      "SPORT"
+    ],
+    "attributes": {
+      "age_group": {
+        "kind": "enum",
+        "values": [
+          "CHILD",
+          "ADULT"
+        ]
+      },
+      "size": {
+        "kind": "enum",
+        "values": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL"
+        ]
+      },
+      "child_height_cm": {
+        "kind": "int",
+        "min": 50,
+        "max": 170
+      },
+      "material": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "TROUSERS",
+    "required": []
+  },
+  {
+    "id": "SHORTS",
+    "name": "Quần ngắn",
+    "category": "CLOTHING",
+    "unit": "PIECE",
+    "token_cost": 4,
+    "subtypes": [
+      "GENERAL",
+      "SPORT"
+    ],
+    "attributes": {
+      "age_group": {
+        "kind": "enum",
+        "values": [
+          "CHILD",
+          "ADULT"
+        ]
+      },
+      "size": {
+        "kind": "enum",
+        "values": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL"
+        ]
+      },
+      "child_height_cm": {
+        "kind": "int",
+        "min": 50,
+        "max": 170
+      },
+      "material": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "SHORTS",
+    "required": []
+  },
+  {
+    "id": "SKIRT",
+    "name": "Váy",
+    "category": "CLOTHING",
+    "unit": "PIECE",
+    "token_cost": 4,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "age_group": {
+        "kind": "enum",
+        "values": [
+          "CHILD",
+          "ADULT"
+        ]
+      },
+      "size": {
+        "kind": "enum",
+        "values": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL"
+        ]
+      },
+      "child_height_cm": {
+        "kind": "int",
+        "min": 50,
+        "max": 170
+      },
+      "material": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "SKIRT",
+    "required": []
+  },
+  {
+    "id": "SHOES",
+    "name": "Giày",
+    "category": "CLOTHING",
+    "unit": "PAIR",
+    "token_cost": 4,
+    "subtypes": [
+      "SPORT",
+      "GENERAL"
+    ],
+    "attributes": {
+      "size_eu": {
+        "kind": "int",
+        "min": 15,
+        "max": 50
+      },
+      "complete_pair": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      }
+    },
+    "aliases": [],
+    "family": "FOOTWEAR",
+    "required": [
+      "size_eu",
+      "complete_pair"
+    ]
+  },
+  {
+    "id": "SANDALS",
+    "name": "Dép",
+    "category": "CLOTHING",
+    "unit": "PAIR",
+    "token_cost": 4,
+    "subtypes": [
+      "SLIDE",
+      "SANDAL"
+    ],
+    "attributes": {
+      "size_eu": {
+        "kind": "int",
+        "min": 15,
+        "max": 50
+      },
+      "complete_pair": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      }
+    },
+    "aliases": [],
+    "family": "FOOTWEAR",
+    "required": [
+      "size_eu",
+      "complete_pair"
+    ]
+  },
+  {
+    "id": "SOCKS",
+    "name": "Tất",
+    "category": "CLOTHING",
+    "unit": "PAIR",
+    "token_cost": 1,
+    "subtypes": [
+      "SHORT",
+      "LONG"
+    ],
+    "attributes": {
+      "age_group": {
+        "kind": "enum",
+        "values": [
+          "CHILD",
+          "ADULT"
+        ]
+      },
+      "complete_pair": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      }
+    },
+    "aliases": [
+      "vớ"
+    ],
+    "family": "SOCKS",
+    "required": [
+      "complete_pair"
+    ]
+  },
+  {
+    "id": "INSTANT_NOODLES",
+    "name": "Mì gói",
+    "category": "PACKAGED_FOOD",
+    "unit": "PACK",
+    "token_cost": 1,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "net_g": {
+        "kind": "enum",
+        "values": [
+          "65",
+          "75",
+          "100"
+        ]
+      },
+      "sealed": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "product": {
+        "kind": "text"
+      },
+      "allergens": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "INSTANT_NOODLES",
+    "required": [
+      "net_g",
+      "sealed"
+    ]
+  },
+  {
+    "id": "RICE",
+    "name": "Gạo đóng gói",
+    "category": "PACKAGED_FOOD",
+    "unit": "PACK",
+    "token_cost": 3,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "net_g": {
+        "kind": "enum",
+        "values": [
+          "1000"
+        ]
+      },
+      "sealed": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "product": {
+        "kind": "text"
+      },
+      "allergens": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "RICE",
+    "required": [
+      "net_g",
+      "sealed"
+    ]
+  },
+  {
+    "id": "BISCUITS",
+    "name": "Bánh đóng gói",
+    "category": "PACKAGED_FOOD",
+    "unit": "PACK",
+    "token_cost": 2,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "net_g": {
+        "kind": "enum",
+        "values": [
+          "100",
+          "200"
+        ]
+      },
+      "sealed": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "product": {
+        "kind": "text"
+      },
+      "allergens": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "BISCUITS",
+    "required": [
+      "net_g",
+      "sealed"
+    ]
+  },
+  {
+    "id": "CANNED_FOOD",
+    "name": "Đồ hộp",
+    "category": "PACKAGED_FOOD",
+    "unit": "PACK",
+    "token_cost": 2,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "net_g": {
+        "kind": "enum",
+        "values": [
+          "150",
+          "200",
+          "400"
+        ]
+      },
+      "sealed": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "product": {
+        "kind": "text"
+      },
+      "allergens": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "CANNED_FOOD",
+    "required": [
+      "net_g",
+      "sealed"
+    ]
+  },
+  {
+    "id": "WATER",
+    "name": "Nước đóng chai",
+    "category": "BEVERAGE",
+    "unit": "PACK",
+    "token_cost": 1,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "volume_ml": {
+        "kind": "enum",
+        "values": [
+          "500"
+        ]
+      },
+      "sealed": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "product": {
+        "kind": "text"
+      },
+      "allergens": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "WATER",
+    "required": [
+      "volume_ml",
+      "sealed"
+    ]
+  },
+  {
+    "id": "UHT_MILK",
+    "name": "Sữa tiệt trùng",
+    "category": "BEVERAGE",
+    "unit": "PACK",
+    "token_cost": 2,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "volume_ml": {
+        "kind": "enum",
+        "values": [
+          "180",
+          "200"
+        ]
+      },
+      "sealed": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "product": {
+        "kind": "text"
+      },
+      "allergens": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "UHT_MILK",
+    "required": [
+      "volume_ml",
+      "sealed"
+    ]
+  },
+  {
+    "id": "JUICE",
+    "name": "Nước trái cây đóng hộp",
+    "category": "BEVERAGE",
+    "unit": "PACK",
+    "token_cost": 2,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "volume_ml": {
+        "kind": "enum",
+        "values": [
+          "180",
+          "200"
+        ]
+      },
+      "sealed": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "product": {
+        "kind": "text"
+      },
+      "allergens": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "JUICE",
+    "required": [
+      "volume_ml",
+      "sealed"
+    ]
+  },
+  {
+    "id": "BLANKET",
+    "name": "Chăn",
+    "category": "OTHER",
+    "unit": "PIECE",
+    "token_cost": 8,
+    "subtypes": [
+      "LIGHT",
+      "WARM"
+    ],
+    "attributes": {
+      "size": {
+        "kind": "enum",
+        "values": [
+          "SINGLE",
+          "DOUBLE",
+          "KIDS"
+        ]
+      }
+    },
+    "aliases": [],
+    "family": "BLANKET",
+    "required": []
+  },
+  {
+    "id": "PILLOW",
+    "name": "Gối",
+    "category": "OTHER",
+    "unit": "PIECE",
+    "token_cost": 4,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "size": {
+        "kind": "enum",
+        "values": [
+          "SMALL",
+          "MEDIUM",
+          "LARGE"
+        ]
+      }
+    },
+    "aliases": [],
+    "family": "PILLOW",
+    "required": []
+  },
+  {
+    "id": "MAT",
+    "name": "Chiếu",
+    "category": "OTHER",
+    "unit": "PIECE",
+    "token_cost": 5,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "width_cm": {
+        "kind": "int",
+        "min": 1,
+        "max": 10000
+      },
+      "length_cm": {
+        "kind": "int",
+        "min": 1,
+        "max": 10000
+      },
+      "material": {
+        "kind": "text"
+      }
+    },
+    "aliases": [],
+    "family": "MAT",
+    "required": []
+  },
+  {
+    "id": "BED_SHEET",
+    "name": "Ga trải giường",
+    "category": "OTHER",
+    "unit": "PIECE",
+    "token_cost": 5,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "width_cm": {
+        "kind": "int",
+        "min": 1,
+        "max": 10000
+      },
+      "length_cm": {
+        "kind": "int",
+        "min": 1,
+        "max": 10000
+      }
+    },
+    "aliases": [],
+    "family": "BED_SHEET",
+    "required": []
+  },
+  {
+    "id": "TOWEL",
+    "name": "Khăn",
+    "category": "OTHER",
+    "unit": "PIECE",
+    "token_cost": 2,
+    "subtypes": [
+      "FACE",
+      "BATH"
+    ],
+    "attributes": {
+      "width_cm": {
+        "kind": "int",
+        "min": 1,
+        "max": 10000
+      },
+      "length_cm": {
+        "kind": "int",
+        "min": 1,
+        "max": 10000
+      }
+    },
+    "aliases": [],
+    "family": "TOWEL",
+    "required": []
+  },
+  {
+    "id": "SOAP",
+    "name": "Xà phòng",
+    "category": "OTHER",
+    "unit": "PIECE",
+    "token_cost": 1,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "sealed": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "net_g": {
+        "kind": "int",
+        "min": 1,
+        "max": 10000
+      }
+    },
+    "aliases": [],
+    "family": "SOAP",
+    "required": [
+      "sealed"
+    ]
+  },
+  {
+    "id": "TOOTHBRUSH",
+    "name": "Bàn chải",
+    "category": "OTHER",
+    "unit": "PIECE",
+    "token_cost": 1,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "sealed": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "age_group": {
+        "kind": "enum",
+        "values": [
+          "CHILD",
+          "ADULT"
+        ]
+      }
+    },
+    "aliases": [],
+    "family": "TOOTHBRUSH",
+    "required": [
+      "sealed"
+    ]
+  },
+  {
+    "id": "TOOTHPASTE",
+    "name": "Kem đánh răng",
+    "category": "OTHER",
+    "unit": "PIECE",
+    "token_cost": 2,
+    "subtypes": [
+      "GENERAL"
+    ],
+    "attributes": {
+      "sealed": {
+        "kind": "enum",
+        "values": [
+          "YES",
+          "NO"
+        ]
+      },
+      "net_g": {
+        "kind": "int",
+        "min": 1,
+        "max": 10000
+      }
+    },
+    "aliases": [],
+    "family": "TOOTHPASTE",
+    "required": [
+      "sealed"
+    ]
+  }
+]

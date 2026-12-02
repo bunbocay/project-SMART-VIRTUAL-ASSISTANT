@@ -1,0 +1,8 @@
+[
+  {"id":"P2-R01","status":"EXISTING","item_type_ids":["NOTEBOOK"],"modes":["donation","request"],"when":{"all_present":["pages","blank_pages"]},"assert":{"lhs":"blank_pages","op":"lte_field","rhs":"pages"},"message_vi":"Số trang trắng không được vượt tổng số trang."},
+  {"id":"P2-R02","status":"EXISTING","item_type_ids":["BACKPACK"],"modes":["donation","request"],"when":{"field":"laptop_compartment","eq":"NO"},"assert":{"forbid_non_null":["max_laptop_inches"]},"message_vi":"Balo không có ngăn máy tính thì không nhập cỡ máy tính tối đa."},
+  {"id":"P2-R03","status":"PROPOSED","item_type_ids":["T_SHIRT","SHIRT","JACKET","TROUSERS","SHORTS","SKIRT"],"modes":["donation","request"],"when":{"field":"age_group","eq":"ADULT"},"assert":{"forbid_non_null":["child_height_cm"]},"message_vi":"Không nhập chiều cao trẻ em cho vật phẩm người lớn."},
+  {"id":"P2-R04","status":"PROPOSED","item_type_ids":["T_SHIRT","SHIRT","JACKET","TROUSERS","SHORTS","SKIRT"],"modes":["donation","request"],"when":{"field":"age_group","eq":"CHILD"},"assert":{"forbid_non_null":["size"]},"message_vi":"Không nhập kích thước người lớn cho vật phẩm trẻ em."},
+  {"id":"P2-R05","status":"BLOCKED_POLICY","item_type_ids":["BACKPACK"],"modes":["donation","request"],"when":{"all_present":["size","capacity_l"]},"assert":{"policy_ref":"backpack_capacity_size_ranges","op":"mode_aware_capacity_size_consistency"},"message_vi":"Kiểm tra kích thước và dung tích theo quy ước đã thống nhất."},
+  {"id":"P2-R06","status":"PROPOSED","item_type_ids":["PENCIL"],"modes":["donation","request"],"when":{"subtype":"WOOD"},"assert":{"forbid_non_null":["lead_size_mm"]},"message_vi":"Bút chì gỗ không dùng cỡ ruột bút chì kim."}
+]
