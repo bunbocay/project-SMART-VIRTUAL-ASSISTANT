@@ -126,6 +126,29 @@ def _get_owned_form(conn: Connection, recipient_id: int, form_id: int):
     return row
 
 
+_CLOTHING_AGE_EXCLUSIVE_ITEMS = frozenset({'T_SHIRT', 'SHIRT', 'JACKET', 'TROUSERS', 'SHORTS', 'SKIRT'})
+_BACKPACK_SIZE_MAX_L = {'SMALL': 19, 'MEDIUM': 35, 'LARGE': 100}
+
+
+def validate_phase2_request_line_rules(item_type_id: str, subtype: str | None, reqs: dict) -> None:
+    """Enforce D2-03/D2-04 demand consistency rules without mutating shared G2 catalog."""
+    if item_type_id in _CLOTHING_AGE_EXCLUSIVE_ITEMS:
+        age = reqs.get('age_group')
+        if age == 'ADULT' and reqs.get('child_height_cm') is not None:
+            raise ValueError('Không nhập chiều cao trẻ em cho vật phẩm người lớn (ADULT)')
+        if age == 'CHILD' and reqs.get('size') is not None:
+            raise ValueError('Không nhập kích thước người lớn cho vật phẩm trẻ em (CHILD)')
+    if item_type_id == 'PENCIL' and subtype == 'WOOD' and reqs.get('lead_size_mm') is not None:
+        raise ValueError('Bút chì gỗ (WOOD) không dùng cỡ ruột bút chì kim (lead_size_mm)')
+    if item_type_id == 'BACKPACK' and 'size' in reqs and 'capacity_l' in reqs:
+        max_l = _BACKPACK_SIZE_MAX_L.get(reqs['size'])
+        cap = reqs['capacity_l']
+        if max_l is not None and type(cap) is int and cap > max_l:
+            raise ValueError(
+                f"Dung tích tối thiểu {cap}L không giao với khoảng dung tích của balo cỡ {reqs['size']} (tối đa {max_l}L)"
+            )
+
+
 def _validate_lines_hard_rules(conn: Connection, lines) -> None:
     if not read_catalog_sync_status(conn)['definition_in_sync']:
         raise HTTPException(409, 'CATALOG_DRIFT: canonical item definitions out of sync')
@@ -141,12 +164,17 @@ def _validate_lines_hard_rules(conn: Connection, lines) -> None:
         try:
             reqs = json.loads(line['requirements_json'])
             validate_request_requirements(line['item_type_id'], line['subtype'], reqs)
+            validate_phase2_request_line_rules(line['item_type_id'], line['subtype'], reqs)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
 
 def _insert_lines(conn: Connection, request_id: int, payload: RequestIn, now: str) -> None:
     for idx, line in enumerate(payload.lines, start=1):
+        try:
+            validate_phase2_request_line_rules(line.item_type_id, line.subtype, line.requirements)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         item = conn.execute(
             'SELECT id, token_cost, active FROM item_types WHERE id=?',
             (line.item_type_id,),
