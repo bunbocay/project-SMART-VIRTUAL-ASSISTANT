@@ -56,7 +56,48 @@ function populateSubtypes(itemSelect, subtypeSelect, selectedSubtype = '') {
   }
 }
 
-function renderAttributes(itemSelect, attrsContainer, initialReqs = {}) {
+const CLOTHING_AGE_ITEMS = new Set(['T_SHIRT', 'SHIRT', 'JACKET', 'TROUSERS', 'SHORTS', 'SKIRT']);
+const BACKPACK_SIZE_MAX = { SMALL: 19, MEDIUM: 35, LARGE: 100 };
+
+function getForbiddenKeys(itemTypeId, subtype, attrsContainer) {
+  const forbidden = new Set();
+  if (itemTypeId === 'BACKPACK') {
+    const lap = attrsContainer.querySelector('[data-attr-key="laptop_compartment"]');
+    if (lap && lap.value === 'NO') forbidden.add('max_laptop_inches');
+  }
+  if (CLOTHING_AGE_ITEMS.has(itemTypeId)) {
+    const age = attrsContainer.querySelector('[data-attr-key="age_group"]');
+    if (age && age.value === 'ADULT') forbidden.add('child_height_cm');
+    else if (age && age.value === 'CHILD') forbidden.add('size');
+  }
+  if (itemTypeId === 'PENCIL' && subtype === 'WOOD') {
+    forbidden.add('lead_size_mm');
+  }
+  return forbidden;
+}
+
+function syncStandaloneConditionals(itemTypeId, subtypeSelect, attrsContainer, controllingEl = null, confirmClear = false) {
+  const forbidden = getForbiddenKeys(itemTypeId, subtypeSelect.value, attrsContainer);
+  const conflicts = [...forbidden]
+    .map((k) => attrsContainer.querySelector(`[data-attr-key="${k}"]`))
+    .filter((inp) => inp && inp.value.trim() !== '');
+  if (confirmClear && conflicts.length > 0 && controllingEl) {
+    if (!window.confirm('Thay đổi lựa chọn này sẽ xóa giá trị ở trường không tương thích. Tiếp tục?')) {
+      controllingEl.value = controllingEl.dataset.prevValue || '';
+      return false;
+    }
+  }
+  for (const inp of attrsContainer.querySelectorAll('[data-attr-key]')) {
+    const hide = forbidden.has(inp.dataset.attrKey);
+    inp.disabled = hide;
+    if (hide) inp.value = '';
+    if (inp.parentElement) inp.parentElement.hidden = hide;
+  }
+  if (controllingEl) controllingEl.dataset.prevValue = controllingEl.value;
+  return true;
+}
+
+function renderAttributes(itemSelect, subtypeSelect, attrsContainer, initialReqs = {}) {
   attrsContainer.replaceChildren();
   const item = catalogItems.find((x) => x.id === itemSelect.value);
   const attrs = item?.attributes || {};
@@ -115,9 +156,15 @@ function renderAttributes(itemSelect, attrsContainer, initialReqs = {}) {
     }
     control.dataset.attrKey = key;
     control.dataset.attrKind = spec.kind;
+    control.dataset.prevValue = control.value;
+    control.addEventListener('change', () => {
+      syncStandaloneConditionals(itemSelect.value, subtypeSelect, attrsContainer, control, true);
+    });
     wrap.appendChild(control);
     attrsContainer.appendChild(wrap);
   }
+  subtypeSelect.dataset.prevValue = subtypeSelect.value;
+  syncStandaloneConditionals(itemSelect.value, subtypeSelect, attrsContainer, null, false);
 }
 
 function addLineRow(line = null) {
@@ -142,10 +189,13 @@ function addLineRow(line = null) {
   }
   if (line) condSelect.value = line.min_condition;
   populateSubtypes(itemSelect, subtypeSelect, line?.subtype || '');
-  renderAttributes(itemSelect, attrsContainer, line?.requirements || {});
+  renderAttributes(itemSelect, subtypeSelect, attrsContainer, line?.requirements || {});
+  subtypeSelect.addEventListener('change', () => {
+    syncStandaloneConditionals(itemSelect.value, subtypeSelect, attrsContainer, subtypeSelect, true);
+  });
   itemSelect.addEventListener('change', () => {
     populateSubtypes(itemSelect, subtypeSelect);
-    renderAttributes(itemSelect, attrsContainer, {});
+    renderAttributes(itemSelect, subtypeSelect, attrsContainer, {});
   });
   card.querySelector('.remove-line').addEventListener('click', () => {
     if (container.children.length > 1) card.remove();
@@ -168,13 +218,21 @@ function collectPayload() {
   const lines = cards.map((card) => {
     const requirements = {};
     for (const input of card.querySelectorAll('[data-attr-key]')) {
+      if (input.disabled) continue;
       const raw = input.value.trim();
       if (!raw) continue;
       requirements[input.dataset.attrKey] = input.dataset.attrKind === 'int' ? Number(raw) : raw;
     }
+    const itemTypeId = card.querySelector('.item-type').value;
     const subtypeVal = card.querySelector('.subtype').value;
+    if (itemTypeId === 'BACKPACK' && requirements.size && requirements.capacity_l !== undefined) {
+      const maxL = BACKPACK_SIZE_MAX[requirements.size];
+      if (maxL && requirements.capacity_l > maxL) {
+        throw new Error(`Dung tích tối thiểu ${requirements.capacity_l}L vượt quá ngưỡng của balo cỡ ${requirements.size} (tối đa ${maxL}L).`);
+      }
+    }
     return {
-      item_type_id: card.querySelector('.item-type').value,
+      item_type_id: itemTypeId,
       subtype: subtypeVal || null,
       requirements,
       quantity: Number(card.querySelector('.quantity').value),
