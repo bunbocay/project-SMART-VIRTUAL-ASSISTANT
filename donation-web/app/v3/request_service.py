@@ -126,24 +126,55 @@ def _get_owned_form(conn: Connection, recipient_id: int, form_id: int):
     return row
 
 
-_CLOTHING_AGE_EXCLUSIVE_ITEMS = frozenset({'T_SHIRT', 'SHIRT', 'JACKET', 'TROUSERS', 'SHORTS', 'SKIRT'})
-_BACKPACK_SIZE_MAX_L = {'SMALL': 19, 'MEDIUM': 35, 'LARGE': 100}
+def load_signed_phase2_attribute_policy(conn: Connection) -> dict | None:
+    """Read server-owned signed Phase 2 attribute policy from settings; return None unless APPROVED."""
+    row = conn.execute(
+        "SELECT value_json FROM settings WHERE key='phase2_signed_attribute_policy'"
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        policy = json.loads(row['value_json'])
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise HTTPException(409, 'Malformed phase2_signed_attribute_policy configuration') from exc
+    if not isinstance(policy, dict) or policy.get('policy_status') != 'APPROVED':
+        return None
+    return policy
 
 
-def validate_phase2_request_line_rules(item_type_id: str, subtype: str | None, reqs: dict) -> None:
-    """Enforce D2-03/D2-04 demand consistency rules without mutating shared G2 catalog."""
-    if item_type_id in _CLOTHING_AGE_EXCLUSIVE_ITEMS:
+def validate_phase2_request_line_rules(
+    item_type_id: str,
+    subtype: str | None,
+    reqs: dict,
+    *,
+    signed_policy: dict | None = None,
+) -> None:
+    """Enforce D2-03/D2-04 demand rules ONLY when an explicit APPROVED server policy is provided."""
+    if not isinstance(signed_policy, dict) or signed_policy.get('policy_status') != 'APPROVED':
+        return
+    clothing_items = set(signed_policy.get('clothing_age_exclusive_items') or ())
+    if (
+        signed_policy.get('adult_child_field_rule') == 'EXCLUSIVE_IF_AGE_KNOWN'
+        and item_type_id in clothing_items
+    ):
         age = reqs.get('age_group')
         if age == 'ADULT' and reqs.get('child_height_cm') is not None:
             raise ValueError('Không nhập chiều cao trẻ em cho vật phẩm người lớn (ADULT)')
         if age == 'CHILD' and reqs.get('size') is not None:
             raise ValueError('Không nhập kích thước người lớn cho vật phẩm trẻ em (CHILD)')
-    if item_type_id == 'PENCIL' and subtype == 'WOOD' and reqs.get('lead_size_mm') is not None:
+    if (
+        signed_policy.get('pencil_wood_exclude_lead')
+        and item_type_id == 'PENCIL'
+        and subtype == 'WOOD'
+        and reqs.get('lead_size_mm') is not None
+    ):
         raise ValueError('Bút chì gỗ (WOOD) không dùng cỡ ruột bút chì kim (lead_size_mm)')
-    if item_type_id == 'BACKPACK' and 'size' in reqs and 'capacity_l' in reqs:
-        max_l = _BACKPACK_SIZE_MAX_L.get(reqs['size'])
+    ranges = signed_policy.get('backpack_capacity_size_ranges')
+    if isinstance(ranges, dict) and item_type_id == 'BACKPACK' and 'size' in reqs and 'capacity_l' in reqs:
+        size_range = ranges.get(reqs['size'])
+        max_l = size_range.get('max_l') if isinstance(size_range, dict) else None
         cap = reqs['capacity_l']
-        if max_l is not None and type(cap) is int and cap > max_l:
+        if type(max_l) is int and type(cap) is int and cap > max_l:
             raise ValueError(
                 f"Dung tích tối thiểu {cap}L không giao với khoảng dung tích của balo cỡ {reqs['size']} (tối đa {max_l}L)"
             )
@@ -154,6 +185,7 @@ def _validate_lines_hard_rules(conn: Connection, lines) -> None:
         raise HTTPException(409, 'CATALOG_DRIFT: canonical item definitions out of sync')
     if not lines:
         raise HTTPException(422, 'Request must have at least one line')
+    signed_policy = load_signed_phase2_attribute_policy(conn)
     for line in lines:
         item = conn.execute(
             'SELECT id, active FROM item_types WHERE id=?',
@@ -164,15 +196,20 @@ def _validate_lines_hard_rules(conn: Connection, lines) -> None:
         try:
             reqs = json.loads(line['requirements_json'])
             validate_request_requirements(line['item_type_id'], line['subtype'], reqs)
-            validate_phase2_request_line_rules(line['item_type_id'], line['subtype'], reqs)
+            validate_phase2_request_line_rules(
+                line['item_type_id'], line['subtype'], reqs, signed_policy=signed_policy
+            )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
 
 def _insert_lines(conn: Connection, request_id: int, payload: RequestIn, now: str) -> None:
+    signed_policy = load_signed_phase2_attribute_policy(conn)
     for idx, line in enumerate(payload.lines, start=1):
         try:
-            validate_phase2_request_line_rules(line.item_type_id, line.subtype, line.requirements)
+            validate_phase2_request_line_rules(
+                line.item_type_id, line.subtype, line.requirements, signed_policy=signed_policy
+            )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         item = conn.execute(
