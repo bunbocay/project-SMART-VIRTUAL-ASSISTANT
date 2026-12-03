@@ -6,6 +6,7 @@ The catalog remains the sole authority for IDs and attribute types.
 import re
 import unicodedata
 from app.v3.catalog import CATALOG, donation_unconfirmed_fields
+from app.v3.rules.resolver import resolve_text
 
 
 def normalize(text):
@@ -205,3 +206,46 @@ def extract(text, mode):
             missing.append(f'lines.{i}.confirmation')
         lines.append(line)
     return lines, list(dict.fromkeys(missing))
+
+def find_items(text):
+    if not text or not str(text).strip():
+        return []
+    res = resolve_text(text, mode="intake", catalog_items=CATALOG)
+    # Có từ cần làm rõ hoặc ngoài catalog mà không có khớp rõ ràng -> tránh đoán bừa
+    if not res["matched"] and (res["clarify"] or res["out_of_catalog"]):
+        return []
+
+    by_id = {item["id"]: item for item in CATALOG}
+    hits = []
+    for m in res["matched"]:
+        item = by_id.get(m["item_type_id"])
+        if item is not None:
+            start, end = m["span"]
+            hits.append((start, end, item))
+
+    # Nếu đầu vào không dấu, chỉ lấy gợi ý khi không bị chặn/mơ hồ
+    if not hits and not res["has_diacritics"] and not res["clarify"] and not res["out_of_catalog"] and not res["blocked"]:
+        for s in res["suggestions"]:
+            item = by_id.get(s["item_type_id"])
+            if item is not None:
+                start, end = s["span"]
+                hits.append((start, end, item))
+
+    selected = []
+    for h in sorted(hits, key=lambda h: (-(h[1] - h[0]), h[0], h[2]["id"])):
+        if not any(h[0] < x[1] and x[0] < h[1] for x in selected):
+            if any(x[:2] == h[:2] and x[2]["id"] != h[2]["id"] for x in hits):
+                return []
+            selected.append(h)
+    return sorted(selected, key=lambda h: h[0])
+
+def prepare_text_for_ai(text: str) -> dict:
+    res = resolve_text(text, mode="ai_norm", catalog_items=CATALOG)
+    return {
+        "normalized_text": res["normalized"],
+        "matched_item_ids": [m["item_type_id"] for m in res["matched"]],
+        "suggested_item_ids": [s["item_type_id"] for s in res["suggestions"]],
+        "clarify_terms": res["clarify"],
+        "out_of_catalog": res["out_of_catalog"],
+        "blocked_phrases": res["blocked"],
+    }

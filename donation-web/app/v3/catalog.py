@@ -2,6 +2,7 @@
 import hashlib
 import json
 from app.common.contracts import normalize_name
+from app.v3.rules.resolver import resolve_text #bonus resolve_text
 
 CATALOG_VERSION = '2026-11-23-seed-v3'
 
@@ -37,9 +38,18 @@ BY_ID={x['id']:x for x in CATALOG}
 DEFAULT_SETTINGS={'monthly_tokens':20,'family_caps':{'BAG':1,'FOOTWEAR':1,'BLANKET':1,'JACKET':1},'schedule_local':'18:00','scheduled_algorithm':None,'policy_status':'DRAFT','min_expiry_days':None,'request_expiry_days':None}
 
 def lookup(query):
-    q=normalize_name(query)
-    if not q: return CATALOG
-    return [x for x in CATALOG if any(q in normalize_name(v) for v in [x['name'],*x['aliases']])]
+    if not query or not str(query).strip():
+        return CATALOG
+    res = resolve_text(query, mode="lookup", catalog_items=CATALOG)
+    ids = []
+    for m in res["matched"]:
+        if m["item_type_id"] not in ids:
+            ids.append(m["item_type_id"])
+    if not ids and not res["has_diacritics"] and not res["clarify"] and not res["out_of_catalog"]:
+        for s in res["suggestions"]:
+            if s["item_type_id"] not in ids:
+                ids.append(s["item_type_id"])
+    return [BY_ID[i] for i in ids if i in BY_ID] #match lookup(query)
 
 def validate_attributes(item_type_id, subtype, attrs, *, supply):
     item=BY_ID.get(item_type_id)
@@ -229,22 +239,34 @@ def resolve_canonical(query: str) -> dict:
     """Resolve user query to canonical item(s) without arbitrary OTHER fallback."""
     q = normalize_name(query)
     if not q:
-        return {'status': 'AMBIGUOUS', 'item_type_id': None, 'candidates': [], 'reason': 'EMPTY_QUERY'}
+        return {"status": "AMBIGUOUS", "item_type_id": None, "candidates": [], "reason": "EMPTY_QUERY"}
 
-    exact = []
-    for item in CATALOG:
-        terms = [item['id'], item['name'], *item['aliases']]
-        if any(q == normalize_name(t) for t in terms):
-            exact.append(item)
-    if len(exact) == 1:
-        return {'status': 'EXACT', 'item_type_id': exact[0]['id'], 'candidates': exact, 'reason': 'EXACT_MATCH'}
+    res = resolve_text(query, mode="resolve", catalog_items=CATALOG)
+    if res["blocked"]:
+        return {"status": "UNSUPPORTED", "item_type_id": None, "candidates": [], "reason": "FALSE_POSITIVE_GUARD"}
+    if res["out_of_catalog"]:
+        return {"status": "UNSUPPORTED", "item_type_id": None, "candidates": [], "reason": "OUT_OF_CATALOG"}
+    if res["clarify"]:
+        cands = [BY_ID[cid] for cid in res["clarify"][0]["candidates"] if cid in BY_ID]
+        return {"status": "AMBIGUOUS", "item_type_id": None, "candidates": cands, "reason": "CLARIFY_REQUIRED"}
 
-    hits = lookup(query)
-    if len(hits) == 1:
-        return {'status': 'EXACT', 'item_type_id': hits[0]['id'], 'candidates': hits, 'reason': 'UNIQUE_SUBSTRING'}
-    if len(hits) > 1:
-        return {'status': 'AMBIGUOUS', 'item_type_id': None, 'candidates': hits, 'reason': 'MULTIPLE_CANDIDATES'}
-    return {'status': 'UNSUPPORTED', 'item_type_id': None, 'candidates': [], 'reason': 'NOT_IN_CATALOG'}
+    matched_ids = list(dict.fromkeys(m["item_type_id"] for m in res["matched"] if m["item_type_id"] in BY_ID))
+    if len(matched_ids) == 1:
+        item = BY_ID[matched_ids[0]]
+        return {"status": "EXACT", "item_type_id": item["id"], "candidates": [item], "reason": "EXACT_MATCH"}
+    if len(matched_ids) > 1:
+        return {"status": "AMBIGUOUS", "item_type_id": None, "candidates": [BY_ID[i] for i in matched_ids], "reason": "MULTIPLE_CANDIDATES"}
+
+    # Nếu chỉ có gợi ý từ chuỗi không dấu -> không tự chốt EXACT
+    sugg_ids = list(dict.fromkeys(s["item_type_id"] for s in res["suggestions"] if s["item_type_id"] in BY_ID))
+    if sugg_ids:
+        return {
+            "status": "AMBIGUOUS",
+            "item_type_id": None,
+            "candidates": [BY_ID[i] for i in sugg_ids],
+            "reason": "UNACCENTED_SUGGESTION_ONLY",
+        }
+    return {"status": "UNSUPPORTED", "item_type_id": None, "candidates": [], "reason": "NOT_IN_CATALOG"}
 
 
 def _levenshtein(a: str, b: str) -> int:
@@ -279,6 +301,44 @@ def suggest_catalog(query: str, *, limit: int = 5, active_ids: set[str] | None =
             'confirmed_item_type_id': None,
             'suggested_item_type_id': None,
             'candidates': [],
+        }
+        
+    res = resolve_text(query, mode="suggest", catalog_items=CATALOG)
+    if res["blocked"] or res["out_of_catalog"]:
+        return {
+            "query": query,
+            "status": "UNSUPPORTED",
+            "requires_confirmation": False,
+            "confirmed_item_type_id": None,
+            "suggested_item_type_id": None,
+            "candidates": [],
+        }
+    if res["clarify"]:
+        clar_ids = [
+            cid for cid in res["clarify"][0]["candidates"]
+            if cid in BY_ID and (active_ids is None or cid in active_ids)
+        ][:limit]
+        cands = [
+            {
+                "id": BY_ID[cid]["id"],
+                "name": BY_ID[cid]["name"],
+                "label": f"{BY_ID[cid]['id']} — {BY_ID[cid]['name']}",
+                "category": BY_ID[cid]["category"],
+                "unit": BY_ID[cid]["unit"],
+                "family": BY_ID[cid]["family"],
+                "score": 0.7,
+                "match_reason": "CLARIFY",
+                "distinction_note": CANONICAL_DISTINCTIONS.get(cid),
+            }
+            for cid in clar_ids
+        ]
+        return {
+            "query": query,
+            "status": "AMBIGUOUS",
+            "requires_confirmation": True,
+            "confirmed_item_type_id": None,
+            "suggested_item_type_id": None,
+            "candidates": cands,
         }
 
     scored = []
@@ -516,3 +576,4 @@ def catalog_drift(conn, item_type_id: str) -> str | None:
     if not definition_matches_seed(definition, seed):
         return 'catalog definition changed since the draft was saved'
     return None
+
