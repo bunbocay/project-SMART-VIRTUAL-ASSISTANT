@@ -473,3 +473,230 @@ def test_review_rejection_preserves_count_record_with_zero_lots(v4_env):
         assert conn.execute("SELECT count(*) FROM inventory_lots WHERE donation_line_id = ?", (line_id,)).fetchone()[0] == 0
         row = conn.execute("SELECT counted_quantity, revision FROM p2_intake_counts WHERE donation_id = ?", (form_id,)).fetchone()
         assert tuple(row) == (0, 1)
+
+
+def test_d2_06_revise_draft_line_removal_guard_and_count_history_preservation(v4_env):
+    """Verify G3-R1-03 photo guard on line drop and immutable count snapshot when an unphotographed line is removed."""
+    v4_path = v4_env["v4_path"]
+    admin_id = v4_env["admin_id"]
+    donor_id = v4_env["donor_id"]
+
+    # Part A: when line 2 has photos (submitted flow), revise_draft refuses dropping it (409)
+    form_a, (line_a1, line_a2) = _create_pending_form(v4_path, donor_id, [_notebook_line(10), _eraser_line(5)])
+    with get_phase2_db(write=True, db_path=v4_path) as conn:
+        record_count(
+            conn,
+            actor_id=admin_id,
+            form_id=form_a,
+            line_id=line_a2,
+            payload=IntakeCountIn(
+                event_key="guard-drop-a2",
+                revision=1,
+                counted_quantity=0,
+                received_at="2026-12-03T05:00:00Z",
+                note="",
+            ),
+            now_utc=NOW_COUNT,
+        )
+        conn.execute("UPDATE donation_forms SET status = 'NEEDS_REVIEW' WHERE id = ?", (form_a,))
+    with pytest.raises(ServiceError) as drop_exc:
+        with get_phase2_db(write=True, db_path=v4_path) as conn:
+            dsvc.revise_draft(conn, donor_id, form_a, DonationIn(lines=[_notebook_line(8)]))
+    assert drop_exc.value.status == 409
+
+    # Part B: a counted line without photos (synthetic transition) dropped via revise_draft
+    # removes the live donation_lines row while keeping p2_intake_counts + snapshot intact.
+    with get_phase2_db(write=True, db_path=v4_path) as conn:
+        form_b = dsvc.create_draft(conn, donor_id, DonationIn(lines=[_notebook_line(10), _eraser_line(5)]))
+        lines_b = dsvc.to_out(conn, dsvc.load_form(conn, form_b)).lines
+        line_b1, line_b2 = lines_b[0].id, lines_b[1].id
+        conn.execute("UPDATE donation_forms SET status = 'PENDING_REVIEW' WHERE id = ?", (form_b,))
+        record_count(
+            conn,
+            actor_id=admin_id,
+            form_id=form_b,
+            line_id=line_b1,
+            payload=IntakeCountIn(
+                event_key="drop-b1-r1",
+                revision=1,
+                counted_quantity=8,
+                received_at="2026-12-03T05:00:00Z",
+                note="",
+            ),
+            now_utc=NOW_COUNT,
+        )
+        record_count(
+            conn,
+            actor_id=admin_id,
+            form_id=form_b,
+            line_id=line_b2,
+            payload=IntakeCountIn(
+                event_key="drop-b2-r1",
+                revision=1,
+                counted_quantity=0,
+                received_at="2026-12-03T05:00:00Z",
+                note="Bỏ dòng tẩy",
+            ),
+            now_utc=NOW_COUNT,
+        )
+        conn.execute("UPDATE donation_forms SET status = 'NEEDS_REVIEW' WHERE id = ?", (form_b,))
+        dsvc.revise_draft(conn, donor_id, form_b, DonationIn(lines=[_notebook_line(8)]))
+
+    with get_phase2_db(db_path=v4_path) as conn:
+        assert conn.execute("SELECT id FROM donation_lines WHERE id = ?", (line_b2,)).fetchone() is None
+        hist = conn.execute(
+            "SELECT donation_line_id, declared_quantity, counted_quantity, line_snapshot_json "
+            "FROM p2_intake_counts WHERE donation_id = ? AND revision = 1 ORDER BY donation_line_id",
+            (form_b,),
+        ).fetchall()
+        assert len(hist) == 2
+        assert hist[1]["donation_line_id"] == line_b2
+        assert (hist[1]["declared_quantity"], hist[1]["counted_quantity"]) == (5, 0)
+        assert json.loads(hist[1]["line_snapshot_json"])["item_type_id"] == "ERASER"
+
+        admin_r2 = load_admin_intake(conn, form_id=form_b)
+        owner_r2 = load_owner_intake(conn, owner_id=donor_id, form_id=form_b)
+        assert admin_r2.revision == 2 and len(admin_r2.lines) == 1 and admin_r2.lines[0].count is None
+        assert owner_r2.revision == 2 and len(owner_r2.lines) == 1 and owner_r2.lines[0].counted_quantity is None
+
+
+# ---- G3-04 rollback: a failed approval writes no lot and no review (same transaction) ----
+
+def _record_count_rb(v4_path: Path, admin_id: int, form_id: int, line_id: int, counted: int) -> None:
+    with get_phase2_db(write=True, db_path=v4_path) as conn:
+        record_count(
+            conn,
+            actor_id=admin_id,
+            form_id=form_id,
+            line_id=line_id,
+            payload=IntakeCountIn(
+                event_key=f"cnt-rb-{form_id}-{line_id}",
+                revision=1,
+                counted_quantity=counted,
+                received_at="2026-12-03T05:00:00Z",
+                note="",
+            ),
+            now_utc=NOW_COUNT,
+        )
+
+
+def _approve_in_open_txn(conn, admin_id: int, form_id: int, line_id: int, approved: int) -> None:
+    conn.execute(
+        "INSERT INTO review_records(donation_id, revision, admin_id, source, decision, reason) "
+        "VALUES(?, 1, ?, 'ADMIN', 'APPROVED', 'rollback-test')",
+        (form_id, admin_id),
+    )
+    conn.execute("UPDATE donation_lines SET approved_quantity = ? WHERE id = ?", (approved, line_id))
+    conn.execute("UPDATE donation_forms SET status = 'APPROVED', approved_at = ? WHERE id = ?", (T0, form_id))
+
+
+def _leftovers(v4_path: Path, form_id: int) -> tuple[int, int, str]:
+    with get_phase2_db(db_path=v4_path) as conn:
+        lots = conn.execute(
+            "SELECT count(*) FROM inventory_lots l JOIN donation_lines d ON d.id = l.donation_line_id "
+            "WHERE d.donation_id = ?",
+            (form_id,),
+        ).fetchone()[0]
+        reviews = conn.execute(
+            "SELECT count(*) FROM review_records WHERE donation_id = ? AND decision = 'APPROVED'",
+            (form_id,),
+        ).fetchone()[0]
+        status = conn.execute("SELECT status FROM donation_forms WHERE id = ?", (form_id,)).fetchone()[0]
+    return int(lots), int(reviews), str(status)
+
+
+def test_lot_split_mismatch_refuses_before_any_write_and_rolls_back_review(v4_env):
+    v4_path = v4_env["v4_path"]
+    admin_id = v4_env["admin_id"]
+    donor_id = v4_env["donor_id"]
+    form_id, (line_id,) = _create_pending_form(v4_path, donor_id, [_notebook_line(10)])
+    _record_count_rb(v4_path, admin_id, form_id, line_id, counted=8)
+
+    # Lots 4 + 5 = 9 do not match approved 8: refused before any lot row is inserted.
+    with pytest.raises(ServiceError) as exc:
+        with get_phase2_db(write=True, db_path=v4_path) as conn:
+            _approve_in_open_txn(conn, admin_id, form_id, line_id, approved=8)
+            isvc.create_approved_lots(
+                conn,
+                form_id,
+                DonationReviewIn(
+                    revision=1,
+                    decision="APPROVED",
+                    reason="split-mismatch",
+                    lots=[_notebook_lot(line_id, 4), _notebook_lot(line_id, 5)],
+                ),
+            )
+    assert exc.value.status == 422
+    # Review, status change and line quantity from the same transaction are all gone.
+    assert _leftovers(v4_path, form_id) == (0, 0, "PENDING_REVIEW")
+
+    # The same approval succeeds afterwards: nothing was left behind to conflict with it.
+    with get_phase2_db(write=True, db_path=v4_path) as conn:
+        _approve_in_open_txn(conn, admin_id, form_id, line_id, approved=8)
+        lot_ids = isvc.create_approved_lots(
+            conn,
+            form_id,
+            DonationReviewIn(
+                revision=1,
+                decision="APPROVED",
+                reason="retry",
+                lots=[_notebook_lot(line_id, 4), _notebook_lot(line_id, 4)],
+            ),
+        )
+    assert len(lot_ids) == 2
+
+
+def test_database_failure_between_lot_inserts_rolls_back_every_lot(v4_env):
+    v4_path = v4_env["v4_path"]
+    admin_id = v4_env["admin_id"]
+    donor_id = v4_env["donor_id"]
+    form_id, (line_id,) = _create_pending_form(v4_path, donor_id, [_notebook_line(10)])
+    _record_count_rb(v4_path, admin_id, form_id, line_id, counted=8)
+
+    # Synthetic fault: the second lot insert aborts after the first one has been written.
+    # inventory_service wraps DB rejections as ServiceError 409.
+    with pytest.raises(ServiceError) as exc:
+        with get_phase2_db(write=True, db_path=v4_path) as conn:
+            conn.execute(
+                "CREATE TRIGGER g3_test_fail_second_lot BEFORE INSERT ON inventory_lots "
+                "WHEN (SELECT count(*) FROM inventory_lots) >= 1 "
+                "BEGIN SELECT RAISE(ABORT, 'SYNTHETIC_SECOND_LOT'); END"
+            )
+            _approve_in_open_txn(conn, admin_id, form_id, line_id, approved=8)
+            isvc.create_approved_lots(
+                conn,
+                form_id,
+                DonationReviewIn(
+                    revision=1,
+                    decision="APPROVED",
+                    reason="mid-insert-fault",
+                    lots=[_notebook_lot(line_id, 4), _notebook_lot(line_id, 4)],
+                ),
+            )
+    assert exc.value.status == 409
+    # The first lot, the review, the status change and the fault trigger are all rolled back.
+    assert _leftovers(v4_path, form_id) == (0, 0, "PENDING_REVIEW")
+    with get_phase2_db(db_path=v4_path) as conn:
+        triggers = conn.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'g3_test_fail_second_lot'"
+        ).fetchone()[0]
+    assert triggers == 0
+
+    # Retry without the fault: both lots are created and the inventory reconciles.
+    with get_phase2_db(write=True, db_path=v4_path) as conn:
+        _approve_in_open_txn(conn, admin_id, form_id, line_id, approved=8)
+        lot_ids = isvc.create_approved_lots(
+            conn,
+            form_id,
+            DonationReviewIn(
+                revision=1,
+                decision="APPROVED",
+                reason="retry",
+                lots=[_notebook_lot(line_id, 4), _notebook_lot(line_id, 4)],
+            ),
+        )
+    assert len(lot_ids) == 2
+    with get_phase2_db(db_path=v4_path) as conn:
+        breakdowns = load_lot_breakdowns(conn)
+    assert sum(b.approved for b in breakdowns) == 8
+    assert all(b.reconciles() for b in breakdowns)

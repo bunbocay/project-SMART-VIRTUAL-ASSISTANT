@@ -12,6 +12,7 @@
 import { api, ApiError } from "./api-client.js";
 import { clear, clearHandoverIntent, createAlert, createModal, el, formatDateTimeVN, formatNumberVN, getHandoverIntent, parseStrictInt, prepareDurableHandoverIntent, shouldRetainUncertainIntent } from "./dom.js";
 import { CANCEL_MODES, deriveCommitmentStatus, renderStatusBadge, UNIT_LABELS } from "./status.js";
+import { lotBuckets } from "./lot-buckets.js";
 
 function pageHeader(title, subtitle, actions = []) {
   return el(
@@ -564,6 +565,18 @@ function renderAdminRequestsReview({ signal }) {
 }
 
 /* ==================== 4. ADMIN INVENTORY MANAGEMENT (G3) ==================== */
+/** G3-05: hiển thị đủ các bucket của lô; cảnh báo khi số liệu không khớp. */
+function renderLotBuckets(lot) {
+  const b = lotBuckets(lot);
+  const children = [
+    `Duyệt: ${b.approved} · Rút: ${b.withdrawn} · Giữ: ${b.reserved} · Giao: ${b.delivered} · `,
+    el("strong", {}, `Khả dụng: ${b.available}`),
+  ];
+  if (b.blocked > 0) children.push(` · Khóa/không đủ điều kiện: ${b.blocked}`);
+  if (!b.consistent) children.push(el("div", { className: "small", role: "alert" }, "Số liệu lô không khớp, cần đối soát."));
+  return el("td", { className: "tabular-nums" }, ...children);
+}
+
 function renderAdminInventory({ signal }) {
   const bannerBox = el("div", { className: "stack" });
   const listHost = el("section", { className: "card stack" }, el("p", { className: "muted", role: "status" }, "Đang tải danh sách lô kho..."));
@@ -688,12 +701,7 @@ function renderAdminInventory({ signal }) {
             {},
             el("td", {}, el("strong", {}, `#${lot.id}`), el("div", { className: "small muted" }, `Line #${lot.donation_line_id}`)),
             el("td", {}, el("strong", {}, lot.item_type_id), el("div", { className: "small muted" }, `${lot.subtype} · ${lot.condition}${lot.expiry_date ? ` · HSD ${lot.expiry_date}` : ""}`)),
-            el(
-              "td",
-              { className: "tabular-nums" },
-              `Duyệt: ${lot.approved_quantity} · Rút: ${lot.withdrawn_quantity} · Giữ: ${lot.reserved_quantity} · Giao: ${lot.delivered_quantity} · `,
-              el("strong", {}, `Khả dụng: ${lot.available_quantity}`),
-            ),
+            renderLotBuckets(lot),
             el("td", {}, renderStatusBadge("lot", lot.status)),
             el(
               "td",
