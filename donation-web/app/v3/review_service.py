@@ -16,7 +16,7 @@ import sqlite3
 import struct
 import threading
 import zlib
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
@@ -34,7 +34,7 @@ from app.v3.contracts import (
     ReviewIn,
     Supply,
 )
-from app.v3.database import get_db
+from app.v3.database import SCHEMA_VERSION, get_db
 from app.v3.ports import InventoryService, RequestService
 from app.v3.verification import CONDITION_RANK, VN_TZ, VerificationError, check_supply_safety
 
@@ -786,6 +786,8 @@ class ReviewService:
         strict_ports: bool = False,
         clock: Callable[[], datetime] | None = None,
         upload_dir: Path | str | None = None,
+        db_factory: Callable[..., Any] | None = None,
+        phase2_policy_loader: Callable[[sqlite3.Connection], Any] | None = None,
     ) -> None:
         if strict_ports and (inventory_service is None or request_service is None):
             raise RuntimeError("Real G3 InventoryService and G4 RequestService are required when strict_ports=True")
@@ -794,12 +796,62 @@ class ReviewService:
         # R5-06: never silently fall back to LocalInventoryPortAdapter for operational stock creation
         self.inventory_service: InventoryService | None = inventory_service
         self.request_service: RequestService = request_service or LocalRequestPortAdapter(clock=clock)
+        self._db_factory: Callable[..., Any] = db_factory or get_db
+        self._phase2_policy_loader: Callable[[sqlite3.Connection], Any] | None = phase2_policy_loader
+
+    def _now_utc(self) -> str:
+        if self.clock is None:
+            return utc()
+        dt = self.clock()
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
+        return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    @staticmethod
+    def _verify_phase2_review_policy(
+        conn: sqlite3.Connection,
+        effective_loader: Callable[[sqlite3.Connection], Any] | None,
+    ) -> Any:
+        """Fail closed on V4 databases unless a trusted server policy_loader verifies ACTIVE + G5Policy (R2-01)."""
+        db_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if db_version == SCHEMA_VERSION and effective_loader is None:
+            return None
+
+        from app.v3.phase2 import SCHEMA_VERSION as PHASE2_SCHEMA_VERSION
+        from app.v3.phase2.db_phase2 import verify_phase2_active
+        from app.v3.phase2.errors import Phase2Error
+
+        if db_version != PHASE2_SCHEMA_VERSION or effective_loader is None:
+            raise ReviewError(
+                409,
+                "PHASE2_POLICY_UNSIGNED",
+                "Phase 2 review requires an ACTIVE V4 database and a trusted server policy loader",
+            )
+        try:
+            verified_env = verify_phase2_active(conn, policy_loader=effective_loader)
+        except Phase2Error as exc:
+            mapped_status = (
+                409
+                if exc.code
+                in (
+                    "PHASE2_POLICY_NOT_ACTIVE",
+                    "PHASE2_POLICY_UNSIGNED",
+                    "PHASE2_POLICY_INVALID",
+                    "PHASE2_POLICY_MISMATCH",
+                    "PHASE2_POLICY_LOADER_FAILED",
+                )
+                else exc.status_code
+            )
+            raise ReviewError(mapped_status, exc.code, exc.message) from exc
+        return verified_env["g5_policy"]
 
     # ------------------------------------------------------------------
     # G6-01 & G6-02: Donor reviews
     # ------------------------------------------------------------------
     def list_donation_reviews(self) -> list[DonationOut]:
-        with get_db() as conn:
+        with self._db_factory() as conn:
             rows = conn.execute(
                 "SELECT id FROM donation_forms "
                 "WHERE status IN ('PENDING_REVIEW', 'NEEDS_REVIEW') "
@@ -808,7 +860,7 @@ class ReviewService:
             return [_load_donation_out(conn, int(r["id"])) for r in rows]
 
     def get_donation_detail(self, form_id: int) -> DonationOut:
-        with get_db() as conn:
+        with self._db_factory() as conn:
             return _load_donation_out(conn, form_id)
 
     def review_donation(
@@ -817,8 +869,19 @@ class ReviewService:
         payload: DonationReviewIn,
         *,
         admin_id: int,
+        phase2_policy_loader: Callable[[sqlite3.Connection], Any] | None = None,
     ) -> DonationOut:
-        with get_db(write=True) as conn:
+        effective_loader = phase2_policy_loader or self._phase2_policy_loader
+        with self._db_factory(write=True) as conn:
+            admin_row = conn.execute(
+                "SELECT 1 FROM users WHERE id = ? AND role = 'ADMIN' AND active = 1",
+                (admin_id,),
+            ).fetchone()
+            if admin_row is None:
+                raise ReviewError(403, "ROLE_NOT_PERMITTED", "Active ADMIN actor is required for donation review")
+
+            g5_phase2_policy = self._verify_phase2_review_policy(conn, effective_loader)
+
             form = conn.execute("SELECT * FROM donation_forms WHERE id = ?", (form_id,)).fetchone()
             if form is None:
                 raise ReviewError(404, "DONATION_NOT_FOUND", f"Donation form {form_id} not found")
@@ -858,7 +921,7 @@ class ReviewService:
                 )
 
             reason = payload.reason.strip()
-            now = utc()
+            now = self._now_utc()
 
             if payload.decision in ("NEEDS_REVIEW", "REJECTED"):
                 if payload.lots:
@@ -897,14 +960,29 @@ class ReviewService:
                     "Explicit reason is required when approving under UNAVAILABLE AI assessment",
                 )
 
-            if not payload.lots:
-                raise ReviewError(422, "LOTS_REQUIRED", "At least one approved lot is required for approval")
-
             line_rows = conn.execute(
                 "SELECT * FROM donation_lines WHERE donation_id = ? ORDER BY line_order, id",
                 (form_id,),
             ).fetchall()
             lines_by_id = {int(r["id"]): r for r in line_rows}
+
+            # Phase 2 G6-01 / G6-P0-04 count gate: verify full canonical line_snapshot_json,
+            # quantity bounds, timestamp ordering, and ADMIN actor provenance for every current line.
+            from app.v3.phase2.intake_gate import CountGateError, verify_form_counts_for_approval
+
+            try:
+                counted_by_line = verify_form_counts_for_approval(
+                    conn,
+                    form_id=form_id,
+                    revision=payload.revision,
+                    lines_by_id=lines_by_id,
+                    approval_now_utc=now,
+                )
+            except CountGateError as exc:
+                raise ReviewError(exc.status_code, exc.code, exc.message) from exc
+
+            if not payload.lots:
+                raise ReviewError(422, "LOTS_REQUIRED", "At least one approved lot is required for approval")
 
             try:
                 min_expiry_days = read_intake_expiry_days(conn)
@@ -959,6 +1037,29 @@ class ReviewService:
                 missing = unconfirmed_functional_fields(lot.item_type_id, lot.attributes)
                 if missing:
                     raise ReviewError(422, "UNSAFE_FUNCTIONAL_DEFECT", f"Unconfirmed functional fields: {', '.join(missing)}")
+                if g5_phase2_policy is not None:
+                    from app.v3.phase2.g5 import attribute_violations
+
+                    try:
+                        attr_errs = attribute_violations(
+                            lot.item_type_id,
+                            lot.subtype,
+                            lot.attributes,
+                            supply=True,
+                            policy=g5_phase2_policy,
+                        )
+                    except Exception as exc:
+                        raise ReviewError(
+                            422,
+                            "ATTRIBUTE_RULE_VIOLATION",
+                            f"Lot on line {lot.donation_line_id} failed Phase 2 attribute validation: {exc}",
+                        ) from exc
+                    if attr_errs:
+                        raise ReviewError(
+                            422,
+                            "ATTRIBUTE_RULE_VIOLATION",
+                            f"Lot on line {lot.donation_line_id} violates Phase 2 attribute rules: {', '.join(attr_errs)}",
+                        )
                 try:
                     check_supply_safety(
                         Supply(
@@ -980,6 +1081,12 @@ class ReviewService:
 
             for line_id, approved_qty in qty_by_line.items():
                 src = lines_by_id[line_id]
+                if counted_by_line is not None and approved_qty > counted_by_line[line_id]:
+                    raise ReviewError(
+                        422,
+                        "APPROVAL_EXCEEDS_COUNT",
+                        f"Approved quantity {approved_qty} exceeds counted quantity {counted_by_line[line_id]} for line {line_id}",
+                    )
                 if approved_qty > int(src["quantity"]):
                     raise ReviewError(
                         422,
@@ -1094,14 +1201,14 @@ class ReviewService:
     # G6-03: Recipient exception reviews
     # ------------------------------------------------------------------
     def list_request_reviews(self) -> list[RequestOut]:
-        with get_db() as conn:
+        with self._db_factory() as conn:
             rows = conn.execute(
                 "SELECT id FROM request_forms WHERE status = 'NEEDS_REVIEW' ORDER BY created_at, id"
             ).fetchall()
             return [_load_request_out(conn, int(r["id"])) for r in rows]
 
     def get_request_detail(self, form_id: int) -> RequestOut:
-        with get_db() as conn:
+        with self._db_factory() as conn:
             return _load_request_out(conn, form_id)
 
     @staticmethod
@@ -1383,8 +1490,19 @@ class ReviewService:
         payload: ReviewIn,
         *,
         admin_id: int,
+        phase2_policy_loader: Callable[[sqlite3.Connection], Any] | None = None,
     ) -> RequestOut:
-        with get_db(write=True) as conn:
+        effective_loader = phase2_policy_loader or self._phase2_policy_loader
+        with self._db_factory(write=True) as conn:
+            admin_row = conn.execute(
+                "SELECT 1 FROM users WHERE id = ? AND role = 'ADMIN' AND active = 1",
+                (admin_id,),
+            ).fetchone()
+            if admin_row is None:
+                raise ReviewError(403, "ROLE_NOT_PERMITTED", "Active ADMIN actor is required for request review")
+
+            g5_phase2_policy = self._verify_phase2_review_policy(conn, effective_loader)
+
             form = conn.execute("SELECT * FROM request_forms WHERE id = ?", (form_id,)).fetchone()
             if form is None:
                 raise ReviewError(404, "REQUEST_NOT_FOUND", f"Request form {form_id} not found")
@@ -1412,7 +1530,7 @@ class ReviewService:
                 raise ReviewError(409, "DUPLICATE_FINAL_REVIEW", "Final review already recorded for this revision")
 
             reason = payload.reason.strip()
-            now = utc()
+            now = self._now_utc()
 
             if payload.decision == "NEEDS_REVIEW":
                 if not reason:
@@ -1538,6 +1656,31 @@ class ReviewService:
                 )
 
             self._validate_recipient_quota_and_holds(conn, form, line_rows)
+
+            if g5_phase2_policy is not None:
+                from app.v3.phase2.g5 import attribute_violations
+
+                for rl in line_rows:
+                    try:
+                        attr_errs = attribute_violations(
+                            rl["item_type_id"],
+                            rl["subtype"],
+                            json.loads(rl["requirements_json"]),
+                            supply=False,
+                            policy=g5_phase2_policy,
+                        )
+                    except Exception as exc:
+                        raise ReviewError(
+                            422,
+                            "ATTRIBUTE_RULE_VIOLATION",
+                            f"Request line {rl['id']} failed Phase 2 attribute validation: {exc}",
+                        ) from exc
+                    if attr_errs:
+                        raise ReviewError(
+                            422,
+                            "ATTRIBUTE_RULE_VIOLATION",
+                            f"Request line {rl['id']} violates Phase 2 attribute rules: {', '.join(attr_errs)}",
+                        )
 
             conn.execute(
                 "INSERT INTO review_records(request_id, revision, admin_id, source, decision, reason, created_at) "

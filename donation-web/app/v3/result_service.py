@@ -323,18 +323,22 @@ class ResultService:
         *,
         strict_ports: bool = False,
         clock: Callable[[], datetime] | None = None,
+        db_factory: Callable[..., Any] | None = None,
+        phase2_policy_loader: Callable[[sqlite3.Connection], Any] | None = None,
     ) -> None:
         if strict_ports and request_service is None:
             raise RuntimeError("Real G4 RequestService is required when strict_ports=True")
         self.clock = clock
         self.verifier = verifier or AllocationVerifier()
         self.request_service: RequestService = request_service or LocalRequestPortAdapter(clock=clock)
+        self._db_factory: Callable[..., Any] = db_factory or get_db
+        self._phase2_policy_loader: Callable[[sqlite3.Connection], Any] | None = phase2_policy_loader
 
     # ------------------------------------------------------------------
     # G6-05: Allocation run decision (PROPOSED -> APPROVED/REJECTED/STALE)
     # ------------------------------------------------------------------
     def _mark_run_stale(self, run_id: int, *, admin_id: int, code: str, message: str) -> None:
-        with get_db(write=True) as conn:
+        with self._db_factory(write=True) as conn:
             now = utc()
             cur = conn.execute(
                 "UPDATE allocation_runs SET status = 'STALE', updated_at = ? "
@@ -375,10 +379,19 @@ class ResultService:
         payload: DecisionIn,
         *,
         admin_id: int,
+        phase2_policy_loader: Callable[[sqlite3.Connection], Any] | None = None,
     ) -> RunOut:
         reason = payload.reason.strip()
+        effective_loader = phase2_policy_loader or self._phase2_policy_loader
         try:
-            with get_db(write=True) as conn:
+            with self._db_factory(write=True) as conn:
+                admin_row = conn.execute(
+                    "SELECT 1 FROM users WHERE id = ? AND role = 'ADMIN' AND active = 1",
+                    (admin_id,),
+                ).fetchone()
+                if admin_row is None:
+                    raise ResultError(403, "ROLE_NOT_PERMITTED", "Active ADMIN actor is required")
+
                 run = conn.execute("SELECT * FROM allocation_runs WHERE id = ?", (run_id,)).fetchone()
                 if run is None:
                     raise ResultError(404, "RUN_NOT_FOUND", f"Allocation run {run_id} not found")
@@ -421,6 +434,37 @@ class ResultService:
                     return _load_run_out(conn, run_id)
 
                 # Decision == APPROVED
+                db_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                g5_phase2_policy = None
+                if db_version != SCHEMA_VERSION or effective_loader is not None:
+                    from app.v3.phase2 import SCHEMA_VERSION as PHASE2_SCHEMA_VERSION
+                    from app.v3.phase2.db_phase2 import verify_phase2_active
+                    from app.v3.phase2.errors import Phase2Error
+
+                    if db_version != PHASE2_SCHEMA_VERSION or effective_loader is None:
+                        raise ResultError(
+                            409,
+                            "POLICY_NOT_ACTIVE",
+                            "Phase 2 run approval requires ACTIVE V4 database and a trusted server policy loader",
+                        )
+                    try:
+                        verified_env = verify_phase2_active(conn, policy_loader=effective_loader)
+                    except Phase2Error as exc:
+                        mapped_status = (
+                            409
+                            if exc.code
+                            in (
+                                "PHASE2_POLICY_NOT_ACTIVE",
+                                "PHASE2_POLICY_UNSIGNED",
+                                "PHASE2_POLICY_INVALID",
+                                "PHASE2_POLICY_MISMATCH",
+                                "PHASE2_POLICY_LOADER_FAILED",
+                            )
+                            else exc.status_code
+                        )
+                        raise ResultError(mapped_status, exc.code, exc.message) from exc
+                    g5_phase2_policy = verified_env["g5_policy"]
+
                 policy_status = _read_setting(conn, "policy_status", "DRAFT")
                 if policy_status != "ACTIVE":
                     raise ResultError(
@@ -475,7 +519,16 @@ class ResultService:
                 except Exception as exc:
                     raise ResultError(422, "CORRUPT_RUN_PAYLOAD", f"Invalid persisted run data: {exc}") from exc
 
-                # 1. Strict independent policy, solver trace, trigger & RC1 provenance verification
+                # 1. Strict independent policy, solver trace, trigger & RC1/Phase2 provenance verification
+                if g5_phase2_policy is not None:
+                    stamp = config.get("phase2_stamp")
+                    if not isinstance(stamp, str) or not HEX64_RE.match(stamp):
+                        raise ResultError(
+                            409,
+                            "PHASE2_UNSTAMPED_RUN",
+                            f"Allocation run {run_id} lacks a valid Phase 2 provenance stamp; reviewed cutover required",
+                        )
+
                 try:
                     verified_metrics = self.verifier.verify_strict(
                         snapshot,
@@ -488,6 +541,26 @@ class ResultService:
                 except VerificationError as exc:
                     raise ResultError(422, exc.code, str(exc)) from exc
 
+                if g5_phase2_policy is not None:
+                    from app.v3.phase2.g5 import G5Phase2Error, verify_persisted_candidate
+
+                    try:
+                        verified_metrics = verify_persisted_candidate(
+                            conn,
+                            snapshot,
+                            proposal,
+                            config,
+                            g5_phase2_policy,
+                            triggered_by=triggered_by,
+                        )
+                    except VerificationError as exc:
+                        raise ResultError(422, exc.code, str(exc)) from exc
+                    except G5Phase2Error as exc:
+                        err_code = str(exc)
+                        if err_code == "PHASE2_STALE_OR_UNSTAMPED_RUN" or err_code.startswith("DEMAND_REQUIRES_REVIEW:"):
+                            raise _StaleRunError("PHASE2_STALE_CAPTURE", err_code) from exc
+                        raise ResultError(409, err_code, err_code) from exc
+
                 # 1b. Persisted trigger provenance for SCHEDULED runs (no current wall-clock dependency)
                 if triggered_by == "SCHEDULED":
                     if run["created_by"] is not None:
@@ -497,7 +570,7 @@ class ResultService:
                             "Scheduled run must not record a user created_by actor",
                         )
                     receipt = _read_setting(conn, f"g5_receipt:{config['trigger_key']}", None)
-                    if receipt != run_id:
+                    if type(receipt) is not int or receipt != run_id:
                         raise ResultError(
                             422,
                             "MISSING_SCHEDULED_RECEIPT",
@@ -552,9 +625,28 @@ class ResultService:
                     needed_demand[rlid] = needed_demand.get(rlid, 0) + qty
 
                 today_vn = _vn_now(self.clock).date()
+                legacy_reverify_only = False
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'p2_meta'"
+                ).fetchone() is not None:
+                    meta_row = conn.execute(
+                        "SELECT legacy_lot_policy FROM p2_meta WHERE id = 1"
+                    ).fetchone()
+                    if meta_row is not None and meta_row["legacy_lot_policy"] == "REVERIFY":
+                        legacy_reverify_only = True
 
                 live_supplies: dict[int, Supply] = {}
                 for lot_id, req_qty in needed_supply.items():
+                    if legacy_reverify_only:
+                        is_legacy = conn.execute(
+                            "SELECT 1 FROM p2_legacy_lots WHERE lot_id = ?",
+                            (lot_id,),
+                        ).fetchone()
+                        if is_legacy is not None:
+                            raise _StaleRunError(
+                                "STALE_SUPPLY",
+                                f"Legacy lot {lot_id} requires re-verification under REVERIFY policy",
+                            )
                     lot_row = conn.execute(
                         "SELECT v.*, t.active AS item_active "
                         "FROM v_inventory_quantities v "
@@ -680,7 +772,7 @@ class ResultService:
     # G6-06: Owner-scoped results & online handover
     # ------------------------------------------------------------------
     def list_results(self, user: UserOut) -> list[ResultOut]:
-        with get_db() as conn:
+        with self._db_factory() as conn:
             base_sql = (
                 "SELECT v.*, l.item_type_id "
                 "FROM v_commitment_quantities v "
@@ -708,7 +800,7 @@ class ResultService:
         donor_id: int,
     ) -> ResultOut:
         reason = payload.reason.strip()
-        with get_db(write=True) as conn:
+        with self._db_factory(write=True) as conn:
             row = _load_result_row(conn, commitment_id)
             if row is None or int(row["donor_id"]) != donor_id:
                 raise ResultError(404, "COMMITMENT_NOT_FOUND", f"Commitment {commitment_id} not found")
@@ -768,7 +860,7 @@ class ResultService:
         recipient_id: int,
     ) -> ResultOut:
         reason = payload.reason.strip()
-        with get_db(write=True) as conn:
+        with self._db_factory(write=True) as conn:
             row = _load_result_row(conn, commitment_id)
             if row is None or int(row["recipient_id"]) != recipient_id:
                 raise ResultError(404, "COMMITMENT_NOT_FOUND", f"Commitment {commitment_id} not found")
@@ -904,7 +996,14 @@ class ResultService:
             mode, cancel_demand, withdraw_supply
         )
 
-        with get_db(write=True) as conn:
+        with self._db_factory(write=True) as conn:
+            admin_row = conn.execute(
+                "SELECT 1 FROM users WHERE id = ? AND role = 'ADMIN' AND active = 1",
+                (admin_id,),
+            ).fetchone()
+            if admin_row is None:
+                raise ResultError(403, "ROLE_NOT_PERMITTED", "Active ADMIN actor is required")
+
             row = _load_result_row(conn, commitment_id)
             if row is None:
                 raise ResultError(404, "COMMITMENT_NOT_FOUND", f"Commitment {commitment_id} not found")
