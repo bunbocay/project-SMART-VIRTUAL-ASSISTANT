@@ -1,36 +1,66 @@
 /**
- * App Shell: Header, RoleNav (tách riêng 3 role), Mobile Drawer, Account Menu, Accessibility (Skip link + Focus management).
+ * App Shell cho Xiu Nhiều "Tráo": Header với logo chiếc gương SVG, RoleNav tách riêng 3 vai trò,
+ * Mobile Drawer có quản lý focus & sidebar.inert (R07), Account Menu và Footer Dự án CSC10014 - Nhóm F6U.
  */
 import { el } from "./dom.js";
 import { ROLE_LABELS } from "./status.js";
 import { isSessionStorageAvailable } from "./auth-state.js";
+import { BRAND_NAME, BRAND_SUBLINE, FOOTER_CREDIT } from "./i18n-vi.js";
 
 export const ROLE_MENUS = {
   DONOR: [
     { hash: "#/donor", label: "Tổng quan" },
     { hash: "#/donor/donations/new", label: "Tạo phiếu quyên góp" },
     { hash: "#/donor/donations", label: "Phiếu của tôi" },
-    { hash: "#/donor/results", label: "Kết quả & giao nhận" },
+    { hash: "#/donor/results", label: "Kết quả & trao nhận" },
+    { hash: "#/donor/notices", label: "Thông báo" },
+    { hash: "#/donor/reasons", label: "Lý do chưa phân bổ" },
   ],
   RECIPIENT: [
     { hash: "#/recipient", label: "Tổng quan" },
     { hash: "#/recipient/requests/new", label: "Tạo phiếu yêu cầu" },
     { hash: "#/recipient/requests", label: "Phiếu của tôi" },
     { hash: "#/recipient/catalog", label: "Danh mục vật phẩm" },
-    { hash: "#/recipient/tokens", label: "Hạn mức hỗ trợ" },
-    { hash: "#/recipient/results", label: "Kết quả & giao nhận" },
+    { hash: "#/recipient/tokens", label: "Điểm yêu cầu & AI" },
+    { hash: "#/recipient/results", label: "Kết quả & trao nhận" },
+    { hash: "#/recipient/notices", label: "Thông báo" },
+    { hash: "#/recipient/reasons", label: "Lý do chưa phân bổ" },
   ],
   ADMIN: [
     { hash: "#/admin", label: "Tổng quan" },
-    { hash: "#/admin/donations", label: "Duyệt quyên góp" },
-    { hash: "#/admin/requests", label: "Duyệt nhu cầu ngoại lệ" },
-    { hash: "#/admin/inventory", label: "Kho nguồn cung đã duyệt" },
+    { hash: "#/admin/donations", label: "Tìm kiếm, Kiểm đếm & Duyệt" },
+    { hash: "#/admin/requests", label: "Duyệt yêu cầu ngoại lệ" },
+    { hash: "#/admin/inventory", label: "Kho nguồn cung (5 trạng thái)" },
     { hash: "#/admin/queue", label: "Hàng chờ nhu cầu" },
     { hash: "#/admin/allocation", label: "Phân bổ A/B/C" },
-    { hash: "#/admin/results", label: "Kết quả & giao nhận" },
+    { hash: "#/admin/results", label: "Cam kết & trao nhận" },
+    { hash: "#/admin/reasons", label: "Lý do phân bổ" },
+    { hash: "#/admin/reports", label: "Báo cáo & Xuất file" },
     { hash: "#/admin/reconciliation", label: "Đối soát dữ liệu" },
   ],
 };
+
+function renderBrandLink(href) {
+  return el(
+    "a",
+    { className: "brand-link", href, "aria-label": `${BRAND_NAME} — Trang chủ` },
+    el("img", {
+      src: "/static/v3/assets/logo-xiu-nhieu-trao.svg",
+      alt: BRAND_NAME,
+      className: "brand-logo-full",
+      height: "52",
+    }),
+    el("img", {
+      src: "/static/v3/assets/logo-mark.svg",
+      alt: "",
+      "aria-hidden": "true",
+      className: "brand-logo-mark",
+      width: "44",
+      height: "44",
+    }),
+    el("span", { className: "brand-text-mobile" }, BRAND_NAME),
+  );
+}
 
 export function renderPublicShell({ currentHash, user, contentNode }) {
   const navActions = user
@@ -42,7 +72,7 @@ export function renderPublicShell({ currentHash, user, contentNode }) {
             href: "#/catalog",
             "aria-current": currentHash === "#/catalog" ? "page" : null,
           },
-          "Danh mục chuẩn",
+          "Danh mục vật phẩm",
         ),
         el("a", { className: "btn btn-primary", href: `#/${user.role.toLowerCase()}` }, "Vào không gian của tôi"),
       ]
@@ -54,7 +84,7 @@ export function renderPublicShell({ currentHash, user, contentNode }) {
             href: "#/catalog",
             "aria-current": currentHash === "#/catalog" ? "page" : null,
           },
-          "Danh mục chuẩn",
+          "Danh mục vật phẩm",
         ),
         el(
           "a",
@@ -79,17 +109,7 @@ export function renderPublicShell({ currentHash, user, contentNode }) {
   const header = el(
     "header",
     { className: "app-header" },
-    el(
-      "div",
-      { className: "header-left" },
-      el(
-        "a",
-        { className: "brand-link", href: "#/" },
-        el("span", { className: "brand-mark", "aria-hidden": "true" }, "F6U"),
-        el("span", {}, "F6U "),
-        el("span", { className: "brand-sub" }, "· Kết nối sẻ chia"),
-      ),
-    ),
+    el("div", { className: "header-left" }, renderBrandLink("#/")),
     el("nav", { className: "header-right", "aria-label": "Điều hướng công khai" }, navActions),
   );
 
@@ -101,12 +121,8 @@ export function renderPublicShell({ currentHash, user, contentNode }) {
     el(
       "div",
       { className: "public-footer-inner" },
-      el("span", {}, "F6U · CSC10014 · Intelligent Donation Allocation Assistant"),
-      el(
-        "span",
-        {},
-        "Hệ thống hỗ trợ điều phối trực tuyến; không thay thế việc kiểm đếm và giao nhận vật lý ngoài đời.",
-      ),
+      el("span", {}, BRAND_SUBLINE),
+      el("span", { className: "footer-credit" }, FOOTER_CREDIT),
     ),
   );
 
@@ -235,6 +251,7 @@ export function renderAppShell({ user, currentHash, onLogout, contentNode, isMoc
   sidebar.appendChild(closeDrawerBtn);
   sidebar.appendChild(el("div", { className: "nav-section-label" }, ROLE_LABELS[user.role] || user.role));
   sidebar.appendChild(el("nav", { "aria-label": "Điều hướng theo vai trò" }, navList));
+  sidebar.appendChild(el("div", { className: "sidebar-footer" }, FOOTER_CREDIT));
 
   const logoutBtn = el(
     "button",
@@ -256,18 +273,7 @@ export function renderAppShell({ user, currentHash, onLogout, contentNode, isMoc
   const header = el(
     "header",
     { className: "app-header" },
-    el(
-      "div",
-      { className: "header-left" },
-      toggleBtn,
-      el(
-        "a",
-        { className: "brand-link", href: `#/${user.role.toLowerCase()}` },
-        el("span", { className: "brand-mark", "aria-hidden": "true" }, "F6U"),
-        el("span", {}, "F6U"),
-        el("span", { className: "brand-sub" }, "· Kết nối sẻ chia"),
-      ),
-    ),
+    el("div", { className: "header-left" }, toggleBtn, renderBrandLink(`#/${user.role.toLowerCase()}`)),
     el(
       "div",
       { className: "header-right account-box" },
@@ -291,7 +297,7 @@ export function renderAppShell({ user, currentHash, onLogout, contentNode, isMoc
       ? el(
           "div",
           { className: "mock-banner", role: "status" },
-          "Trình duyệt đang chặn sessionStorage: phiên làm việc chỉ lưu trong bộ nhớ tab và sẽ mất khi tải lại trang.",
+          "Trình duyệt đang chặn bộ nhớ phiên: tài khoản chỉ duy trì trong thẻ trình duyệt hiện tại và sẽ cần đăng nhập lại nếu tải lại trang.",
         )
       : null,
     header,

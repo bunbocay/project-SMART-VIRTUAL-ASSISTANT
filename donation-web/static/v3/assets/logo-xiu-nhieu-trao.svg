@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 370 76" role="img" aria-label="Logo Xiu Nhiều Tráo">
+  <defs>
+    <linearGradient id="mirrorGlass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFDF8"/>
+      <stop offset="60%" stop-color="#FFF4DF"/>
+      <stop offset="100%" stop-color="#F6DFBA"/>
+    </linearGradient>
+    <linearGradient id="frameGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#B93B33"/>
+      <stop offset="100%" stop-color="#87241F"/>
+    </linearGradient>
+    <linearGradient id="sunGlow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFD66B"/>
+      <stop offset="100%" stop-color="#F3A64B"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Mirror Icon Group (Left) -->
+  <g transform="translate(4, 4)">
+    <!-- Soft warm halo behind mirror -->
+    <circle cx="48" cy="34" r="31" fill="#F3E5CF"/>
+
+    <!-- Standing Mirror Frame (right half of icon) -->
+    <rect x="28" y="4" width="46" height="58" rx="22" fill="url(#frameGrad)" stroke="#681B17" stroke-width="2"/>
+    <rect x="33" y="9" width="36" height="48" rx="17" fill="url(#mirrorGlass)" stroke="#F6C46A" stroke-width="2"/>
+
+    <!-- Sunbeams inside mirror -->
+    <g stroke="#F3A64B" stroke-width="2" stroke-linecap="round">
+      <line x1="51" y1="13" x2="51" y2="16"/>
+      <line x1="60" y1="16" x2="62" y2="14"/>
+      <line x1="42" y1="16" x2="40" y2="14"/>
+      <line x1="64" y1="24" x2="67" y2="24"/>
+    </g>
+
+    <!-- Inside Mirror: Kind, Radiant Reflection Mascot hugging gift + heart -->
+    <g transform="translate(51, 37)">
+      <!-- Fluffy cute ears -->
+      <circle cx="-9" cy="-12" r="5" fill="#F6D5B0" stroke="#77512F" stroke-width="1.6"/>
+      <circle cx="9" cy="-12" r="5" fill="#F6D5B0" stroke="#77512F" stroke-width="1.6"/>
+      <!-- Soft body/head -->
+      <circle cx="0" cy="-2" r="13" fill="#FFF7EC" stroke="#77512F" stroke-width="1.7"/>
+      <!-- Happy curved eyes -->
+      <path d="M-6,-4 Q-4,-7 -2,-4" fill="none" stroke="#30251F" stroke-width="1.8" stroke-linecap="round"/>
+      <path d="M2,-4 Q4,-7 6,-4" fill="none" stroke="#30251F" stroke-width="1.8" stroke-linecap="round"/>
+      <!-- Rosy cheeks -->
+      <circle cx="-7.5" cy="-1" r="2.2" fill="#F29E96" opacity="0.8"/>
+      <circle cx="7.5" cy="-1" r="2.2" fill="#F29E96" opacity="0.8"/>
+      <!-- Warm smile -->
+      <path d="M-3,0 Q0,3.2 3,0" fill="none" stroke="#9E302A" stroke-width="1.7" stroke-linecap="round"/>
+      <!-- Gift box hugged in front -->
+      <rect x="-8" y="4" width="16" height="11" rx="2.5" fill="#F6C46A" stroke="#77512F" stroke-width="1.5"/>
+      <line x1="0" y1="4" x2="0" y2="15" stroke="#9E302A" stroke-width="2.2"/>
+      <line x1="-8" y1="9.5" x2="8" y2="9.5" stroke="#9E302A" stroke-width="2"/>
+      <!-- Little heart floating above gift -->
+      <path d="M0,2 C-2,-0.5 -5,1.2 -3.5,3.5 L0,6.5 L3.5,3.5 C5,1.2 2,-0.5 0,2 Z" fill="#C93B33"/>
+    </g>
+
+    <!-- Mirror Diagonal Shine -->
+    <path d="M38,18 L44,12" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" opacity="0.85"/>
+    <path d="M37,24 L40,21" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" opacity="0.7"/>
+
+    <!-- Outside Mirror (Left): Tough / Cool / Grumpy Mascot -->
+    <g transform="translate(18, 40)">
+      <!-- Rounded spiky cool ears -->
+      <circle cx="-9" cy="-14" r="5" fill="#77512F" stroke="#30251F" stroke-width="1.7"/>
+      <circle cx="9" cy="-14" r="5" fill="#77512F" stroke="#30251F" stroke-width="1.7"/>
+      <!-- Head/Body -->
+      <rect x="-14" y="-14" width="28" height="28" rx="13" fill="#E8C69E" stroke="#30251F" stroke-width="1.9"/>
+      <!-- Cool dark shades -->
+      <rect x="-11" y="-6" width="9.5" height="6" rx="2" fill="#30251F"/>
+      <rect x="1.5" y="-6" width="9.5" height="6" rx="2" fill="#30251F"/>
+      <line x1="-1.5" y1="-3.5" x2="1.5" y2="-3.5" stroke="#30251F" stroke-width="2"/>
+      <!-- Glint on shades -->
+      <line x1="-9" y1="-4.5" x2="-6.5" y2="-2" stroke="#FAF7F2" stroke-width="1.3" stroke-linecap="round"/>
+      <line x1="3.5" y1="-4.5" x2="6" y2="-2" stroke="#FAF7F2" stroke-width="1.3" stroke-linecap="round"/>
+      <!-- Furrowed grumpy eyebrows -->
+      <path d="M-10,-9 L-2,-6.8" stroke="#30251F" stroke-width="2.1" stroke-linecap="round"/>
+      <path d="M10,-9 L2,-6.8" stroke="#30251F" stroke-width="2.1" stroke-linecap="round"/>
+      <!-- Cool smirk/frown -->
+      <path d="M-4,4 Q0,2 5,4.5" fill="none" stroke="#30251F" stroke-width="1.9" stroke-linecap="round"/>
+      <!-- Little crossed paw -->
+      <path d="M-9,10 Q0,14 9,10" fill="none" stroke="#30251F" stroke-width="2.2" stroke-linecap="round"/>
+    </g>
+
+    <!-- Mirror Base Stand -->
+    <rect x="38" y="62" width="26" height="4.5" rx="2.2" fill="#77512F"/>
+  </g>
+
+  <!-- Playful Rounded Wordmark -->
+  <g transform="translate(88, 0)">
+    <!-- Tiny golden sunsparkle above wordmark -->
+    <path d="M214,12 L216,17 L221,19 L216,21 L214,26 L212,21 L207,19 L212,17 Z" fill="url(#sunGlow)"/>
+    <text x="0" y="38" font-family="ui-rounded, 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="25" font-weight="800" fill="#30251F" letter-spacing="-0.3">
+      Xiu Nhiều <tspan fill="#9E302A">"Tráo"</tspan>
+    </text>
+    <text x="1" y="58" font-family="ui-rounded, 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="11.8" font-weight="600" fill="#77512F" letter-spacing="0.2">
+      Chuyền tay món lành · Nối nhịp yêu thương
+    </text>
+  </g>
+</svg>

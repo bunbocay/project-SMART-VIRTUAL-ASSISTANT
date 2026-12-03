@@ -1,15 +1,37 @@
 /**
- * Giao diện nghiệp vụ Donor (G3 + G2 + G6):
- * - Tổng quan phiếu & kết quả
- * - Tạo / chỉnh sửa phiếu quyên góp nhiều dòng + AI điền nháp + thuộc tính động
- * - Chi tiết phiếu, xem ảnh bảo vệ (blob + revokeObjectURL), upload ảnh có consent & expected_revision
- * - Gửi xét duyệt (submit), thử gửi lại khi PENDING_AI, hủy nháp
- * - Kết quả phân bổ & xác nhận sẵn sàng giao (READY toàn lượng reserved)
+ * Giao diện Người quyên góp (Donor) — G1-01/02/03 + G3/G2/G6.
+ * Đã Việt hóa hoàn toàn, dùng bộ chọn ảnh tiếng Việt thân thiện có xem trước,
+ * trạng thái rỗng có minh họa SVG, và truyền signal vào mọi modal để đóng sạch khi đổi trang.
  */
 import { api, ApiError } from "./api-client.js";
-import { announce, clear, clearHandoverIntent, createAlert, createModal, el, formatDateTimeVN, formatNumberVN, getHandoverIntent, prepareDurableHandoverIntent, shouldRetainUncertainIntent } from "./dom.js";
-import { deriveCommitmentStatus, renderStatusBadge, UNIT_LABELS } from "./status.js";
+import {
+  announce,
+  clear,
+  clearHandoverIntent,
+  createAlert,
+  createEmptyState,
+  createModal,
+  el,
+  formatDateTimeVN,
+  formatNumberVN,
+  getHandoverIntent,
+  prepareDurableHandoverIntent,
+  shouldRetainUncertainIntent,
+} from "./dom.js";
+import { deriveCommitmentStatus, getStatusLabel, renderStatusBadge } from "./status.js";
 import { createAiDraftAssistant, createLineEditorCard } from "./catalog-ai-widgets.js";
+import {
+  createOwnerIntakeSection,
+  renderNoticesView,
+  renderOwnerReasonsView,
+} from "./phase2-views.js";
+import {
+  createViFilePicker,
+  formatApiErrorVi,
+  formatAttributesVi,
+  tItem,
+  tItemWithSubtype,
+} from "./i18n-vi.js";
 
 function pageHeader(title, subtitle, actions = []) {
   return el(
@@ -36,9 +58,9 @@ function renderDonorDashboard({ user, signal }) {
 
       clear(kpiGrid);
       [
-        ["Phiếu đang xử lý / chờ duyệt", pendingCount, "Gồm nháp, chờ AI hoặc chờ Admin xét duyệt"],
-        ["Phiếu đã được Admin duyệt", approvedCount, "Chỉ lượng được duyệt mới tạo lô nguồn cung online"],
-        ["Cam kết chờ báo sẵn sàng", readyPendingCount, "Số dòng đã ghép phân bổ cần xác nhận sẵn sàng"],
+        ["Phiếu đang xử lý / chờ duyệt", pendingCount, "Gồm bản nháp, đang kiểm tra hoặc chờ quản trị viên duyệt"],
+        ["Phiếu đã duyệt nhập kho", approvedCount, "Chỉ số lượng được duyệt mới đưa vào nguồn cung phân bổ"],
+        ["Lượt ghép chờ báo sẵn sàng", readyPendingCount, "Số lượt đã ghép nối cần bạn xác nhận sẵn sàng trao"],
       ].forEach(([label, val, note]) => {
         kpiGrid.appendChild(
           el(
@@ -55,12 +77,11 @@ function renderDonorDashboard({ user, signal }) {
       recentBox.appendChild(el("h2", {}, "Phiếu quyên góp gần đây"));
       if (forms.length === 0) {
         recentBox.appendChild(
-          el(
-            "div",
-            { className: "empty-state" },
-            el("p", { style: "margin-bottom: 12px;" }, "Bạn chưa có phiếu quyên góp nào."),
-            el("a", { className: "btn btn-primary", href: "#/donor/donations/new" }, "Tạo phiếu quyên góp đầu tiên"),
-          ),
+          createEmptyState({
+            title: "Bạn chưa có phiếu quyên góp nào",
+            description: "Bắt đầu gửi tặng những món lành để hệ thống kết nối đến người đang cần nhé.",
+            actionNode: el("a", { className: "btn btn-primary", href: "#/donor/donations/new" }, "+ Tạo phiếu quyên góp đầu tiên"),
+          }),
         );
         return;
       }
@@ -72,9 +93,9 @@ function renderDonorDashboard({ user, signal }) {
           el(
             "tr",
             {},
-            el("td", {}, el("strong", {}, `#${f.id}`), el("span", { className: "small muted" }, ` (rev ${f.revision})`)),
+            el("td", {}, el("strong", {}, `Phiếu #${f.id}`), el("span", { className: "small muted" }, ` · Phiên bản ${f.revision}`)),
             el("td", {}, renderStatusBadge("donor_form", f.status)),
-            el("td", { className: "tabular-nums" }, formatNumberVN(f.lines?.length || 0)),
+            el("td", { className: "tabular-nums" }, `${formatNumberVN(f.lines?.length || 0)} món`),
             el("td", {}, formatDateTimeVN(f.updated_at)),
             el("td", {}, el("a", { className: "btn btn-secondary btn-sm", href: `#/donor/donations/${f.id}` }, "Mở chi tiết")),
           ),
@@ -98,7 +119,7 @@ function renderDonorDashboard({ user, signal }) {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(recentBox);
       recentBox.appendChild(el("h2", {}, "Phiếu quyên góp gần đây"));
-      recentBox.appendChild(createAlert("danger", "Không tải được dữ liệu tổng quan", err?.message || "Lỗi kết nối."));
+      recentBox.appendChild(createAlert("danger", "Không tải được dữ liệu tổng quan", formatApiErrorVi(err)));
     });
 
   return el(
@@ -106,10 +127,10 @@ function renderDonorDashboard({ user, signal }) {
     { className: "stack" },
     pageHeader(
       `Xin chào, ${user.display_name || user.username}`,
-      "Tạo phiếu quyên góp nhiều món, đính kèm ảnh minh chứng và theo dõi tình trạng xét duyệt của Quản trị viên.",
+      "Tạo phiếu quyên góp nhiều món, đính kèm ảnh thật và theo dõi tình trạng xét duyệt minh bạch.",
       [
         el("a", { className: "btn btn-primary", href: "#/donor/donations/new" }, "+ Tạo phiếu quyên góp"),
-        el("a", { className: "btn btn-secondary", href: "#/donor/results" }, "Kết quả & giao nhận"),
+        el("a", { className: "btn btn-secondary", href: "#/donor/results" }, "Kết quả & trao nhận"),
       ],
     ),
     kpiGrid,
@@ -121,7 +142,7 @@ function renderDonorDashboard({ user, signal }) {
 function renderDonorFormEditor({ editId = null, signal }) {
   const feedbackBox = el("div", { className: "stack" });
   const linesContainer = el("div", { className: "stack" });
-  const formHost = el("div", { className: "stack" }, el("p", { className: "muted", role: "status" }, "Đang tải danh mục chuẩn V3..."));
+  const formHost = el("div", { className: "stack" }, el("p", { className: "muted", role: "status" }, "Đang tải danh mục vật phẩm..."));
 
   let catalogItems = [];
   let lineCards = [];
@@ -140,7 +161,7 @@ function renderDonorFormEditor({ editId = null, signal }) {
       onRemove: (targetCard) => {
         if (lineCards.length <= 1) {
           clear(feedbackBox);
-          feedbackBox.appendChild(createAlert("warning", null, "Phiếu quyên góp cần có ít nhất 1 dòng vật phẩm."));
+          feedbackBox.appendChild(createAlert("warning", null, "Phiếu quyên góp cần có ít nhất 1 vật phẩm."));
           return;
         }
         lineCards = lineCards.filter((c) => c !== targetCard);
@@ -163,9 +184,9 @@ function renderDonorFormEditor({ editId = null, signal }) {
       if (catData?.policy_status && catData.policy_status !== "ACTIVE") {
         formHost.appendChild(
           createAlert(
-            "warning",
-            `Chính sách hiện ở trạng thái ${catData.policy_status}`,
-            "Bạn vẫn có thể tạo bản nháp và tải ảnh; một số kiểm tra hạn dùng tối thiểu sẽ áp dụng theo cấu hình hệ thống.",
+            "info",
+            "Chính sách hạn mức đang ở trạng thái dự thảo",
+            "Bạn vẫn có thể tạo bản nháp và tải ảnh minh chứng bình thường.",
           ),
         );
       }
@@ -185,8 +206,8 @@ function renderDonorFormEditor({ editId = null, signal }) {
           feedbackBox.appendChild(
             createAlert(
               "info",
-              "Đã điền bản nháp AI vào form",
-              "Vui lòng kiểm tra kỹ phân loại phụ, số lượng, hạn dùng và các trường xác nhận an toàn trước khi bấm Lưu bản nháp.",
+              "Đã điền bản nháp AI vào biểu mẫu",
+              "Hãy kiểm tra kỹ phân loại, số lượng, hạn sử dụng và các ô xác nhận an toàn trước khi bấm Lưu bản nháp.",
             ),
           );
         },
@@ -199,13 +220,13 @@ function renderDonorFormEditor({ editId = null, signal }) {
           className: "btn btn-secondary",
           onClick: () => addLine(null),
         },
-        "+ Thêm dòng vật phẩm",
+        "+ Thêm vật phẩm khác",
       );
 
       const saveBtn = el(
         "button",
         { type: "submit", className: "btn btn-primary" },
-        editId ? "Lưu thay đổi (Tạo revision mới)" : "Lưu bản nháp & tiếp tục tải ảnh",
+        editId ? "Lưu chỉnh sửa (Tạo phiên bản mới)" : "Lưu bản nháp & tiếp tục tải ảnh",
       );
 
       const form = el(
@@ -222,7 +243,7 @@ function renderDonorFormEditor({ editId = null, signal }) {
         try {
           linesPayload = lineCards.map((c) => c.getLineData());
         } catch (valErr) {
-          feedbackBox.appendChild(createAlert("danger", "Dữ liệu chưa đầy đủ", valErr.message));
+          feedbackBox.appendChild(createAlert("danger", "Thông tin chưa đầy đủ", valErr.message));
           return;
         }
 
@@ -236,10 +257,10 @@ function renderDonorFormEditor({ editId = null, signal }) {
           window.location.hash = `#/donor/donations/${saved.id}`;
         } catch (err) {
           if (err instanceof ApiError && err.code === "ABORTED") return;
-          feedbackBox.appendChild(createAlert("danger", "Không lưu được phiếu", err?.message || "Lỗi kiểm tra dữ liệu."));
+          feedbackBox.appendChild(createAlert("danger", "Không lưu được phiếu", formatApiErrorVi(err)));
         } finally {
           saveBtn.disabled = false;
-          saveBtn.textContent = editId ? "Lưu thay đổi (Tạo revision mới)" : "Lưu bản nháp & tiếp tục tải ảnh";
+          saveBtn.textContent = editId ? "Lưu chỉnh sửa (Tạo phiên bản mới)" : "Lưu bản nháp & tiếp tục tải ảnh";
         }
       });
 
@@ -257,7 +278,7 @@ function renderDonorFormEditor({ editId = null, signal }) {
     .catch((err) => {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(formHost);
-      formHost.appendChild(createAlert("danger", "Không khởi tạo được form", err?.message || "Lỗi tải dữ liệu."));
+      formHost.appendChild(createAlert("danger", "Không khởi tạo được biểu mẫu", formatApiErrorVi(err)));
     });
 
   return el(
@@ -266,8 +287,8 @@ function renderDonorFormEditor({ editId = null, signal }) {
     pageHeader(
       editId ? `Chỉnh sửa phiếu quyên góp #${editId}` : "Tạo phiếu quyên góp mới",
       editId
-        ? "Khi chỉnh sửa phiếu, hệ thống tạo revision mới và yêu cầu tải lại ảnh minh chứng cho revision mới."
-        : "Khai báo từng món vật phẩm độc lập. Sau khi lưu bản nháp, bạn sẽ tải ảnh minh chứng cho từng dòng trước khi gửi xét duyệt.",
+        ? "Khi chỉnh sửa phiếu, hệ thống tạo phiên bản mới và bạn cần tải lại ảnh minh chứng cho phiên bản mới này."
+        : "Khai báo từng món đồ riêng lẻ. Sau khi lưu bản nháp, bạn sẽ tải ảnh thật của từng món trước khi gửi xét duyệt.",
       [el("a", { className: "btn btn-secondary", href: "#/donor/donations" }, "Về danh sách phiếu")],
     ),
     feedbackBox,
@@ -280,15 +301,19 @@ function renderDonorDonationDetail({ formId, signal }) {
   const bannerBox = el("div", { className: "stack" });
   const detailHost = el("div", { className: "stack" }, el("p", { className: "muted", role: "status" }, "Đang tải chi tiết phiếu..."));
   const activeBlobUrls = [];
+  const activeFilePickers = [];
+
+  function cleanupMedia() {
+    while (activeBlobUrls.length) URL.revokeObjectURL(activeBlobUrls.pop());
+    while (activeFilePickers.length) activeFilePickers.pop().cleanup();
+  }
 
   if (signal) {
-    signal.addEventListener("abort", () => {
-      while (activeBlobUrls.length) URL.revokeObjectURL(activeBlobUrls.pop());
-    }, { once: true });
+    signal.addEventListener("abort", cleanupMedia, { once: true });
   }
 
   async function reload() {
-    while (activeBlobUrls.length) URL.revokeObjectURL(activeBlobUrls.pop());
+    cleanupMedia();
     clear(detailHost);
     detailHost.appendChild(el("p", { className: "muted", role: "status" }, "Đang tải chi tiết phiếu..."));
 
@@ -313,10 +338,12 @@ function renderDonorDonationDetail({ formId, signal }) {
               createModal({
                 title: `Gửi xét duyệt phiếu #${form.id}?`,
                 confirmLabel: "Xác nhận gửi xét duyệt",
+                confirmUnsaved: false,
+                signal,
                 bodyNode: el(
                   "p",
                   { style: "margin:0" },
-                  "Hệ thống sẽ kiểm tra điều kiện an toàn, chạy AI đánh giá trên ảnh của revision hiện tại và chuyển phiếu cho Quản trị viên xét duyệt.",
+                  "Hệ thống sẽ kiểm tra điều kiện an toàn, chạy đánh giá tự động trên ảnh của phiên bản hiện tại và chuyển phiếu cho Quản trị viên xét duyệt.",
                 ),
                 onConfirm: async ({ close }) => {
                   const updated = await api.submitDonation(form.id, { signal });
@@ -326,7 +353,7 @@ function renderDonorDonationDetail({ formId, signal }) {
                     createAlert(
                       "success",
                       `Đã gửi xét duyệt phiếu #${form.id}`,
-                      `Trạng thái hiện tại: ${updated.status}. Quản trị viên sẽ kiểm tra và phê duyệt trước khi tạo lô kho.`,
+                      `Trạng thái hiện tại: ${getStatusLabel("donor_form", updated.status)}. Quản trị viên sẽ kiểm tra và phê duyệt trước khi nhập kho.`,
                     ),
                   );
                   await reload();
@@ -348,7 +375,9 @@ function renderDonorDonationDetail({ formId, signal }) {
                 title: `Hủy phiếu quyên góp #${form.id}?`,
                 confirmLabel: "Xác nhận hủy phiếu",
                 confirmClass: "btn-danger",
-                bodyNode: el("p", { style: "margin:0" }, "Phiếu sẽ chuyển sang trạng thái CANCELLED và không thể gửi duyệt nữa."),
+                confirmUnsaved: false,
+                signal,
+                bodyNode: el("p", { style: "margin:0" }, "Phiếu sẽ chuyển sang trạng thái Đã hủy và không thể gửi xét duyệt nữa."),
                 onConfirm: async ({ close }) => {
                   await api.cancelDonation(form.id, { signal });
                   close();
@@ -373,16 +402,16 @@ function renderDonorDonationDetail({ formId, signal }) {
               clear(bannerBox);
               try {
                 const updated = await api.submitDonation(form.id, { signal });
-                bannerBox.appendChild(createAlert("success", null, `Đã thử gửi lại. Trạng thái: ${updated.status}`));
+                bannerBox.appendChild(createAlert("success", null, `Đã gửi lại. Trạng thái: ${getStatusLabel("donor_form", updated.status)}.`));
                 await reload();
               } catch (err) {
-                bannerBox.appendChild(createAlert("warning", "Chưa thể gửi lại", err?.message || "Tiến trình AI đang chạy."));
+                bannerBox.appendChild(createAlert("warning", "Chưa thể gửi lại", formatApiErrorVi(err, "Tiến trình kiểm tra đang chạy.")));
               } finally {
                 retryBtn.disabled = false;
               }
             },
           },
-          "Thử gửi lại (nếu AI gián đoạn)",
+          "Thử gửi lại",
         );
         actionButtons.push(retryBtn);
       }
@@ -396,7 +425,7 @@ function renderDonorDonationDetail({ formId, signal }) {
           el(
             "div",
             { className: "inline-row" },
-            el("h2", { style: "margin:0" }, `Phiếu #${form.id} · Revision ${form.revision}`),
+            el("h2", { style: "margin:0" }, `Phiếu #${form.id} · Phiên bản ${form.revision}`),
             renderStatusBadge("donor_form", form.status),
           ),
           el("div", { className: "inline-row" }, actionButtons),
@@ -410,19 +439,20 @@ function renderDonorDonationDetail({ formId, signal }) {
           ? createAlert(
               "info",
               "Hướng dẫn tải ảnh minh chứng",
-              "Mỗi dòng vật phẩm cần 1–3 ảnh thật (JPEG/PNG/WebP, tối đa 5 MB/ảnh) thuộc revision hiện tại. Không chụp khuôn mặt hoặc giấy tờ tùy thân.",
+              "Mỗi vật phẩm cần 1–3 ảnh thật (JPG, PNG hoặc WebP, tối đa 5 MB/ảnh) cho phiên bản hiện tại. Không chụp khuôn mặt hoặc giấy tờ cá nhân.",
             )
           : null,
       );
 
       detailHost.appendChild(headerCard);
+      detailHost.appendChild(createOwnerIntakeSection({ formId: form.id, signal }));
 
       for (const line of form.lines || []) {
         const gallery = el("div", { className: "image-grid" });
         const imgIds = Array.isArray(line.image_ids) ? line.image_ids : [];
 
         if (imgIds.length === 0) {
-          gallery.appendChild(el("p", { className: "small muted", style: "margin:0" }, "Chưa có ảnh minh chứng cho revision hiện tại."));
+          gallery.appendChild(el("p", { className: "small muted", style: "margin:0" }, "Chưa có ảnh minh chứng cho phiên bản hiện tại."));
         } else {
           for (const imgId of imgIds) {
             const thumbCard = el(
@@ -438,37 +468,40 @@ function renderDonorDonationDetail({ formId, signal }) {
                 const url = URL.createObjectURL(blob);
                 activeBlobUrls.push(url);
                 clear(thumbCard);
-                const imgEl = el("img", { src: url, alt: `Ảnh minh chứng #${imgId} dòng ${line.line_order}` });
+                const imgEl = el("img", { src: url, alt: `Ảnh minh chứng #${imgId} vật phẩm số ${line.line_order}` });
                 imgEl.addEventListener("load", () => URL.revokeObjectURL(url), { once: true });
                 imgEl.addEventListener("error", () => URL.revokeObjectURL(url), { once: true });
                 thumbCard.appendChild(imgEl);
-                thumbCard.appendChild(el("div", { className: "small muted", style: "margin-top: 4px;" }, `Ảnh #${imgId} · rev ${form.revision}`));
+                thumbCard.appendChild(el("div", { className: "small muted", style: "margin-top: 4px;" }, `Ảnh #${imgId} · Phiên bản ${form.revision}`));
               })
               .catch((err) => {
                 if (err instanceof ApiError && err.code === "ABORTED") return;
                 clear(thumbCard);
-                thumbCard.appendChild(el("div", { className: "small field-error" }, `Lỗi tải ảnh #${imgId}: ${err?.message || "HTTP error"}`));
+                thumbCard.appendChild(el("div", { className: "small field-error" }, `Không tải được ảnh #${imgId}: ${formatApiErrorVi(err)}`));
               });
           }
         }
 
         let uploadBox = null;
         if (isEditable) {
-          const fileInput = el("input", {
-            type: "file",
-            accept: "image/jpeg,image/png,image/webp",
-            className: "input input-sm",
-            "aria-label": `Chọn ảnh cho dòng ${line.line_order}`,
+          const picker = createViFilePicker({
+            id: `donor-img-${form.id}-${line.id}`,
+            buttonText: "Chọn ảnh từ máy",
+            emptyText: "Chưa chọn ảnh nào (JPG, PNG, WebP · tối đa 5 MB)",
+            ariaLabel: `Chọn ảnh minh chứng cho vật phẩm số ${line.line_order}`,
           });
+          activeFilePickers.push(picker);
+
           const consentCheck = el("input", { type: "checkbox" });
           const uploadBtn = el("button", { type: "button", className: "btn btn-outline-brand btn-sm" }, "Tải ảnh lên");
           const uploadStatus = el("div", { className: "small" });
 
           uploadBtn.addEventListener("click", async () => {
             uploadStatus.textContent = "";
-            if (!fileInput.files || !fileInput.files[0]) {
+            const chosenFile = picker.getFile();
+            if (!chosenFile) {
               uploadStatus.className = "small field-error";
-              uploadStatus.textContent = "Vui lòng chọn tệp ảnh (JPEG, PNG hoặc WebP).";
+              uploadStatus.textContent = "Vui lòng chọn một tệp ảnh (JPG, PNG hoặc WebP) trước khi tải lên.";
               return;
             }
             if (!consentCheck.checked) {
@@ -483,17 +516,17 @@ function renderDonorDonationDetail({ formId, signal }) {
               await api.uploadDonationImage(
                 form.id,
                 line.id,
-                fileInput.files[0],
+                chosenFile,
                 { consent: true, expectedRevision: form.revision },
                 { signal },
               );
               clear(bannerBox);
-              bannerBox.appendChild(createAlert("success", null, `Đã tải ảnh lên cho dòng #${line.line_order}.`));
+              bannerBox.appendChild(createAlert("success", null, `Đã tải ảnh lên cho vật phẩm số ${line.line_order}.`));
               await reload();
             } catch (err) {
               if (err instanceof ApiError && err.code === "ABORTED") return;
               uploadStatus.className = "small field-error";
-              uploadStatus.textContent = err?.message || "Không tải ảnh lên được.";
+              uploadStatus.textContent = formatApiErrorVi(err, "Không tải ảnh lên được.");
             } finally {
               uploadBtn.disabled = false;
               uploadBtn.textContent = "Tải ảnh lên";
@@ -503,19 +536,20 @@ function renderDonorDonationDetail({ formId, signal }) {
           uploadBox = el(
             "div",
             { className: "sub-card stack", style: "margin-top: 12px;" },
-            el("strong", { className: "small" }, `Tải ảnh minh chứng cho dòng #${line.line_order} (tối đa 3 ảnh/dòng)`),
+            el("strong", { className: "small" }, `Tải ảnh minh chứng cho vật phẩm số ${line.line_order} (tối đa 3 ảnh)`),
             el(
               "label",
               { className: "checkbox-row" },
               consentCheck,
-              el("span", {}, "Tôi đồng ý gửi ảnh này để AI hỗ trợ đánh giá và Quản trị viên xét duyệt (ảnh không chứa khuôn mặt hoặc giấy tờ cá nhân)."),
+              el("span", {}, "Tôi đồng ý gửi ảnh này để hỗ trợ kiểm tra tự động và Quản trị viên xét duyệt (ảnh không chứa khuôn mặt hoặc giấy tờ cá nhân)."),
             ),
-            el("div", { className: "inline-row" }, fileInput, uploadBtn),
+            picker.root,
+            el("div", { className: "inline-row" }, uploadBtn),
             uploadStatus,
           );
         }
 
-        const attrsEntries = Object.entries(line.attributes || {});
+        const formattedAttrs = formatAttributesVi(line.attributes, { emptyText: "" });
         detailHost.appendChild(
           el(
             "section",
@@ -523,22 +557,18 @@ function renderDonorDonationDetail({ formId, signal }) {
             el(
               "div",
               { className: "inline-between" },
-              el("h3", { style: "margin:0" }, `Dòng #${line.line_order}: ${line.item_type_id} (${line.subtype})`),
+              el("h3", { style: "margin:0" }, `Vật phẩm số ${line.line_order}: ${tItemWithSubtype(line.item_type_id, line.subtype)}`),
               renderStatusBadge("condition", line.condition),
             ),
             el(
               "p",
               { style: "margin:0" },
-              `Số lượng khai báo: ${formatNumberVN(line.quantity)} · Số lượng đã được duyệt nhập kho: `,
+              `Số lượng khai báo: ${formatNumberVN(line.quantity)} · Số lượng đã duyệt nhập kho: `,
               el("strong", {}, formatNumberVN(line.approved_quantity)),
               line.expiry_date ? ` · Hạn sử dụng: ${line.expiry_date}` : "",
             ),
-            attrsEntries.length
-              ? el(
-                  "p",
-                  { className: "small muted", style: "margin:0" },
-                  `Thuộc tính: ${attrsEntries.map(([k, v]) => `${k}=${v}`).join(", ")}`,
-                )
+            formattedAttrs
+              ? el("p", { className: "small muted", style: "margin:0" }, `Chi tiết: ${formattedAttrs}`)
               : null,
             gallery,
             uploadBox,
@@ -548,7 +578,7 @@ function renderDonorDonationDetail({ formId, signal }) {
     } catch (err) {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(detailHost);
-      detailHost.appendChild(createAlert("danger", "Không tải được chi tiết phiếu", err?.message || "Lỗi kết nối."));
+      detailHost.appendChild(createAlert("danger", "Không tải được chi tiết phiếu", formatApiErrorVi(err)));
     }
   }
 
@@ -559,7 +589,7 @@ function renderDonorDonationDetail({ formId, signal }) {
     { className: "stack" },
     pageHeader(
       `Chi tiết phiếu quyên góp #${formId}`,
-      "Quản lý ảnh minh chứng theo revision hiện tại và gửi xét duyệt.",
+      "Quản lý ảnh minh chứng theo phiên bản hiện tại và gửi xét duyệt.",
       [el("a", { className: "btn btn-secondary", href: "#/donor/donations" }, "← Danh sách phiếu")],
     ),
     bannerBox,
@@ -578,12 +608,11 @@ function renderDonorDonationsList({ signal }) {
       const forms = Array.isArray(items) ? items : [];
       if (forms.length === 0) {
         listHost.appendChild(
-          el(
-            "div",
-            { className: "empty-state" },
-            el("p", { style: "margin-bottom: 12px;" }, "Bạn chưa có phiếu quyên góp nào."),
-            el("a", { className: "btn btn-primary", href: "#/donor/donations/new" }, "+ Tạo phiếu quyên góp"),
-          ),
+          createEmptyState({
+            title: "Bạn chưa có phiếu quyên góp nào",
+            description: "Hãy tạo phiếu mới để gửi những món đồ còn dùng tốt đến người đang cần nhé.",
+            actionNode: el("a", { className: "btn btn-primary", href: "#/donor/donations/new" }, "+ Tạo phiếu quyên góp"),
+          }),
         );
         return;
       }
@@ -593,12 +622,15 @@ function renderDonorDonationsList({ signal }) {
         {},
         forms.map((f) => {
           const summary = (f.lines || [])
-            .map((l) => `${l.item_type_id} (${l.subtype}) ×${l.quantity}${l.approved_quantity ? ` [duyệt: ${l.approved_quantity}]` : ""}`)
+            .map(
+              (l) =>
+                `${tItemWithSubtype(l.item_type_id, l.subtype)} ×${l.quantity}${l.approved_quantity ? ` (đã duyệt: ${l.approved_quantity})` : ""}`,
+            )
             .join("; ");
           return el(
             "tr",
             {},
-            el("td", {}, el("strong", {}, `#${f.id}`), el("div", { className: "small muted" }, `Rev ${f.revision}`)),
+            el("td", {}, el("strong", {}, `#${f.id}`), el("div", { className: "small muted" }, `Phiên bản ${f.revision}`)),
             el("td", {}, renderStatusBadge("donor_form", f.status)),
             el("td", {}, summary || "—"),
             el("td", {}, formatDateTimeVN(f.updated_at)),
@@ -629,7 +661,7 @@ function renderDonorDonationsList({ signal }) {
             el(
               "thead",
               {},
-              el("tr", {}, el("th", {}, "Mã"), el("th", {}, "Trạng thái"), el("th", {}, "Các dòng vật phẩm"), el("th", {}, "Cập nhật"), el("th", {}, "Thao tác"))),
+              el("tr", {}, el("th", {}, "Mã"), el("th", {}, "Trạng thái"), el("th", {}, "Các vật phẩm"), el("th", {}, "Cập nhật"), el("th", {}, "Thao tác"))),
             tbody,
           ),
         ),
@@ -638,7 +670,7 @@ function renderDonorDonationsList({ signal }) {
     .catch((err) => {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(listHost);
-      listHost.appendChild(createAlert("danger", "Không tải được danh sách phiếu", err?.message || "Lỗi kết nối."));
+      listHost.appendChild(createAlert("danger", "Không tải được danh sách phiếu", formatApiErrorVi(err)));
     });
 
   return el(
@@ -665,7 +697,10 @@ function renderDonorResults({ user, signal }) {
       const list = Array.isArray(rows) ? rows : [];
       if (list.length === 0) {
         listHost.appendChild(
-          el("div", { className: "empty-state" }, "Chưa có cam kết phân bổ nào từ các lô quyên góp của bạn."),
+          createEmptyState({
+            title: "Chưa có lượt phân bổ nào",
+            description: "Khi các món đồ đã duyệt của bạn được ghép nối trong đợt phân bổ, thông tin sẽ hiện tại đây.",
+          }),
         );
         return;
       }
@@ -675,6 +710,7 @@ function renderDonorResults({ user, signal }) {
         {},
         list.map((r) => {
           const derived = deriveCommitmentStatus(r);
+          const itemLabel = tItem(r.item_type_id);
           const scopeKey = `u${user?.id ?? "anon"}:donor-ready-${r.commitment_id}`;
           const pendingIntent = getHandoverIntent(scopeKey);
           const hasUncertain = Boolean(pendingIntent?.uncertain);
@@ -698,8 +734,8 @@ function renderDonorResults({ user, signal }) {
                     disabled: isReplay,
                   });
                   createModal({
-                    title: `Xác nhận sẵn sàng giao cam kết #${r.commitment_id}`,
-                    confirmLabel: isReplay ? "Đối soát / Thử lại đúng yêu cầu cũ" : `Báo sẵn sàng (${r.reserved_quantity} đơn vị)`,
+                    title: `Xác nhận sẵn sàng trao — Cam kết #${r.commitment_id}`,
+                    confirmLabel: isReplay ? "Đối soát / Thử lại yêu cầu cũ" : `Báo sẵn sàng (${r.reserved_quantity})`,
                     signal,
                     bodyNode: el(
                       "div",
@@ -708,15 +744,15 @@ function renderDonorResults({ user, signal }) {
                         ? createAlert(
                             "warning",
                             "Yêu cầu báo sẵn sàng trước chưa rõ kết quả",
-                            `Hệ thống khóa cố định số lượng gốc (${existingIntent.payload.quantity}) và event_key cũ để tránh ghi nhận trùng. Bấm xác nhận để gửi lại đúng yêu cầu cũ.`,
+                            `Hệ thống khóa cố định số lượng gốc (${existingIntent.payload.quantity}) để tránh ghi nhận trùng. Bấm xác nhận để đối soát lại đúng yêu cầu cũ.`,
                           )
                         : null,
                       el(
                         "p",
                         { style: "margin:0" },
-                        `Xác nhận trực tuyến đã chuẩn bị sẵn sàng ${formatNumberVN(isReplay ? existingIntent.payload.quantity : r.reserved_quantity)} đơn vị ${r.item_type_id} cho cam kết #${r.commitment_id}.`,
+                        `Xác nhận trực tuyến đã chuẩn bị sẵn sàng ${formatNumberVN(isReplay ? existingIntent.payload.quantity : r.reserved_quantity)} ${itemLabel} cho cam kết #${r.commitment_id}.`,
                       ),
-                      el("div", { className: "field" }, el("label", { className: "field-label" }, "Ghi chú"), reasonInput),
+                      el("div", { className: "field" }, el("label", { className: "field-label" }, "Ghi chú chuẩn bị"), reasonInput),
                     ),
                     onConfirm: async ({ close, lockModalForReplay }) => {
                       const { intent, wasAlreadyUncertain } = prepareDurableHandoverIntent(scopeKey, {
@@ -739,14 +775,14 @@ function renderDonorResults({ user, signal }) {
                       } catch (err) {
                         if (shouldRetainUncertainIntent(err, wasAlreadyUncertain)) {
                           reasonInput.value = intent.payload.reason || "";
-                          lockModalForReplay("Đối soát / Thử lại đúng yêu cầu cũ");
+                          lockModalForReplay("Đối soát / Thử lại yêu cầu cũ");
                         } else {
                           clearHandoverIntent(scopeKey);
                         }
                         throw err;
                       }
                       clear(bannerBox);
-                      bannerBox.appendChild(createAlert("success", null, `Đã xác nhận sẵn sàng (${intent.payload.quantity} đơn vị) cho cam kết #${r.commitment_id}.`));
+                      bannerBox.appendChild(createAlert("success", null, `Đã xác nhận sẵn sàng (${intent.payload.quantity} ${itemLabel}) cho cam kết #${r.commitment_id}.`));
                       await loadResults();
                     },
                   });
@@ -756,7 +792,7 @@ function renderDonorResults({ user, signal }) {
             );
             actionCell.appendChild(btn);
           } else if (Number(r.reserved_quantity || 0) === 0) {
-            actionCell.textContent = "Đã kết thúc";
+            actionCell.textContent = "Đã hoàn tất";
           } else {
             actionCell.textContent = `Đã báo sẵn sàng (${formatDateTimeVN(r.ready_at)})`;
           }
@@ -764,12 +800,12 @@ function renderDonorResults({ user, signal }) {
           return el(
             "tr",
             {},
-            el("td", {}, el("strong", {}, `#${r.commitment_id}`), el("div", { className: "small muted" }, `Run #${r.run_id} · Lô #${r.lot_id}`)),
-            el("td", { className: "mono" }, r.item_type_id),
+            el("td", {}, el("strong", {}, `#${r.commitment_id}`), el("div", { className: "small muted" }, `Đợt #${r.run_id} · Lô #${r.lot_id}`)),
+            el("td", {}, el("strong", {}, itemLabel)),
             el(
               "td",
               { className: "tabular-nums" },
-              `Chốt: ${r.quantity} · Nhận: ${r.received_quantity} · Hủy: ${r.cancelled_quantity} · Giữ: ${r.reserved_quantity}`,
+              `Đã ghép: ${r.quantity} · Đã nhận: ${r.received_quantity} · Đã hủy: ${r.cancelled_quantity} · Đang giữ: ${r.reserved_quantity}`,
             ),
             el("td", {}, renderStatusBadge("commitment_derived", derived)),
             actionCell,
@@ -784,11 +820,11 @@ function renderDonorResults({ user, signal }) {
           el(
             "table",
             { className: "data-table" },
-            el("caption", {}, `Các cam kết phân bổ từ nguồn cung của bạn (${formatNumberVN(list.length)} mục)`),
+            el("caption", {}, `Các lượt phân bổ từ vật phẩm của bạn (${formatNumberVN(list.length)} mục)`),
             el(
               "thead",
               {},
-              el("tr", {}, el("th", {}, "Cam kết"), el("th", {}, "Vật phẩm"), el("th", {}, "Số lượng"), el("th", {}, "Trạng thái trực tuyến"), el("th", {}, "Thao tác"))),
+              el("tr", {}, el("th", {}, "Cam kết"), el("th", {}, "Vật phẩm"), el("th", {}, "Tiến độ số lượng"), el("th", {}, "Trạng thái"), el("th", {}, "Thao tác"))),
             tbody,
           ),
         ),
@@ -796,7 +832,7 @@ function renderDonorResults({ user, signal }) {
     } catch (err) {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(listHost);
-      listHost.appendChild(createAlert("danger", "Không tải được kết quả", err?.message || "Lỗi kết nối."));
+      listHost.appendChild(createAlert("danger", "Không tải được kết quả", formatApiErrorVi(err)));
     }
   }
 
@@ -806,8 +842,8 @@ function renderDonorResults({ user, signal }) {
     "div",
     { className: "stack" },
     pageHeader(
-      "Kết quả phân bổ & Xác nhận sẵn sàng (Donor)",
-      "Hệ thống bảo mật thông tin định danh của người nhận. Khi đã chuẩn bị xong toàn bộ phần đang giữ, bạn bấm Báo sẵn sàng để người nhận xác nhận tiếp nhận.",
+      "Kết quả phân bổ & Xác nhận sẵn sàng",
+      "Hệ thống bảo mật thông tin định danh của người nhận. Khi đã chuẩn bị xong phần đang giữ, bạn bấm Báo sẵn sàng để người nhận xác nhận tiếp nhận.",
     ),
     bannerBox,
     listHost,
@@ -829,5 +865,7 @@ export function renderDonorView(route, { user, signal }) {
   }
   if (route === "donations") return renderDonorDonationsList({ signal });
   if (route === "results") return renderDonorResults({ user, signal });
-  return el("section", { className: "card" }, el("h1", {}, "Không tìm thấy trang (404)"), el("p", { className: "muted" }, "Đường dẫn Donor không hợp lệ."));
+  if (route === "notices") return renderNoticesView({ signal });
+  if (route === "reasons") return renderOwnerReasonsView({ signal });
+  return el("section", { className: "card" }, el("h1", {}, "Không tìm thấy trang"), el("p", { className: "muted" }, "Đường dẫn không hợp lệ."));
 }
