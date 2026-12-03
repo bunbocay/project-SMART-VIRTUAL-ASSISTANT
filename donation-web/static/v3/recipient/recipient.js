@@ -2,6 +2,7 @@ const TOKEN_KEY = 'f6u_v3_token';
 let catalogItems = [];
 let requestSafetyYes = new Set();
 let presentationData = null;
+let presentationStatus = 0;
 
 const getToken = () => sessionStorage.getItem(TOKEN_KEY) || '';
 const setToken = (t) => (t ? sessionStorage.setItem(TOKEN_KEY, t) : sessionStorage.removeItem(TOKEN_KEY));
@@ -46,8 +47,10 @@ async function loadCatalog() {
 async function loadPresentation() {
   try {
     presentationData = await api('/api/v3/phase2/catalog/presentation');
-  } catch {
+    presentationStatus = 200;
+  } catch (err) {
     presentationData = null;
+    presentationStatus = err?.status ?? 503;
   }
 }
 
@@ -445,14 +448,39 @@ document.getElementById('request-form').addEventListener('submit', async (e) => 
 });
 
 
+let pendingAiOpKey = null;
+let pendingAiOpText = null;
+document.getElementById('ai-request-text').addEventListener('input', () => {
+  if (document.getElementById('ai-request-text').value.trim() !== pendingAiOpText) {
+    pendingAiOpKey = null;
+    pendingAiOpText = null;
+  }
+});
+
 document.getElementById('parse-request-btn').addEventListener('click', async () => {
   const btn=document.getElementById('parse-request-btn'), msg=document.getElementById('ai-request-msg');
   const text=document.getElementById('ai-request-text').value.trim();
   if(!text || !getToken()) {msg.textContent='Nhập mô tả và đăng nhập Recipient trước.';return;}
+  const usePhase2Ai = Boolean(
+    presentationData?.policy_status === 'APPROVED' ||
+    (presentationStatus !== 404 && presentationStatus !== 0) ||
+    window.__F6U_PHASE2_ACTIVE__ === true
+  );
+  if (usePhase2Ai && (!pendingAiOpKey || pendingAiOpText !== text)) {
+    pendingAiOpKey = (window.crypto?.randomUUID ? `op-rec-${window.crypto.randomUUID().slice(0, 20)}` : `op-rec-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    pendingAiOpText = text;
+  }
   btn.disabled=true;
   try {
-    const data=await api('/api/v3/ai/parse',{method:'POST',body:JSON.stringify({mode:'request',text})});
-    msg.textContent=`${data.status}: ${data.message} ${data.missing_fields.join(', ')}`;
+    const raw = usePhase2Ai
+      ? await api('/api/v3/phase2/ai/parse',{method:'POST',body:JSON.stringify({mode:'request',text,operation_key:pendingAiOpKey})})
+      : await api('/api/v3/ai/parse',{method:'POST',body:JSON.stringify({mode:'request',text})});
+    const data = usePhase2Ai && raw?.result ? raw.result : raw;
+    if (usePhase2Ai && ['SUCCEEDED', 'FAILED', 'LIMITED', 'OFFLINE'].includes(raw?.usage_status)) {
+      pendingAiOpKey = null;
+      pendingAiOpText = null;
+    }
+    msg.textContent=`${data.status}: ${data.message} ${(data.missing_fields || []).join(', ')}`;
     if(data.status!=='READY') return;
     if(!window.confirm('Dùng bản nháp AI để thay nội dung form hiện tại? Chưa lưu hoặc gửi duyệt.')) return;
     await loadCatalog();
