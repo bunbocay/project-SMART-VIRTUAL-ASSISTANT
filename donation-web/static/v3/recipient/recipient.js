@@ -1,6 +1,7 @@
 const TOKEN_KEY = 'f6u_v3_token';
 let catalogItems = [];
 let requestSafetyYes = new Set();
+let presentationData = null;
 
 const getToken = () => sessionStorage.getItem(TOKEN_KEY) || '';
 const setToken = (t) => (t ? sessionStorage.setItem(TOKEN_KEY, t) : sessionStorage.removeItem(TOKEN_KEY));
@@ -42,6 +43,14 @@ async function loadCatalog() {
   requestSafetyYes = new Set(res.request_safety_yes || []);
 }
 
+async function loadPresentation() {
+  try {
+    presentationData = await api('/api/v3/phase2/catalog/presentation');
+  } catch {
+    presentationData = null;
+  }
+}
+
 function populateSubtypes(itemSelect, subtypeSelect, selectedSubtype = '') {
   const item = catalogItems.find((x) => x.id === itemSelect.value);
   const any = node("option", "Bất kỳ subtype (null)"); any.value=""; subtypeSelect.replaceChildren(any);
@@ -56,22 +65,25 @@ function populateSubtypes(itemSelect, subtypeSelect, selectedSubtype = '') {
   }
 }
 
-const CLOTHING_AGE_ITEMS = new Set(['T_SHIRT', 'SHIRT', 'JACKET', 'TROUSERS', 'SHORTS', 'SKIRT']);
-const BACKPACK_SIZE_MAX = { SMALL: 19, MEDIUM: 35, LARGE: 100 };
-
 function getForbiddenKeys(itemTypeId, subtype, attrsContainer) {
   const forbidden = new Set();
   if (itemTypeId === 'BACKPACK') {
     const lap = attrsContainer.querySelector('[data-attr-key="laptop_compartment"]');
     if (lap && lap.value === 'NO') forbidden.add('max_laptop_inches');
   }
-  if (CLOTHING_AGE_ITEMS.has(itemTypeId)) {
-    const age = attrsContainer.querySelector('[data-attr-key="age_group"]');
-    if (age && age.value === 'ADULT') forbidden.add('child_height_cm');
-    else if (age && age.value === 'CHILD') forbidden.add('size');
-  }
-  if (itemTypeId === 'PENCIL' && subtype === 'WOOD') {
-    forbidden.add('lead_size_mm');
+  if (presentationData?.policy_status === 'APPROVED' && Array.isArray(presentationData.conditional_rules)) {
+    for (const rule of presentationData.conditional_rules) {
+      if (rule.status === 'BLOCKED_POLICY') continue;
+      if (Array.isArray(rule.modes) && !rule.modes.includes('request')) continue;
+      if (Array.isArray(rule.item_type_ids) && !rule.item_type_ids.includes(itemTypeId)) continue;
+      const w = rule.when || {};
+      if (w.subtype && subtype !== w.subtype) continue;
+      if (w.field) {
+        const el = attrsContainer.querySelector(`[data-attr-key="${w.field}"]`);
+        if (!el || el.value !== w.eq) continue;
+      }
+      for (const k of rule.assert?.forbid_non_null || []) forbidden.add(k);
+    }
   }
   return forbidden;
 }
@@ -87,11 +99,26 @@ function syncStandaloneConditionals(itemTypeId, subtypeSelect, attrsContainer, c
       return false;
     }
   }
+  attrsContainer.querySelectorAll('.attr-conflict-warn').forEach((n) => n.remove());
   for (const inp of attrsContainer.querySelectorAll('[data-attr-key]')) {
-    const hide = forbidden.has(inp.dataset.attrKey);
-    inp.disabled = hide;
-    if (hide) inp.value = '';
-    if (inp.parentElement) inp.parentElement.hidden = hide;
+    const isForbidden = forbidden.has(inp.dataset.attrKey);
+    const hasVal = inp.value.trim() !== '';
+    if (isForbidden && !confirmClear && hasVal) {
+      inp.disabled = false;
+      if (inp.parentElement) inp.parentElement.hidden = false;
+      const warn = node('span', `Trường ${inp.dataset.attrKey} xung đột với lựa chọn hiện tại — hãy kiểm tra trước khi lưu. `, 'muted attr-conflict-warn');
+      const clr = actionButton('Xóa giá trị cũ', 'secondary');
+      clr.addEventListener('click', () => {
+        inp.value = '';
+        syncStandaloneConditionals(itemTypeId, subtypeSelect, attrsContainer, null, false);
+      });
+      warn.append(clr);
+      attrsContainer.appendChild(warn);
+      continue;
+    }
+    inp.disabled = isForbidden;
+    if (isForbidden) inp.value = '';
+    if (inp.parentElement) inp.parentElement.hidden = isForbidden;
   }
   if (controllingEl) controllingEl.dataset.prevValue = controllingEl.value;
   return true;
@@ -225,10 +252,11 @@ function collectPayload() {
     }
     const itemTypeId = card.querySelector('.item-type').value;
     const subtypeVal = card.querySelector('.subtype').value;
-    if (itemTypeId === 'BACKPACK' && requirements.size && requirements.capacity_l !== undefined) {
-      const maxL = BACKPACK_SIZE_MAX[requirements.size];
-      if (maxL && requirements.capacity_l > maxL) {
-        throw new Error(`Dung tích tối thiểu ${requirements.capacity_l}L vượt quá ngưỡng của balo cỡ ${requirements.size} (tối đa ${maxL}L).`);
+    const ranges = presentationData?.policy_status === 'APPROVED' ? presentationData?.backpack_capacity_size_ranges : null;
+    if (itemTypeId === 'BACKPACK' && ranges && requirements.size && requirements.capacity_l !== undefined) {
+      const r = ranges[requirements.size];
+      if (r && r.max_l != null && requirements.capacity_l > r.max_l) {
+        throw new Error(`Dung tích tối thiểu ${requirements.capacity_l}L vượt quá khoảng cho balo cỡ ${requirements.size} (tối đa ${r.max_l}L).`);
       }
     }
     return {
@@ -438,7 +466,7 @@ document.getElementById('parse-request-btn').addEventListener('click', async () 
 
 (async function init() {
   try {
-    await loadCatalog(); resetForm(); await syncAuth();
+    await Promise.all([loadCatalog(), loadPresentation()]); resetForm(); await syncAuth();
     await Promise.all([refreshTokens(), refreshRequests()]);
   } catch(err) { document.getElementById("form-msg").textContent = err.message; }
 })();
