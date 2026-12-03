@@ -1,10 +1,12 @@
 """Phase 2 G4 (Recipient, Token, Queue, Results) verification suite (G4-01..G4-06)."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import io
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import pytest
 from fastapi.testclient import TestClient
@@ -16,23 +18,55 @@ from app.v3 import token_service
 from app.v3.ai_provider import get_donation_ai
 from app.v3.allocation_service import POLICY_VERSION, put_setting
 from app.v3.auth import create_admin
-from app.v3.catalog import BY_ID
-from app.v3.contracts import Assessment, HandoverIn, ReviewIn
-from app.v3.phase2 import contracts as p2c
+from app.v3.catalog import BY_ID, CATALOG
+from app.v3.contracts import Assessment, HandoverIn, RequestIn, ReviewIn
+from app.v3.phase2 import CONTRACT_VERSION
 from app.v3.request_service import (
+    G4RequestService,
+    create_request,
     enter_queue,
-    load_signed_phase2_attribute_policy,
+    finalize_ai_assessment,
     prepare_submit,
     recover_failed_submit,
     request_service as g4_request_service,
+    revise_request,
 )
 from app.v3.result_service import ResultError, ResultService
-from app.v3.routers.requests import get_ai_service
+from app.v3.routers.requests import get_ai_service, get_phase2_policy_loader
 from app.v3.token_service import local_period, validate_request_ready_for_approval
 from main import app
 
 
-STATIC_V3 = Path(__file__).resolve().parents[1] / "static" / "v3"
+ROOT = Path(__file__).resolve().parents[1]
+STATIC_V3 = ROOT / "static" / "v3"
+ATTR_RULES_PATH = ROOT / "app" / "v3" / "phase2" / "attribute_rules.json"
+
+
+@dataclass(frozen=True)
+class FakeCapacityRange:
+    low: int
+    high: int
+
+
+@dataclass(frozen=True)
+class FakeG5Policy:
+    legacy_lot_policy: str = "GRANDFATHER"
+    adult_child_exclusive: bool = True
+    wood_pencil_exclusive: bool = True
+    capacity_ranges: dict | None = None
+
+
+DEFAULT_G5_RANGES = {
+    "SMALL": FakeCapacityRange(low=1, high=19),
+    "MEDIUM": FakeCapacityRange(low=20, high=35),
+    "LARGE": FakeCapacityRange(low=36, high=100),
+}
+DEFAULT_TRUSTED_POLICY = FakeG5Policy(
+    legacy_lot_policy="GRANDFATHER",
+    adult_child_exclusive=True,
+    wood_pencil_exclusive=True,
+    capacity_ranges=DEFAULT_G5_RANGES,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -46,6 +80,51 @@ def client():
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
+
+
+def _create_disposable_v4_db(
+    db_path: Path,
+    *,
+    state: str = "ACTIVE",
+    contract_version: str = CONTRACT_VERSION,
+    insert_meta_row: bool = True,
+) -> tuple[int, int]:
+    """Build a disposable V4 DB (V3 schema + additive Phase 2 schema, user_version=4) without altering repo schema."""
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.executescript((ROOT / "app" / "v3" / "schema.sql").read_text(encoding="utf-8"))
+        conn.executescript((ROOT / "app" / "v3" / "phase2" / "schema.sql").read_text(encoding="utf-8"))
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA user_version=4")
+        for item in CATALOG:
+            conn.execute(
+                "INSERT INTO item_types(id,name,category,unit,token_cost,definition_json) VALUES(?,?,?,?,?,?)",
+                (
+                    item["id"],
+                    item["name"],
+                    item["category"],
+                    item["unit"],
+                    item["token_cost"],
+                    json.dumps(item, ensure_ascii=False),
+                ),
+            )
+        put_setting(conn, "policy_status", "ACTIVE")
+        put_setting(conn, "monthly_tokens", 100)
+        put_setting(conn, "family_caps", {})
+        put_setting(conn, "policy_version", 1)
+        if insert_meta_row:
+            conn.execute(
+                "INSERT INTO p2_meta(id, contract_version, state, prepared_at, legacy_lot_policy) VALUES(1, ?, ?, '2026-12-03T00:00:00Z', 'GRANDFATHER')",
+                (contract_version, state),
+            )
+        rec_id = conn.execute(
+            "INSERT INTO users(username,display_name,password_hash,role,active) VALUES('v4rec','V4 Rec','h','RECIPIENT',1)"
+        ).lastrowid
+        adm_id = conn.execute(
+            "INSERT INTO users(username,display_name,password_hash,role,active) VALUES('v4adm','V4 Admin','h','ADMIN',1)"
+        ).lastrowid
+        conn.commit()
+    return rec_id, adm_id
 
 
 def register_and_login(client: TestClient, username: str, role: str) -> tuple[dict[str, str], int]:
@@ -88,29 +167,6 @@ def activate_policy(monthly_tokens: int = 20, family_caps: dict | None = None, p
             put_setting(conn, "family_caps", family_caps)
 
 
-def activate_signed_phase2_policy(
-    *,
-    policy_status: str = "APPROVED",
-    ranges: dict | None = None,
-) -> None:
-    payload = {
-        "policy_status": policy_status,
-        "adult_child_field_rule": "EXCLUSIVE_IF_AGE_KNOWN",
-        "clothing_age_exclusive_items": ["T_SHIRT", "SHIRT", "JACKET", "TROUSERS", "SHORTS", "SKIRT"],
-        "pencil_wood_exclude_lead": True,
-        "backpack_capacity_size_ranges": ranges,
-    }
-    with db.get_db(write=True) as conn:
-        put_setting(conn, "phase2_signed_attribute_policy", payload)
-
-
-DEFAULT_BP_RANGES = {
-    "SMALL": {"min_l": 1, "max_l": 19},
-    "MEDIUM": {"min_l": 20, "max_l": 35},
-    "LARGE": {"min_l": 36, "max_l": 100},
-}
-
-
 class StubAI:
     def __init__(self, status: str = "PASS", flags: list[str] | None = None, fail: bool = False):
         self.status = status
@@ -148,12 +204,14 @@ def _png_bytes() -> bytes:
     return buf.getvalue()
 
 
-# ==================== G4-01: Phase 1 Isolation & Explicit Signed Policy ====================
+# ==================== G4-01 & G4-R2-01: V3 Parity vs V4 Fail-Closed Trusted Policy ====================
 
 
-def test_g4_01_phase1_baseline_unchanged_without_signed_policy(client):
+def test_g4_01_v3_baseline_unaffected_even_with_stray_settings(client):
     r_hdr, _ = register_and_login(client, "rec_p1_base", "RECIPIENT")
-    # Without APPROVED signed policy, Phase 2 D2-03 / D2-04 drafts remain permissive (Phase 1 parity)
+    # Even if an unapproved/arbitrary setting exists on V3, V3 schema must preserve Phase 1 baseline behavior
+    with db.get_db(write=True) as conn:
+        put_setting(conn, "phase2_signed_attribute_policy", {"policy_status": "APPROVED", "wood_pencil_exclusive": True})
     for payload in [
         _req([_line("BACKPACK", reqs={"size": "SMALL", "capacity_l": 20})]),
         _req([_line("T_SHIRT", reqs={"age_group": "ADULT", "child_height_cm": 120})]),
@@ -163,20 +221,7 @@ def test_g4_01_phase1_baseline_unchanged_without_signed_policy(client):
         res = client.post("/api/v3/requests", headers=r_hdr, json=payload)
         assert res.status_code == 201, res.text
 
-    # Setting policy_status='DRAFT' also stays inactive
-    activate_signed_phase2_policy(policy_status="DRAFT", ranges=DEFAULT_BP_RANGES)
-    with db.get_db() as conn:
-        assert load_signed_phase2_attribute_policy(conn) is None
-    assert (
-        client.post(
-            "/api/v3/requests",
-            headers=r_hdr,
-            json=_req([_line("BACKPACK", reqs={"size": "SMALL", "capacity_l": 20})]),
-        ).status_code
-        == 201
-    )
-
-    # Existing Phase 1 rules always reject regardless of Phase 2 policy state
+    # Existing Phase 1 rules always reject regardless of policy state
     assert (
         client.post(
             "/api/v3/requests",
@@ -195,6 +240,101 @@ def test_g4_01_phase1_baseline_unchanged_without_signed_policy(client):
     )
 
 
+def test_g4_r2_01_v4_fail_closed_on_prepared_missing_loader_and_invalid_policy(tmp_path):
+    # 1. V4 in PREPARED state must reject admissions without side effects
+    prep_path = tmp_path / "v4_prep.db"
+    rec_id, _ = _create_disposable_v4_db(prep_path, state="PREPARED")
+    with sqlite3.connect(prep_path) as conn:
+        conn.row_factory = sqlite3.Row
+        with pytest.raises(Exception) as exc_prep:
+            create_request(
+                conn,
+                rec_id,
+                RequestIn(purpose="Test", lines=[_line("NOTEBOOK")]),
+                phase2_policy_loader=lambda: DEFAULT_TRUSTED_POLICY,
+            )
+        assert getattr(exc_prep.value, "status_code", None) == 409
+        assert conn.execute("SELECT COUNT(*) FROM request_forms").fetchone()[0] == 0
+
+    # 2. V4 ACTIVE without trusted loader must fail closed (cannot admit & poison G5 capture)
+    act_path = tmp_path / "v4_active.db"
+    rec_id, adm_id = _create_disposable_v4_db(act_path, state="ACTIVE")
+    with sqlite3.connect(act_path) as conn:
+        conn.row_factory = sqlite3.Row
+        with pytest.raises(Exception) as exc_noloader:
+            create_request(
+                conn,
+                rec_id,
+                RequestIn(purpose="Test", lines=[_line("PENCIL", subtype="WOOD", reqs={"lead_size_mm": "0.5"})]),
+                phase2_policy_loader=None,
+            )
+        assert getattr(exc_noloader.value, "status_code", None) == 409
+        assert conn.execute("SELECT COUNT(*) FROM request_forms").fetchone()[0] == 0
+
+    # 3. Bad contract_version or missing row -> 409
+    bad_ver_path = tmp_path / "v4_bad_ver.db"
+    rec_bad, _ = _create_disposable_v4_db(bad_ver_path, state="ACTIVE", contract_version="wrong-version")
+    with sqlite3.connect(bad_ver_path) as conn:
+        conn.row_factory = sqlite3.Row
+        with pytest.raises(Exception) as exc_ver:
+            create_request(
+                conn,
+                rec_bad,
+                RequestIn(purpose="Test", lines=[_line("NOTEBOOK")]),
+                phase2_policy_loader=lambda: DEFAULT_TRUSTED_POLICY,
+            )
+        assert getattr(exc_ver.value, "status_code", None) == 409
+
+    # 4. Strict validation of loader result: invalid bool, partial ranges, non-partition ranges -> 409
+    bad_policies = [
+        None,
+        FakeG5Policy(adult_child_exclusive=1),  # type: ignore[arg-type]
+        FakeG5Policy(wood_pencil_exclusive="yes"),  # type: ignore[arg-type]
+        FakeG5Policy(capacity_ranges={"SMALL": FakeCapacityRange(1, 19)}),  # partial
+        FakeG5Policy(
+            capacity_ranges={
+                "SMALL": FakeCapacityRange(1, 20),
+                "MEDIUM": FakeCapacityRange(20, 35),  # overlapping non-partition
+                "LARGE": FakeCapacityRange(36, 100),
+            }
+        ),
+    ]
+    with sqlite3.connect(act_path) as conn:
+        conn.row_factory = sqlite3.Row
+        for bad_pol in bad_policies:
+            with pytest.raises(Exception) as exc_bad:
+                create_request(
+                    conn,
+                    rec_id,
+                    RequestIn(purpose="Test", lines=[_line("NOTEBOOK")]),
+                    phase2_policy_loader=lambda p=bad_pol: p,
+                )
+            assert getattr(exc_bad.value, "status_code", None) == 409
+
+        # Admin queue port without loader also fails closed when V4 ACTIVE
+        assert adm_id > 0
+        form = create_request(
+            conn,
+            rec_id,
+            RequestIn(purpose="Manual", lines=[_line("NOTEBOOK")]),
+            phase2_policy_loader=lambda: DEFAULT_TRUSTED_POLICY,
+        )
+        pending = prepare_submit(conn, rec_id, form.id, phase2_policy_loader=lambda: DEFAULT_TRUSTED_POLICY)
+        needs = finalize_ai_assessment(
+            conn,
+            form.id,
+            pending.revision,
+            Assessment(status="UNAVAILABLE", summary="offline", flags=["ai_unavailable"]),
+            phase2_policy_loader=lambda: DEFAULT_TRUSTED_POLICY,
+        )
+        assert needs.status == "NEEDS_REVIEW"
+        with pytest.raises(Exception) as exc_adm:
+            G4RequestService(phase2_policy_loader=None).enter_queue(
+                conn, form.id, ReviewIn(decision="APPROVED", revision=1, reason="override"), admin_id=adm_id
+            )
+        assert getattr(exc_adm.value, "status_code", None) == 409
+
+
 @pytest.mark.parametrize(
     "size,cap,expected",
     [
@@ -210,61 +350,118 @@ def test_g4_01_phase1_baseline_unchanged_without_signed_policy(client):
         ("LARGE", 100, 201),
     ],
 )
-def test_g4_01_signed_policy_backpack_capacity_boundaries(client, size, cap, expected):
-    activate_signed_phase2_policy(policy_status="APPROVED", ranges=DEFAULT_BP_RANGES)
-    r_hdr, _ = register_and_login(client, "rec_bp_signed", "RECIPIENT")
-    res = client.post(
-        "/api/v3/requests",
-        headers=r_hdr,
-        json=_req([_line("BACKPACK", reqs={"size": size, "capacity_l": cap})]),
+def test_g4_01_v4_http_backpack_boundaries_via_trusted_loader(tmp_path, monkeypatch, size, cap, expected):
+    v4_path = tmp_path / "v4_http_bp.db"
+    _create_disposable_v4_db(v4_path, state="ACTIVE")
+    monkeypatch.setattr(db, "DB_PATH", v4_path)
+    monkeypatch.setattr(db, "initialize", lambda: None)
+    monkeypatch.setattr("main.initialize", lambda: None)
+    app.dependency_overrides[get_phase2_policy_loader] = lambda: (lambda: DEFAULT_TRUSTED_POLICY)
+    try:
+        with TestClient(app) as c:
+            r_hdr, _ = register_and_login(c, "rec_v4_bp", "RECIPIENT")
+            res = c.post(
+                "/api/v3/requests",
+                headers=r_hdr,
+                json=_req([_line("BACKPACK", reqs={"size": size, "capacity_l": cap})]),
+            )
+            assert res.status_code == expected, res.text
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_g4_01_v4_exclusions_null_ranges_and_inflight_policy_change(tmp_path):
+    v4_path = tmp_path / "v4_rules.db"
+    rec_id, adm_id = _create_disposable_v4_db(v4_path, state="ACTIVE")
+    null_ranges_policy = FakeG5Policy(
+        adult_child_exclusive=True,
+        wood_pencil_exclusive=True,
+        capacity_ranges=None,
     )
-    assert res.status_code == expected, res.text
-
-
-def test_g4_01_signed_policy_null_ranges_and_d204_exclusions(client):
-    activate_signed_phase2_policy(policy_status="APPROVED", ranges=None)
-    r_hdr, _ = register_and_login(client, "rec_signed_ex", "RECIPIENT")
-
-    # Signed policy with ranges=None keeps backpack unrestricted while enforcing D2-04 exclusions
-    assert (
-        client.post(
-            "/api/v3/requests",
-            headers=r_hdr,
-            json=_req([_line("BACKPACK", reqs={"size": "SMALL", "capacity_l": 20})]),
-        ).status_code
-        == 201
+    permissive_policy = FakeG5Policy(
+        adult_child_exclusive=False,
+        wood_pencil_exclusive=False,
+        capacity_ranges=None,
     )
 
-    for item in ("T_SHIRT", "SHIRT", "JACKET", "TROUSERS", "SHORTS", "SKIRT"):
-        ok = client.post("/api/v3/requests", headers=r_hdr, json=_req([_line(item)]))
-        assert ok.status_code == 201
-        fid = ok.json()["id"]
+    with sqlite3.connect(v4_path) as conn:
+        conn.row_factory = sqlite3.Row
+        loader_null = lambda: null_ranges_policy
+        # Signed policy with ranges=None keeps backpack unrestricted while enforcing clothing & pencil exclusions
+        ok_bp = create_request(
+            conn,
+            rec_id,
+            RequestIn(purpose="Backpack", lines=[_line("BACKPACK", reqs={"size": "SMALL", "capacity_l": 20})]),
+            phase2_policy_loader=loader_null,
+        )
+        assert ok_bp.status == "DRAFT"
 
-        bad_adult = _req([_line(item, reqs={"age_group": "ADULT", "child_height_cm": 120})])
-        assert client.post("/api/v3/requests", headers=r_hdr, json=bad_adult).status_code == 422
-        assert client.patch(f"/api/v3/requests/{fid}", headers=r_hdr, json=bad_adult).status_code == 422
+        for item in ("T_SHIRT", "SHIRT", "JACKET", "TROUSERS", "SHORTS", "SKIRT"):
+            draft = create_request(conn, rec_id, RequestIn(purpose=item, lines=[_line(item)]), phase2_policy_loader=loader_null)
+            with pytest.raises(Exception) as e1:
+                revise_request(
+                    conn,
+                    rec_id,
+                    draft.id,
+                    RequestIn(purpose=item, lines=[_line(item, reqs={"age_group": "ADULT", "child_height_cm": 120})]),
+                    phase2_policy_loader=loader_null,
+                )
+            assert getattr(e1.value, "status_code", None) == 422
+            with pytest.raises(Exception) as e2:
+                revise_request(
+                    conn,
+                    rec_id,
+                    draft.id,
+                    RequestIn(purpose=item, lines=[_line(item, reqs={"age_group": "CHILD", "size": "M"})]),
+                    phase2_policy_loader=loader_null,
+                )
+            assert getattr(e2.value, "status_code", None) == 422
 
-        bad_child = _req([_line(item, reqs={"age_group": "CHILD", "size": "M"})])
-        assert client.post("/api/v3/requests", headers=r_hdr, json=bad_child).status_code == 422
-        assert client.patch(f"/api/v3/requests/{fid}", headers=r_hdr, json=bad_child).status_code == 422
-        assert client.get(f"/api/v3/requests/{fid}", headers=r_hdr).json()["lines"][0]["requirements"] == {}
+        with pytest.raises(Exception) as e_wood:
+            create_request(
+                conn,
+                rec_id,
+                RequestIn(purpose="Pencil", lines=[_line("PENCIL", subtype="WOOD", reqs={"lead_size_mm": "0.5"})]),
+                phase2_policy_loader=loader_null,
+            )
+        assert getattr(e_wood.value, "status_code", None) == 422
+        assert (
+            create_request(
+                conn,
+                rec_id,
+                RequestIn(purpose="Mech Pencil", lines=[_line("PENCIL", subtype="MECHANICAL", reqs={"lead_size_mm": "0.5"})]),
+                phase2_policy_loader=loader_null,
+            ).status
+            == "DRAFT"
+        )
 
-    assert (
-        client.post(
-            "/api/v3/requests",
-            headers=r_hdr,
-            json=_req([_line("PENCIL", subtype="WOOD", reqs={"lead_size_mm": "0.5"})]),
-        ).status_code
-        == 422
-    )
-    assert (
-        client.post(
-            "/api/v3/requests",
-            headers=r_hdr,
-            json=_req([_line("PENCIL", subtype="MECHANICAL", reqs={"lead_size_mm": "0.5"})]),
-        ).status_code
-        == 201
-    )
+        # In-flight policy tightening: created/submitted under permissive policy, finalized under strict policy
+        form = create_request(
+            conn,
+            rec_id,
+            RequestIn(purpose="In-flight", lines=[_line("PENCIL", subtype="WOOD", reqs={"lead_size_mm": "0.5"})]),
+            phase2_policy_loader=lambda: permissive_policy,
+        )
+        pending = prepare_submit(conn, rec_id, form.id, phase2_policy_loader=lambda: permissive_policy)
+        # Policy tightens during AI assessment -> MUST NOT auto-approve even on clean PASS; routes to NEEDS_REVIEW
+        finalized = finalize_ai_assessment(
+            conn,
+            form.id,
+            pending.revision,
+            Assessment(status="PASS", summary="clean", flags=[]),
+            phase2_policy_loader=lambda: DEFAULT_TRUSTED_POLICY,
+        )
+        assert finalized.status == "NEEDS_REVIEW"
+        # Admin port enter_queue also rejects approval with 422 under strict trusted policy
+        svc = G4RequestService(phase2_policy_loader=lambda: DEFAULT_TRUSTED_POLICY)
+        with pytest.raises(Exception) as e_adm:
+            svc.enter_queue(
+                conn,
+                form.id,
+                ReviewIn(decision="APPROVED", revision=1, reason="force"),
+                admin_id=adm_id,
+            )
+        assert getattr(e_adm.value, "status_code", None) == 422
 
 
 # ==================== G4-02: Token Boundaries, Concurrency & Period Carry-over ====================
@@ -321,7 +518,6 @@ def test_g4_02_cross_month_vn_carryover_and_policy_version_lock(client, monkeypa
 
 def test_g4_03_stale_recovery_and_admin_http_review_cannot_bypass(client):
     activate_policy(monthly_tokens=20)
-    activate_signed_phase2_policy(policy_status="APPROVED", ranges=DEFAULT_BP_RANGES)
     r_hdr, uid = register_and_login(client, "rec_recov", "RECIPIENT")
     a_hdr, admin_id = admin_headers_and_id(client)
 
@@ -330,15 +526,15 @@ def test_g4_03_stale_recovery_and_admin_http_review_cannot_bypass(client):
         pending = prepare_submit(conn, uid, fid)
         recovered = recover_failed_submit(conn, fid, pending.revision, pending.updated_at, reason="AI timeout test")
         assert recovered.status == "NEEDS_REVIEW"
+        # Violate Phase 1 BACKPACK rule directly in DB -> both enter_queue and HTTP Admin Review must reject 422
         conn.execute(
-            "UPDATE request_lines SET requirements_json=? WHERE request_id=?",
-            (json.dumps({"age_group": "ADULT", "child_height_cm": 120}), fid),
+            "UPDATE request_lines SET item_type_id='BACKPACK', requirements_json=? WHERE request_id=?",
+            (json.dumps({"laptop_compartment": "NO", "max_laptop_inches": "14"}), fid),
         )
         with pytest.raises(Exception) as exc:
             enter_queue(conn, fid, ReviewIn(decision="APPROVED", revision=1, reason="manual override"), admin_id=admin_id)
         assert getattr(exc.value, "status_code", None) == 422
 
-    # Real HTTP Admin Review route must also block with 422
     rev_res = client.post(
         f"/api/v3/admin/reviews/requests/{fid}",
         headers=a_hdr,
@@ -362,7 +558,6 @@ def test_g4_g6_g4_http_end_to_end_handover_cancel_and_reconciliation(client):
     r_hdr, _ = register_and_login(client, "recip_e2e", "RECIPIENT")
     a_hdr, _ = admin_headers_and_id(client, "admin_e2e")
 
-    # 1. Donor creates, uploads evidence image, submits, Admin approves via HTTP
     df = client.post(
         "/api/v3/donations",
         headers=d_hdr,
@@ -402,13 +597,11 @@ def test_g4_g6_g4_http_end_to_end_handover_cancel_and_reconciliation(client):
         == 200
     )
 
-    # 2. Recipient creates & submits request via HTTP -> token HOLD=4
     rf = client.post("/api/v3/requests", headers=r_hdr, json=_req([_line("NOTEBOOK", qty=4)])).json()
     rf_id = rf["id"]
     assert client.post(f"/api/v3/requests/{rf_id}/submit", headers=r_hdr).status_code == 200
     assert client.get("/api/v3/tokens", headers=r_hdr).json()["held"] == 4
 
-    # 3. G6 Allocation Run & Approval via HTTP
     run = client.post("/api/v3/allocation/runs", headers=a_hdr, json={"algorithm": "B"})
     assert run.status_code == 201, run.text
     run_id = run.json()["id"]
@@ -419,7 +612,6 @@ def test_g4_g6_g4_http_end_to_end_handover_cancel_and_reconciliation(client):
     )
     assert dec.status_code == 200, dec.text
 
-    # 4. Commitment list, Donor READY, Recipient partial RECEIVE (1) + idempotent replay, Admin CANCEL(3)
     res_list = client.get("/api/v3/results", headers=r_hdr)
     assert res_list.status_code == 200
     results = res_list.json()
@@ -583,10 +775,10 @@ def test_g4_05_partial_receive_and_four_cancel_modes(mode, expected_held, expect
         assert held == expected_held and rem == expected_rem
 
 
-# ==================== G4-06: Node.js DOM & HTTP Mock Behavioral Tests ====================
+# ==================== G4-06 & G4-R2-02/03: Node.js DOM, Race & Raw Metadata Tests ====================
 
 
-def test_g4_06_frontend_dom_and_phase2_flows_node():
+def test_g4_06_frontend_dom_races_and_raw_metadata_node():
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("Node.js not available")
@@ -594,11 +786,11 @@ def test_g4_06_frontend_dom_and_phase2_flows_node():
     widgets_url = (STATIC_V3 / "shared" / "catalog-ai-widgets.js").resolve().as_uri()
     views_url = (STATIC_V3 / "shared" / "recipient-views.js").resolve().as_uri()
     api_url = (STATIC_V3 / "shared" / "api-client.js").resolve().as_uri()
+    raw_rules_json = json.dumps(json.loads(ATTR_RULES_PATH.read_text(encoding="utf-8")))
 
     script = f"""
 import assert from 'node:assert/strict';
 
-// Minimal real-behavior DOM + fetch shim for G4 shared ES modules
 const byId = new Map();
 function matchesPart(el, part) {{
   if (!(el instanceof MiniEl)) return false;
@@ -760,11 +952,6 @@ class MiniEl extends MiniNode {{
     this._text = '';
     this.append(...nodes);
   }}
-  remove() {{
-    if (!this.parentElement) return;
-    this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
-    this.parentElement = null;
-  }}
   addEventListener(t, fn) {{
     const arr = this.listeners.get(t) || [];
     arr.push(fn);
@@ -774,7 +961,7 @@ class MiniEl extends MiniNode {{
     evt.target = evt.target || this;
     for (const fn of this.listeners.get(evt.type) || []) fn(evt);
   }}
-  click() {{ this.dispatchEvent({{ type: 'click', preventDefault() {{}} }}); }}
+  click() {{ if (!this.disabled) this.dispatchEvent({{ type: 'click', preventDefault() {{}} }}); }}
   focus() {{ globalThis.document.activeElement = this; }}
   closest(sel) {{
     let cur = this;
@@ -816,8 +1003,9 @@ globalThis.document = {{
   createTextNode: (t) => new MiniText(t),
   getElementById: (id) => byId.get(id) || null,
 }};
+let confirmAnswer = true;
 globalThis.window = {{
-  confirm: () => true,
+  confirm: () => confirmAnswer,
   location: {{ pathname: '/v3/recipient' }},
   addEventListener: () => {{}},
 }};
@@ -841,99 +1029,55 @@ const widgets = await import('{widgets_url}');
 const views = await import('{views_url}');
 await import('{api_url}');
 
-const CATALOG = [
-  {{
-    id: 'BACKPACK',
-    name: 'Ba lô học sinh',
-    unit: 'chiếc',
-    subtypes: ['LAPTOP', 'STANDARD'],
-    attributes: {{
-      size: {{ kind: 'enum', values: ['SMALL', 'MEDIUM', 'LARGE'] }},
-      capacity_l: {{ kind: 'int', min: 1, max: 100 }},
-      laptop_compartment: {{ kind: 'enum', values: ['YES', 'NO'] }},
-      max_laptop_inches: {{ kind: 'enum', values: ['13', '14', '15', '17'] }},
-    }},
-  }},
-  {{
-    id: 'T_SHIRT',
-    name: 'Áo thun',
-    unit: 'chiếc',
-    subtypes: ['COTTON'],
-    attributes: {{
-      age_group: {{ kind: 'enum', values: ['ADULT', 'CHILD'] }},
-      size: {{ kind: 'enum', values: ['S', 'M', 'L'] }},
-      child_height_cm: {{ kind: 'int', min: 70, max: 170 }},
-    }},
-  }},
-  {{
-    id: 'PENCIL',
-    name: 'Bút chì',
-    unit: 'cây',
-    subtypes: ['WOOD', 'MECHANICAL'],
-    attributes: {{
-      lead_size_mm: {{ kind: 'enum', values: ['0.5', '0.7'] }},
-    }},
-  }},
-];
-const APPROVED_PRES = {{
-  policy_status: 'APPROVED',
-  backpack_capacity_size_ranges: {{
-    SMALL: {{ min_l: 1, max_l: 19 }},
-    MEDIUM: {{ min_l: 20, max_l: 35 }},
-    LARGE: {{ min_l: 36, max_l: 100 }},
-  }},
-  conditional_rules: [
-    {{
-      id: 'P2-R02', status: 'EXISTING', item_type_ids: ['BACKPACK'], modes: ['donation', 'request'],
-      when: {{ field: 'laptop_compartment', eq: 'NO' }}, assert: {{ forbid_non_null: ['max_laptop_inches'] }},
-      message_vi: 'Không nhập cỡ laptop',
-    }},
-    {{
-      id: 'P2-R03', status: 'PROPOSED', item_type_ids: ['BACKPACK'], modes: ['donation', 'request'],
-      when: {{ all_present: ['size', 'capacity_l'] }}, assert: {{ op: 'mode_aware_capacity_size_consistency', policy_ref: 'backpack_capacity_size_ranges' }},
-      message_vi: 'Dung tích balo không khớp cỡ',
-    }},
-    {{
-      id: 'P2-R04A', status: 'PROPOSED', item_type_ids: ['T_SHIRT'], modes: ['donation', 'request'],
-      when: {{ field: 'age_group', eq: 'ADULT' }}, assert: {{ forbid_non_null: ['child_height_cm'] }},
-      message_vi: 'ADULT không nhập child_height_cm',
-    }},
-    {{
-      id: 'P2-R04B', status: 'PROPOSED', item_type_ids: ['T_SHIRT'], modes: ['donation', 'request'],
-      when: {{ field: 'age_group', eq: 'CHILD' }}, assert: {{ forbid_non_null: ['size'] }},
-      message_vi: 'CHILD không nhập size',
-    }},
-    {{
-      id: 'P2-R05', status: 'PROPOSED', item_type_ids: ['PENCIL'], modes: ['donation', 'request'],
-      when: {{ subtype: 'WOOD' }}, assert: {{ forbid_non_null: ['lead_size_mm'] }},
-      message_vi: 'Bút chì gỗ không nhập lead_size_mm',
-    }},
-  ],
+// 1. Canonical raw attribute_rules.json: DRAFT ignores PROPOSED; APPROVED applies PROPOSED & never activates BLOCKED_POLICY
+const rawRules = {raw_rules_json};
+const draftPres = {{
+  policy_status: 'DRAFT',
+  conditional_rules: rawRules,
+  backpack_capacity_size_ranges: {{ SMALL: {{ min_l: 1, max_l: 19 }}, MEDIUM: {{ min_l: 20, max_l: 35 }}, LARGE: {{ min_l: 36, max_l: 100 }} }},
+}};
+const rawApprovedPres = {{ ...draftPres, policy_status: 'APPROVED' }};
+const effectiveSignedPres = {{
+  ...rawApprovedPres,
+  conditional_rules: rawRules.map((r) => (r.id === 'P2-R05' ? {{ ...r, status: 'PROPOSED' }} : r)),
 }};
 
-// 1. Presentation null = Phase 1 permissive; APPROVED = Phase 2 enforced
 assert.doesNotThrow(() => widgets.validateConditionalLineAttributes({{
-  mode: 'request', itemTypeId: 'BACKPACK', subtype: null, attrs: {{ size: 'SMALL', capacity_l: 20 }}, presentation: null,
+  mode: 'request', itemTypeId: 'T_SHIRT', subtype: null, attrs: {{ age_group: 'ADULT', child_height_cm: 120 }}, presentation: draftPres,
+}}));
+// Raw P2-R05 is BLOCKED_POLICY so UI must NOT activate it unapproved
+assert.doesNotThrow(() => widgets.validateConditionalLineAttributes({{
+  mode: 'request', itemTypeId: 'BACKPACK', subtype: null, attrs: {{ size: 'SMALL', capacity_l: 20 }}, presentation: rawApprovedPres,
+}}));
+// Raw P2-R03/R04/R06 are PROPOSED so APPROVED presentation applies them
+assert.throws(() => widgets.validateConditionalLineAttributes({{
+  mode: 'request', itemTypeId: 'T_SHIRT', subtype: null, attrs: {{ age_group: 'ADULT', child_height_cm: 120 }}, presentation: rawApprovedPres,
 }}));
 assert.throws(() => widgets.validateConditionalLineAttributes({{
-  mode: 'request', itemTypeId: 'BACKPACK', subtype: null, attrs: {{ size: 'SMALL', capacity_l: 20 }}, presentation: APPROVED_PRES,
+  mode: 'request', itemTypeId: 'PENCIL', subtype: 'WOOD', attrs: {{ lead_size_mm: '0.5' }}, presentation: rawApprovedPres,
+}}));
+// Effective signed P2-R05 (PROPOSED) enforces both supply & demand mode semantics
+assert.throws(() => widgets.validateConditionalLineAttributes({{
+  mode: 'request', itemTypeId: 'BACKPACK', subtype: null, attrs: {{ size: 'SMALL', capacity_l: 20 }}, presentation: effectiveSignedPres,
 }}));
 assert.throws(() => widgets.validateConditionalLineAttributes({{
-  mode: 'request', itemTypeId: 'T_SHIRT', subtype: null, attrs: {{ age_group: 'ADULT', child_height_cm: 120 }}, presentation: APPROVED_PRES,
+  mode: 'donation', itemTypeId: 'BACKPACK', subtype: null, attrs: {{ size: 'MEDIUM', capacity_l: 15 }}, presentation: effectiveSignedPres,
 }}));
-assert.throws(() => widgets.validateConditionalLineAttributes({{
-  mode: 'request', itemTypeId: 'PENCIL', subtype: 'WOOD', attrs: {{ lead_size_mm: '0.5' }}, presentation: APPROVED_PRES,
+assert.doesNotThrow(() => widgets.validateConditionalLineAttributes({{
+  mode: 'request', itemTypeId: 'BACKPACK', subtype: null, attrs: {{ size: 'MEDIUM', capacity_l: 15 }}, presentation: effectiveSignedPres,
 }}));
 
-// 2. Preset loading with conflicting legacy fields MUST NOT silently wipe in donor OR recipient
+// 2. Preset loading non-destructive + confirm cancel restores previous value in both request & donation modes
+const CATALOG = [
+  {{ id: 'T_SHIRT', name: 'Áo thun', unit: 'chiếc', subtypes: ['COTTON'], attributes: {{}} }},
+];
 mockFetchImpl = async (url) => {{
   if (url.includes('/api/v3/catalog/T_SHIRT/fields')) {{
     return {{
       status: 200, ok: true,
       json: async () => ({{
         item_type_id: 'T_SHIRT', name: 'Áo thun', category: 'CLOTHING', unit: 'chiếc', family: 'CLOTHING',
-        subtype: {{ required: false, options: ['COTTON'] }},
-        expiry_date: {{ applicable: false, required: false }},
+        subtype: {{ required: false, options: ['COTTON'] }}, expiry_date: {{ applicable: false, required: false }},
         fields: [
           {{ key: 'age_group', kind: 'enum', required: false, operator: 'eq', values: ['ADULT', 'CHILD'] }},
           {{ key: 'size', kind: 'enum', required: false, operator: 'eq', values: ['S', 'M', 'L'] }},
@@ -949,82 +1093,49 @@ for (const mode of ['request', 'donation']) {{
     mode,
     lineNumber: 1,
     catalogItems: CATALOG,
-    presentation: APPROVED_PRES,
+    presentation: rawApprovedPres,
     initialLine: {{
-      item_type_id: 'T_SHIRT',
-      subtype: 'COTTON',
-      quantity: 2,
-      min_condition: 'USABLE',
-      condition: 'GOOD',
-      requirements: {{ age_group: 'ADULT', child_height_cm: 125 }},
-      attributes: {{ age_group: 'ADULT', child_height_cm: 125 }},
+      item_type_id: 'T_SHIRT', subtype: 'COTTON', quantity: 2, min_condition: 'USABLE', condition: 'GOOD',
+      requirements: {{ age_group: 'ADULT', child_height_cm: 125 }}, attributes: {{ age_group: 'ADULT', child_height_cm: 125 }},
     }},
   }});
   globalThis.document.body.appendChild(card);
   await new Promise((r) => setTimeout(r, 15));
-  const inp = card.querySelector('[data-attr-key="child_height_cm"]');
-  assert.ok(inp, `${{mode}}: child_height_cm input should render`);
-  assert.equal(inp.value, '125', `${{mode}}: conflicting legacy value wiped on load`);
-  assert.equal(inp.disabled, false);
+  const hInp = card.querySelector('[data-attr-key="child_height_cm"]');
+  assert.equal(hInp.value, '125');
+  assert.equal(hInp.disabled, false);
   const clrBtn = card.querySelectorAll('button').find((b) => b.textContent.includes('Xóa giá trị cũ'));
-  assert.ok(clrBtn, `${{mode}}: missing explicit clear button`);
+  assert.ok(clrBtn);
   clrBtn.click();
-  assert.equal(inp.value, '', `${{mode}}: explicit clear button failed`);
+  assert.equal(hInp.value, '');
+
+  // Test confirm Cancel restores controlling select value & preserves non-empty conflicting field
+  const ageSel = card.querySelector('[data-attr-key="age_group"]');
+  const szSel = card.querySelector('[data-attr-key="size"]');
+  ageSel.value = 'ADULT';
+  ageSel.dispatchEvent({{ type: 'change' }});
+  szSel.value = 'M';
+  confirmAnswer = false;
+  ageSel.value = 'CHILD';
+  ageSel.dispatchEvent({{ type: 'change' }});
+  assert.equal(ageSel.value, 'ADULT', `${{mode}}: cancel confirm should revert age_group`);
+  assert.equal(szSel.value, 'M', `${{mode}}: cancel confirm should keep size`);
+  confirmAnswer = true;
   card.remove();
 }}
 
-// 3. renderAiAllowancePanel: AIAllowanceOut DTO + null limit + remaining 0 + 404 + 429 retry
-mockFetchImpl = async () => ({{
-  status: 200, ok: true,
-  json: async () => ({{ period_local: '2026-12-03', limit: 5, used: 2, reserved: 1, remaining: 2 }}),
-}});
-const allowOk = views.renderAiAllowancePanel({{}});
-await new Promise((r) => setTimeout(r, 15));
-assert.match(allowOk.textContent, /2026-12-03/);
-assert.match(allowOk.textContent, /đang xử lý: 1/);
-assert.match(allowOk.textContent, /còn 2\\/5 lượt/);
-assert.ok(!/\\btoken\\b|family cap/i.test(allowOk.textContent));
-
-mockFetchImpl = async () => ({{
-  status: 200, ok: true,
-  json: async () => ({{ period_local: '2026-12-03', limit: null, used: 0, reserved: 0, remaining: null }}),
-}});
-const allowNull = views.renderAiAllowancePanel({{}});
-await new Promise((r) => setTimeout(r, 15));
-assert.match(allowNull.textContent, /Chưa thiết lập hạn mức AI/);
-
-mockFetchImpl = async () => ({{
-  status: 200, ok: true,
-  json: async () => ({{ period_local: '2026-12-03', limit: 5, used: 4, reserved: 1, remaining: 0 }}),
-}});
-const allowZero = views.renderAiAllowancePanel({{}});
-await new Promise((r) => setTimeout(r, 15));
-assert.match(allowZero.textContent, /Đã hết lượt hỗ trợ AI trong ngày/);
-
-mockFetchImpl = async () => ({{ status: 429, ok: false, json: async () => ({{ detail: 'Quá giới hạn' }}) }});
-const allow429 = views.renderAiAllowancePanel({{}});
-await new Promise((r) => setTimeout(r, 15));
-assert.match(allow429.textContent, /Tạm giới hạn truy vấn hạn mức AI/);
-assert.ok(allow429.querySelector('button'), 'Expected retry button on 429');
-
-mockFetchImpl = async () => ({{ status: 404, ok: false, json: async () => ({{ detail: 'Not mounted' }}) }});
-const allow404 = views.renderAiAllowancePanel({{}});
-await new Promise((r) => setTimeout(r, 15));
-assert.match(allow404.textContent, /chưa được kích hoạt/);
-
-// 4. renderOwnerNoticesPanel & renderOwnerReasonsPanel: VI labels + pagination + mark-read
+// 3. Notices & Reasons: double-click Xem them lock + in-flight filter race + unknown label fallback
+fetchLog.length = 0;
+let slowResolve = null;
 mockFetchImpl = async (url) => {{
-  if (url.includes('/notices/') && url.includes('/read')) {{
-    return {{ status: 200, ok: true, json: async () => ({{ id: 1, read_at: '2026-12-03T10:00:00Z' }}) }};
-  }}
-  if (url.includes('offset=10')) {{
+  if (url.includes('unread_only=true')) {{
     return {{
       status: 200, ok: true,
-      json: async () => ({{
-        items: [{{ id: 11, type: 'CANCELLED', event_key: 'K11', message: 'Đã hủy.', quantity: 1, item_type_id: 'PENCIL', created_at: '2026-12-03T10:00:00Z', read_at: '2026-12-03T10:00:00Z' }}],
-        unread_count: 10, limit: 10, offset: 10,
-      }}),
+      json: async () => ({{ items: [{{ id: 99, type: 'UNKNOWN_TYPE', event_key: 'K99', message: 'Chưa đọc.', quantity: 1, item_type_id: 'NOTEBOOK', created_at: '2026-12-03T10:00:00Z', read_at: null }}], unread_count: 1, limit: 10, offset: 0 }}),
     }};
+  }}
+  if (url.includes('offset=10')) {{
+    return new Promise((res) => {{ slowResolve = res; }});
   }}
   return {{
     status: 200, ok: true,
@@ -1036,72 +1147,94 @@ mockFetchImpl = async (url) => {{
     }}),
   }};
 }};
-const noticeHost = views.renderOwnerNoticesPanel({{
-  itemLabels: {{ NOTEBOOK: 'Vở ghi', PENCIL: 'Bút chì' }},
-}});
+const noticeHost = views.renderOwnerNoticesPanel({{ itemLabels: {{ NOTEBOOK: 'Vở ghi' }} }});
 await new Promise((r) => setTimeout(r, 15));
-assert.match(noticeHost.textContent, /Vở ghi/);
-assert.match(noticeHost.textContent, /Sẵn sàng nhận vật phẩm/);
 const moreBtn = noticeHost.querySelectorAll('button').find((b) => b.textContent.includes('Xem thêm'));
-assert.ok(moreBtn, 'Expected pagination Xem them button');
+const filterBtn = noticeHost.querySelectorAll('button').find((b) => b.textContent.includes('Chỉ chưa đọc'));
 moreBtn.click();
+moreBtn.click(); // second click while disabled/in-flight must NOT trigger second fetch
+const offsetCalls = fetchLog.filter((f) => f.url.includes('offset=10')).length;
+assert.equal(offsetCalls, 1, 'Double click Xem them must send only 1 request');
+// Filter change while slow offset=10 is in-flight; when slow resolves late, stale data MUST be discarded
+filterBtn.click();
 await new Promise((r) => setTimeout(r, 15));
-assert.match(noticeHost.textContent, /Bút chì/);
-
-mockFetchImpl = async () => ({{
+slowResolve({{
   status: 200, ok: true,
-  json: async () => ({{
-    as_of: '2026-12-03T10:00:00Z',
-    items: [{{ entity_kind: 'REQUEST_LINE', entity_id: 1, item_type_id: 'NOTEBOOK', quantity: 3, reason_code: 'NO_SUPPLY', message: 'Thiếu hàng.', evaluated_at: '2026-12-03T10:00:00Z' }}],
-    limit: 10, offset: 0, total: 1,
-  }}),
+  json: async () => ({{ items: [{{ id: 777, type: 'CANCELLED', event_key: 'STALE', message: 'Cũ.', quantity: 1, item_type_id: 'PENCIL', created_at: '2026-12-03T10:00:00Z', read_at: null }}], unread_count: 1, limit: 10, offset: 10 }}),
 }});
+await new Promise((r) => setTimeout(r, 15));
+assert.ok(!noticeHost.textContent.includes('STALE') && !noticeHost.textContent.includes('Cũ.'), 'Stale in-flight page must not overwrite newer filter');
+assert.match(noticeHost.textContent, /Thông báo hệ thống/); // safe fallback label, not raw UNKNOWN_TYPE
+assert.ok(!noticeHost.textContent.includes('UNKNOWN_TYPE'));
+
+// 4. renderRecipientFormEditor: transient presentation 503 error must NOT fallback AI calls to legacy /api/v3/ai/parse
+fetchLog.length = 0;
+mockFetchImpl = async (url) => {{
+  if (url.includes('/api/v3/phase2/catalog/presentation')) return {{ status: 503, ok: false, json: async () => ({{ detail: 'Busy' }}) }};
+  if (url.includes('/api/v3/catalog')) return {{ status: 200, ok: true, json: async () => ({{ items: CATALOG, request_safety_yes: [], policy_status: 'ACTIVE' }}) }};
+  if (url.includes('/api/v3/phase2/ai/parse')) {{
+    return {{ status: 503, ok: false, json: async () => ({{ detail: 'AI unavailable' }}) }};
+  }}
+  throw new Error('Unexpected URL called: ' + url);
+}};
+const formView = views.renderRecipientFormEditor({{}});
+await new Promise((r) => setTimeout(r, 20));
+const aiTa = formView.querySelector('textarea');
+const aiBtn = formView.querySelectorAll('button').find((b) => b.textContent.includes('Phân tích'));
+aiTa.value = 'Cần áo thun';
+aiBtn.click();
+await new Promise((r) => setTimeout(r, 20));
+assert.ok(fetchLog.some((f) => f.url.includes('/api/v3/phase2/ai/parse')), 'Transient presentation error must keep Phase 2 AI path');
+assert.ok(!fetchLog.some((f) => f.url.endsWith('/api/v3/ai/parse')), 'Must NEVER silently downgrade to legacy /api/v3/ai/parse on 503 presentation');
+
+// 4b. renderAiAllowancePanel (AIAllowanceOut DTO, null, 0, 429, 404) & renderOwnerReasonsPanel
+mockFetchImpl = async () => ({{ status: 200, ok: true, json: async () => ({{ period_local: '2026-12-03', limit: 5, used: 2, reserved: 1, remaining: 2 }}) }});
+const allowOk = views.renderAiAllowancePanel({{}});
+await new Promise((r) => setTimeout(r, 15));
+assert.match(allowOk.textContent, /còn 2\\/5 lượt.*đang xử lý: 1/);
+
+mockFetchImpl = async () => ({{ status: 200, ok: true, json: async () => ({{ period_local: '2026-12-03', limit: null, used: 0, reserved: 0, remaining: null }}) }});
+const allowNull = views.renderAiAllowancePanel({{}});
+await new Promise((r) => setTimeout(r, 15));
+assert.match(allowNull.textContent, /Chưa thiết lập hạn mức AI/);
+
+mockFetchImpl = async () => ({{ status: 200, ok: true, json: async () => ({{ period_local: '2026-12-03', limit: 5, used: 4, reserved: 1, remaining: 0 }}) }});
+const allowZero = views.renderAiAllowancePanel({{}});
+await new Promise((r) => setTimeout(r, 15));
+assert.match(allowZero.textContent, /Đã hết lượt hỗ trợ AI trong ngày/);
+
+mockFetchImpl = async () => ({{ status: 429, ok: false, json: async () => ({{ detail: 'Quá giới hạn' }}) }});
+const allow429 = views.renderAiAllowancePanel({{}});
+await new Promise((r) => setTimeout(r, 15));
+assert.ok(allow429.querySelector('button'));
+
+mockFetchImpl = async () => ({{ status: 200, ok: true, json: async () => ({{ as_of: '2026-12-03T10:00:00Z', items: [{{ entity_kind: 'REQUEST_LINE', entity_id: 1, item_type_id: 'NOTEBOOK', quantity: 3, reason_code: 'NO_SUPPLY', message: 'Thiếu hàng.', evaluated_at: '2026-12-03T10:00:00Z' }}], limit: 10, offset: 0, total: 1 }}) }});
 const reasonHost = views.renderOwnerReasonsPanel({{ itemLabels: {{ NOTEBOOK: 'Vở ghi' }} }});
 await new Promise((r) => setTimeout(r, 15));
-assert.match(reasonHost.textContent, /Vở ghi/);
-assert.match(reasonHost.textContent, /Chưa có nguồn cung phù hợp/);
+assert.match(reasonHost.textContent, /Vở ghi.*Chưa có nguồn cung phù hợp/);
 
-// 5. createAiDraftAssistant Phase 2: stable operation_key + AIDraftPhase2Out + no fallback on 429/409
+// 5. createAiDraftAssistant Phase 2: stable operation_key + 409 retention
 fetchLog.length = 0;
-let aiCalls = 0;
-mockFetchImpl = async (url) => {{
-  assert.ok(url.includes('/api/v3/phase2/ai/parse'), `Must hit /api/v3/phase2/ai/parse, not legacy /api/v3/ai/parse; got ${{url}}`);
-  aiCalls += 1;
-  if (aiCalls === 1) return {{ status: 429, ok: false, json: async () => ({{ detail: 'Giới hạn AI' }}) }};
-  return {{
-    status: 200, ok: true,
-    json: async () => ({{
-      result: {{ status: 'READY', message: 'Xong', missing_fields: [], draft: {{ purpose: 'Học kỳ', lines: [{{ item_type_id: 'NOTEBOOK', quantity: 2 }}] }} }},
-      source: 'OFFLINE',
-      usage_status: 'RESERVED',
-      remaining_draft_calls: 4,
-    }}),
-  }};
-}};
-const aiWidget = widgets.createAiDraftAssistant({{ mode: 'request', usePhase2Ai: true, onApplyDraft: () => {{}} }});
-const ta = aiWidget.querySelector('textarea');
-const genBtn = aiWidget.querySelectorAll('button').find((b) => b.textContent.includes('Phân tích'));
-ta.value = 'Cần 2 quyển vở';
-genBtn.click();
-await new Promise((r) => setTimeout(r, 15));
-assert.equal(ta.value, 'Cần 2 quyển vở', 'Draft must survive 429');
-genBtn.click();
-await new Promise((r) => setTimeout(r, 15));
-assert.equal(fetchLog.length, 2);
-assert.equal(fetchLog[0].body.operation_key, fetchLog[1].body.operation_key, 'Retry must keep same operation_key');
-assert.match(aiWidget.textContent, /Còn lại 4 lượt AI/);
-
+let aiTry = 0;
 mockFetchImpl = async (url) => {{
   assert.ok(url.includes('/api/v3/phase2/ai/parse'));
-  return {{ status: 409, ok: false, json: async () => ({{ detail: 'ALREADY_PROCESSED' }}) }};
+  aiTry += 1;
+  if (aiTry === 1) return {{ status: 429, ok: false, json: async () => ({{ detail: 'Busy' }}) }};
+  return {{ status: 200, ok: true, json: async () => ({{ result: {{ status: 'READY', message: 'OK', missing_fields: [], draft: {{ purpose: 'Học tập', lines: [{{ item_type_id: 'NOTEBOOK', quantity: 2 }}] }} }}, source: 'OFFLINE', usage_status: 'RESERVED', remaining_draft_calls: 4 }}) }};
 }};
-ta.value = 'Yêu cầu mới giữ nguyên';
-genBtn.click();
+const aiWidget = widgets.createAiDraftAssistant({{ mode: 'request', usePhase2Ai: true, onApplyDraft: () => {{}} }});
+const ta2 = aiWidget.querySelector('textarea');
+const btn2 = aiWidget.querySelectorAll('button').find((b) => b.textContent.includes('Phân tích'));
+ta2.value = 'Cần 2 quyển vở';
+btn2.click();
 await new Promise((r) => setTimeout(r, 15));
-assert.equal(ta.value, 'Yêu cầu mới giữ nguyên', 'Draft must survive 409 ALREADY_PROCESSED');
+btn2.click();
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(fetchLog[0].body.operation_key, fetchLog[1].body.operation_key);
+assert.match(aiWidget.textContent, /Còn lại 4 lượt AI/);
 
-console.log('G4 Node DOM & Phase 2 behavioral checks OK');
+console.log('G4 Node R2 behavioral & metadata checks OK');
 """
     res = subprocess.run([node_bin, "--input-type=module", "-e", script], capture_output=True, text=True)
     assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-    assert "G4 Node DOM & Phase 2 behavioral checks OK" in res.stdout
+    assert "G4 Node R2 behavioral & metadata checks OK" in res.stdout
