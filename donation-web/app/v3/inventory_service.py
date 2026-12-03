@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from app.v3.catalog import BY_ID, read_catalog_sync_status, read_intake_expiry_days
 from app.v3.contracts import DonationReviewIn, LotOut
 from app.v3.donation_service import audit, catalog_drift, utc_now
+from app.v3.phase2.intake_gate import load_verified_line_counts
 from app.v3.service_errors import ServiceError
 from app.v3.verification import FUNCTIONAL_SAFETY_FIELDS
 
@@ -22,8 +23,26 @@ def _today_local() -> str:
     return datetime.now(LOCAL_TZ).date().isoformat()
 
 
-def _check_lot_against_line(lot, line, item, *, expiry_buffer=0) -> None:
+def _check_lot_against_line(
+    lot,
+    line,
+    item,
+    *,
+    expiry_buffer=0,
+    counted_quantity: int | None = None,
+) -> None:
     """Lot must be an exact slice of the approved donation line. No canonical type change."""
+    if counted_quantity is not None:
+        if line['approved_quantity'] > counted_quantity:
+            raise ServiceError(
+                422,
+                f"Approved quantity {line['approved_quantity']} on line {line['id']} exceeds counted quantity {counted_quantity}",
+            )
+        if lot.quantity > counted_quantity:
+            raise ServiceError(
+                422,
+                f"Lot quantity {lot.quantity} on line {line['id']} exceeds counted quantity {counted_quantity}",
+            )
     if lot.item_type_id != line['item_type_id'] or lot.subtype != line['subtype']:
         raise ServiceError(422, f"Lot type does not match donation line {line['id']}")
     if lot.attributes != json.loads(line['attributes_json']):
@@ -83,6 +102,21 @@ def create_approved_lots(conn, donation_id: int, payload: DonationReviewIn) -> l
         'SELECT * FROM donation_lines WHERE donation_id=?', (donation_id,)).fetchall()}
 
     try:
+        counted_by_line = load_verified_line_counts(
+            conn,
+            form_id=donation_id,
+            revision=form['revision'],
+            lines_by_id=lines,
+        )
+    except KeyError as exc:
+        raise ServiceError(
+            409,
+            f"Donation line {exc.args[0]} requires physical intake count for revision {form['revision']}",
+        ) from exc
+    if counted_by_line is not None and not payload.lots:
+        raise ServiceError(422, 'At least one approved lot is required for approval')
+
+    try:
         expiry_buffer = read_intake_expiry_days(conn)
     except (ValueError, TypeError) as exc:
         raise ServiceError(409, 'Invalid min_expiry_days configuration') from exc
@@ -102,7 +136,8 @@ def create_approved_lots(conn, donation_id: int, payload: DonationReviewIn) -> l
         drift = catalog_drift(conn, line['item_type_id'])
         if drift:
             raise ServiceError(409, f"Line {line['id']}: {drift}")
-        _check_lot_against_line(lot, line, item, expiry_buffer=expiry_buffer)
+        counted_qty = counted_by_line[line['id']] if counted_by_line is not None else None
+        _check_lot_against_line(lot, line, item, expiry_buffer=expiry_buffer, counted_quantity=counted_qty)
         totals[line['id']] = totals.get(line['id'], 0) + lot.quantity
 
     # Exact split: every approved line must be fully covered by its lots, no more, no less.
@@ -110,6 +145,8 @@ def create_approved_lots(conn, donation_id: int, payload: DonationReviewIn) -> l
         got = totals.get(line_id, 0)
         if got != line['approved_quantity']:
             raise ServiceError(422, f"Lots for line {line_id} sum to {got}, approved is {line['approved_quantity']}")
+        if counted_by_line is not None and got > counted_by_line[line_id]:
+            raise ServiceError(422, f"Lots for line {line_id} sum to {got}, counted is {counted_by_line[line_id]}")
 
     now = utc_now()
     ids = []
