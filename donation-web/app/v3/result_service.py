@@ -570,7 +570,7 @@ class ResultService:
                             "Scheduled run must not record a user created_by actor",
                         )
                     receipt = _read_setting(conn, f"g5_receipt:{config['trigger_key']}", None)
-                    if receipt != run_id:
+                    if type(receipt) is not int or receipt != run_id:
                         raise ResultError(
                             422,
                             "MISSING_SCHEDULED_RECEIPT",

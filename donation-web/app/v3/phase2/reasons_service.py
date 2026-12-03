@@ -39,7 +39,7 @@ from app.v3.phase2.eligibility import (
     resolve_g5_policy,
 )
 from app.v3.phase2.errors import Phase2Error
-from app.v3.phase2.g5 import G5Phase2Error, G5Policy, graph_evidence
+from app.v3.phase2.g5 import G5Phase2Error, G5Policy, graph_evidence, verify_persisted_candidate
 from app.v3.verification import HEX64_RE, AllocationVerifier, VerificationError, compute_catalog_hash
 
 
@@ -101,11 +101,13 @@ def _evaluate_run_snapshot(
 ) -> list[tuple[int, str, ReasonOut]]:
     """Evaluate historical run context via strict persisted provenance + G5 ``graph_evidence`` (R2-04).
 
-    Never evaluates an old run against live stock/policy (which would falsely invalidate
-    completed historical runs), and never marks ``evidence_complete=True`` when
-    persisted hashes, metrics, schedule receipt, or Phase 2 provenance stamp are missing/corrupt.
+    A pending V4 candidate can be checked against the current capture in the same
+    read transaction. A terminal V4 run cannot: RC0 stores only a digest, not the
+    original capture proof. Report independently observed handover balances but
+    do not claim historical eligibility completeness. V3 retains its strict
+    snapshot/graph semantics. No metadata or schema changes are needed.
     """
-    _, _, verified_meta = resolve_g5_policy(
+    effective_policy, _, verified_meta = resolve_g5_policy(
         conn,
         policy=policy,
         policy_loader=policy_loader,
@@ -188,7 +190,11 @@ def _evaluate_run_snapshot(
     try:
         run_created_dt = parse_timestamp(str(run["created_at"]))
         prepared_dt = parse_timestamp(prepared_at)
-        is_phase2_era = (run_created_dt >= prepared_dt) or ("phase2_stamp" in cfg)
+        is_phase2_era = (
+            run_created_dt >= prepared_dt
+            or parse_timestamp(snap.as_of) >= prepared_dt
+            or "phase2_stamp" in cfg
+        )
     except Exception:
         is_phase2_era = True
         missing_meta.append("run_timestamp")
@@ -213,7 +219,7 @@ def _evaluate_run_snapshot(
                 rec_val = json.loads(rec_row["value_json"]) if rec_row is not None else None
             except Exception:
                 rec_val = None
-            if rec_val != run_id:
+            if type(rec_val) is not int or rec_val != run_id:
                 missing_meta.append("scheduled_receipt")
 
     ctx: MatchingContext | None = None
@@ -244,6 +250,46 @@ def _evaluate_run_snapshot(
         except (MatchingInputError, G5Phase2Error, ValueError, TypeError):
             missing_meta.append("graph_evidence")
 
+    # A self-consistent config hash and a syntactically valid stamp are not
+    # original capture proof. Only a pending V4 run may use the live verifier;
+    # the verifier recomputes the stamp AND checks the admitted state/context.
+    # This reads only, on the same guarded connection as the persisted snapshot.
+    if is_phase2_era:
+        if run["status"] == "PROPOSED" and not missing_meta and g5_ev is not None:
+            try:
+                verify_persisted_candidate(
+                    conn, snap, proposal, cfg, effective_policy,
+                    triggered_by=triggered_by,
+                )
+            except (G5Phase2Error, VerificationError, MatchingInputError, ValueError, TypeError, RuntimeError):
+                # Includes stale state, policy drift, invalid demand and substituted
+                # stamps. Never downgrade a failed verification to a graph claim.
+                missing_meta.append("phase2_capture_not_verified")
+        elif run["status"] != "PROPOSED":
+            # The original exclusions and provenance are not persisted in RC0.
+            # Today's policy/stock cannot reconstruct historical capture proof.
+            missing_meta.append("historical_phase2_capture_proof")
+    if run["status"] in ("REJECTED", "STALE"):
+        missing_meta.append("run_not_approved")
+
+    # These are observed balances for this approved run, not proof of original
+    # eligibility. Retain them even when the historical explanation is incomplete.
+    run_lot_reserved: Counter[int] = Counter()
+    run_lot_received: Counter[int] = Counter()
+    run_req_reserved: Counter[int] = Counter()
+    run_req_received: Counter[int] = Counter()
+    if run["status"] == "APPROVED":
+        comm_rows = conn.execute(
+            "SELECT lot_id, request_line_id, reserved_quantity, received_quantity "
+            "FROM v_commitment_quantities WHERE run_id = ?",
+            (run_id,),
+        ).fetchall()
+        for cr in comm_rows:
+            run_lot_reserved[int(cr["lot_id"])] += int(cr["reserved_quantity"])
+            run_lot_received[int(cr["lot_id"])] += int(cr["received_quantity"])
+            run_req_reserved[int(cr["request_line_id"])] += int(cr["reserved_quantity"])
+            run_req_received[int(cr["request_line_id"])] += int(cr["received_quantity"])
+
     dedup_missing = list(dict.fromkeys(missing_meta))
     if dedup_missing or ctx is None or g5_ev is None:
         results: list[tuple[int, str, ReasonOut]] = []
@@ -261,6 +307,8 @@ def _evaluate_run_snapshot(
                         evidence=ReasonEvidence(
                             source="RUN_SNAPSHOT",
                             evidence_complete=False,
+                            reserved=run_lot_reserved[s.lot_id] if run["status"] == "APPROVED" else None,
+                            received=run_lot_received[s.lot_id] if run["status"] == "APPROVED" else None,
                             missing_fields=list(dedup_missing),
                         ),
                         evaluated_at=evaluated_at,
@@ -282,6 +330,8 @@ def _evaluate_run_snapshot(
                         evidence=ReasonEvidence(
                             source="RUN_SNAPSHOT",
                             evidence_complete=False,
+                            reserved=run_req_reserved[d.request_line_id] if run["status"] == "APPROVED" else None,
+                            received=run_req_received[d.request_line_id] if run["status"] == "APPROVED" else None,
                             missing_fields=list(dedup_missing),
                         ),
                         evaluated_at=evaluated_at,
@@ -296,22 +346,6 @@ def _evaluate_run_snapshot(
     for ln in alloc_lines:
         alloc_by_lot[ln.lot_id] += ln.quantity
         alloc_by_req[ln.request_line_id] += ln.quantity
-
-    run_lot_reserved: Counter[int] = Counter()
-    run_lot_received: Counter[int] = Counter()
-    run_req_reserved: Counter[int] = Counter()
-    run_req_received: Counter[int] = Counter()
-    if run["status"] == "APPROVED":
-        comm_rows = conn.execute(
-            "SELECT lot_id, request_line_id, reserved_quantity, received_quantity "
-            "FROM v_commitment_quantities WHERE run_id = ?",
-            (run_id,),
-        ).fetchall()
-        for cr in comm_rows:
-            run_lot_reserved[int(cr["lot_id"])] += int(cr["reserved_quantity"])
-            run_lot_received[int(cr["lot_id"])] += int(cr["received_quantity"])
-            run_req_reserved[int(cr["request_line_id"])] += int(cr["reserved_quantity"])
-            run_req_received[int(cr["request_line_id"])] += int(cr["received_quantity"])
 
     lots_by_id = {s.lot_id: s for s in snap.items}
     reqs_by_id = {d.request_line_id: d for d in snap.requests}

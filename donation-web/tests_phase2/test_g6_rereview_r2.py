@@ -464,7 +464,7 @@ def test_r2_03_alert_policy_strict_bool_no_example_defaults_and_approved_unit_bo
 
 
 def test_r2_04_historical_reason_strict_provenance_tamper_legacy_v3_and_post_receipt_policy_change(tmp_path, monkeypatch):
-    """R2-04 acceptance: Corrupted hash/missing stamp yields evidence_complete=False; valid historical runs stay explainable."""
+    """R2-04 acceptance: Corrupted hash/missing stamp yields evidence_complete=False; historical facts survive without overstating original V4 provenance."""
     env = _build_active_s01_v4(tmp_path, monkeypatch)
     admin = env["admin"]
     donor = env["donor"]
@@ -520,14 +520,22 @@ def test_r2_04_historical_reason_strict_provenance_tamper_legacy_v3_and_post_rec
         res_svc.mark_ready(int(row["id"]), HandoverIn(event_key=f"h-rdy-{row['id']}", quantity=int(row["quantity"]), reason="ok"), donor_id=donor2)
         res_svc.mark_received(int(row["id"]), HandoverIn(event_key=f"h-rec-{row['id']}", quantity=int(row["quantity"]), reason="ok"), recipient_id=int(row["recipient_id"]))
 
-    # Flip today's live policy (wood_pencil_exclusive=False) -> historical approved run STILL explains FULFILLED/NO_DEMAND/COMPETITION!
+    # Flip today's live policy: original capture proof is not persisted in RC0.
+    # Keep observed receipt facts, but never reconstruct historic eligibility from current policy.
     flipped_policy = P_GF.model_copy(update={"wood_pencil_exclusive": False})
     with get_phase2_db(policy_loader=lambda _c: flipped_policy) as conn:
         hist = list_admin_reasons(conn, run_id=run_ok.id, policy=flipped_policy)
         hmap = {(r.entity_kind, r.entity_id): r for r in hist.items}
-        assert hmap[("LOT", 1)].reason_code == "FULFILLED" and hmap[("LOT", 1)].evidence.evidence_complete is True
-        assert hmap[("LOT", 4)].reason_code == "NO_DEMAND" and hmap[("LOT", 4)].evidence.evidence_complete is True
-        assert hmap[("REQUEST_LINE", 2)].reason_code == "COMPETITION" and hmap[("REQUEST_LINE", 2)].evidence.evidence_complete is True
+        assert all(r.reason_code == "INSUFFICIENT_EVIDENCE" for r in hist.items)
+        assert all(not r.evidence.evidence_complete for r in hist.items)
+        assert all("historical_phase2_capture_proof" in r.evidence.missing_fields for r in hist.items)
+        assert hmap[("LOT", 1)].evidence.received == 1
+        assert hmap[("LOT", 1)].evidence.reserved == 0
+        assert hmap[("LOT", 4)].evidence.received == 3
+        assert hmap[("REQUEST_LINE", 2)].evidence.received == 2
+        assert sum(r.evidence.received for r in hist.items if r.entity_kind == "LOT") == 10
+        assert sum(r.evidence.received for r in hist.items if r.entity_kind == "REQUEST_LINE") == 10
+        assert all(r.evidence.eligible_edges is None for r in hist.items)
 
     # 3. Genuine pre-migration legacy V3 run (created_at < p2_meta.prepared_at, valid V3 hashes, no phase2_stamp)
     with p2_db(write=True) as conn:
