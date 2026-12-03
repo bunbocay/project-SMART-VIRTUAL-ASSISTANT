@@ -142,8 +142,14 @@ export function renderOwnerNoticesPanel({ signal, itemLabels = {} }) {
   let currentOffset = 0;
   let unreadOnly = false;
   let loadedItems = [];
+  let isLoading = false;
+  let loadSeq = 0;
 
   async function loadNotices(reset = true) {
+    if (!reset && isLoading) return;
+    const seq = ++loadSeq;
+    isLoading = true;
+    const nextOffset = reset ? 0 : currentOffset;
     if (reset) {
       currentOffset = 0;
       loadedItems = [];
@@ -152,7 +158,8 @@ export function renderOwnerNoticesPanel({ signal, itemLabels = {} }) {
       host.appendChild(el("p", { className: "muted", role: "status" }, "Đang tải thông báo..."));
     }
     try {
-      const page = await api.listNotices({ unread_only: unreadOnly, limit: pageLimit, offset: currentOffset }, { signal });
+      const page = await api.listNotices({ unread_only: unreadOnly, limit: pageLimit, offset: nextOffset }, { signal });
+      if (seq !== loadSeq) return;
       const batch = Array.isArray(page?.items) ? page.items : [];
       loadedItems = reset ? batch : [...loadedItems, ...batch];
       const unreadCount = Number(page?.unread_count || 0);
@@ -230,26 +237,24 @@ export function renderOwnerNoticesPanel({ signal, itemLabels = {} }) {
         );
       }
       if (hasMore) {
-        host.appendChild(
-          el(
-            "div",
-            {},
-            el(
-              "button",
-              {
-                type: "button",
-                className: "btn btn-secondary btn-sm",
-                onClick: () => {
-                  currentOffset += pageLimit;
-                  loadNotices(false);
-                },
-              },
-              "Xem thêm thông báo",
-            ),
-          ),
+        const moreBtn = el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            onClick: () => {
+              if (isLoading) return;
+              moreBtn.disabled = true;
+              currentOffset = nextOffset + pageLimit;
+              loadNotices(false);
+            },
+          },
+          "Xem thêm thông báo",
         );
+        host.appendChild(el("div", {}, moreBtn));
       }
     } catch (err) {
+      if (seq !== loadSeq) return;
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(host);
       host.appendChild(el("h2", {}, "Thông báo của tôi"));
@@ -259,6 +264,8 @@ export function renderOwnerNoticesPanel({ signal, itemLabels = {} }) {
         host.appendChild(createAlert("warning", "Không tải được thông báo", err?.message || "Lỗi kết nối."));
         host.appendChild(el("div", {}, el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: () => loadNotices(true) }, "Thử lại")));
       }
+    } finally {
+      if (seq === loadSeq) isLoading = false;
     }
   }
 
@@ -271,8 +278,14 @@ export function renderOwnerReasonsPanel({ signal, itemLabels = {} }) {
   const pageLimit = 10;
   let currentOffset = 0;
   let loadedItems = [];
+  let isLoading = false;
+  let loadSeq = 0;
 
   async function loadReasons(reset = true) {
+    if (!reset && isLoading) return;
+    const seq = ++loadSeq;
+    isLoading = true;
+    const nextOffset = reset ? 0 : currentOffset;
     if (reset) {
       currentOffset = 0;
       loadedItems = [];
@@ -281,7 +294,8 @@ export function renderOwnerReasonsPanel({ signal, itemLabels = {} }) {
       host.appendChild(el("p", { className: "muted", role: "status" }, "Đang tải giải thích..."));
     }
     try {
-      const page = await api.getMyReasons({ limit: pageLimit, offset: currentOffset }, { signal });
+      const page = await api.getMyReasons({ limit: pageLimit, offset: nextOffset }, { signal });
+      if (seq !== loadSeq) return;
       const batch = Array.isArray(page?.items) ? page.items : [];
       loadedItems = reset ? batch : [...loadedItems, ...batch];
       const total = Number(page?.total ?? loadedItems.length);
@@ -318,26 +332,24 @@ export function renderOwnerReasonsPanel({ signal, itemLabels = {} }) {
         );
       }
       if (hasMore) {
-        host.appendChild(
-          el(
-            "div",
-            {},
-            el(
-              "button",
-              {
-                type: "button",
-                className: "btn btn-secondary btn-sm",
-                onClick: () => {
-                  currentOffset += pageLimit;
-                  loadReasons(false);
-                },
-              },
-              `Xem thêm (${formatNumberVN(loadedItems.length)}/${formatNumberVN(total)})`,
-            ),
-          ),
+        const moreBtn = el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            onClick: () => {
+              if (isLoading) return;
+              moreBtn.disabled = true;
+              currentOffset = nextOffset + pageLimit;
+              loadReasons(false);
+            },
+          },
+          `Xem thêm (${formatNumberVN(loadedItems.length)}/${formatNumberVN(total)})`,
         );
+        host.appendChild(el("div", {}, moreBtn));
       }
     } catch (err) {
+      if (seq !== loadSeq) return;
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(host);
       host.appendChild(el("h2", {}, "Giải thích trạng thái ghép hàng (ẩn danh)"));
@@ -347,6 +359,8 @@ export function renderOwnerReasonsPanel({ signal, itemLabels = {} }) {
         host.appendChild(createAlert("warning", "Không tải được giải thích trạng thái", err?.message || "Lỗi kết nối."));
         host.appendChild(el("div", {}, el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: () => loadReasons(true) }, "Thử lại")));
       }
+    } finally {
+      if (seq === loadSeq) isLoading = false;
     }
   }
 
@@ -463,7 +477,7 @@ function renderRecipientDashboard({ user, signal }) {
 }
 
 /* ==================== 2. CREATE / EDIT REQUEST FORM ==================== */
-function renderRecipientFormEditor({ editId = null, signal }) {
+export function renderRecipientFormEditor({ editId = null, signal, phase2Active = false }) {
   const feedbackBox = el("div", { className: "stack" });
   const formHost = el("div", { className: "stack" }, el("p", { className: "muted", role: "status" }, "Đang tải danh mục chuẩn V3..."));
 
@@ -475,13 +489,33 @@ function renderRecipientFormEditor({ editId = null, signal }) {
   Promise.all([
     api.getCatalog("", { signal }),
     editId ? api.getRequest(editId, { signal }) : Promise.resolve(null),
-    api.getCatalogPresentation({ signal }).catch(() => null),
+    api.getCatalogPresentation({ signal }).then(
+      (data) => ({ ok: true, data, status: 200 }),
+      (err) => ({ ok: false, data: null, status: err?.status ?? 0, code: err?.code, message: err?.message }),
+    ),
   ])
-    .then(([catData, existingForm, presData]) => {
+    .then(([catData, existingForm, presRes]) => {
+      if (presRes.code === "ABORTED") return;
       catalogItems = Array.isArray(catData?.items) ? catData.items : [];
       requestSafetyYes = Array.isArray(catData?.request_safety_yes) ? catData.request_safety_yes : [];
-      presentation = presData && typeof presData === "object" ? presData : null;
+      presentation = presRes.ok && presRes.data && typeof presRes.data === "object" ? presRes.data : null;
+      const runtimePhase2 = Boolean(
+        phase2Active ||
+          (typeof window !== "undefined" && window.__F6U_PHASE2_ACTIVE__ === true) ||
+          presentation?.policy_status === "APPROVED" ||
+          (!presRes.ok && presRes.status !== 404),
+      );
       clear(formHost);
+
+      if (!presRes.ok && presRes.status !== 404) {
+        formHost.appendChild(
+          createAlert(
+            "warning",
+            "Không tải được cấu hình trình bày danh mục Phase 2",
+            "Biểu mẫu nhập tay vẫn hoạt động bình thường; hệ thống không tự chuyển về AI cũ để tránh lệch hạn mức.",
+          ),
+        );
+      }
 
       if (catData?.policy_status && catData.policy_status !== "ACTIVE") {
         formHost.appendChild(
@@ -545,7 +579,7 @@ function renderRecipientFormEditor({ editId = null, signal }) {
       const aiHelper = createAiDraftAssistant({
         mode: "request",
         signal,
-        usePhase2Ai: presentation?.policy_status === "APPROVED",
+        usePhase2Ai: runtimePhase2,
         onApplyDraft: (draft) => {
           if (draft?.purpose && !purposeInput.value.trim()) {
             purposeInput.value = draft.purpose;
