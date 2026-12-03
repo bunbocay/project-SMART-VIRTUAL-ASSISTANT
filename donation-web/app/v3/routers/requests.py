@@ -30,10 +30,19 @@ def get_ai_service() -> AIService:
     return V3AIService()
 
 
+def get_phase2_policy_loader():
+    """Injectable trusted Phase 2 policy loader seam (None on Phase 1 V3; fail-closed on V4 ACTIVE)."""
+    return None
+
+
 @router.post('/requests', status_code=201, response_model=RequestOut)
-def create(payload: RequestIn, user: UserOut = Depends(R)):
+def create(
+    payload: RequestIn,
+    user: UserOut = Depends(R),
+    phase2_policy_loader=Depends(get_phase2_policy_loader),
+):
     with get_db(write=True) as conn:
-        return create_request(conn, user.id, payload)
+        return create_request(conn, user.id, payload, phase2_policy_loader=phase2_policy_loader)
 
 
 @router.get('/requests', response_model=list[RequestOut])
@@ -49,9 +58,14 @@ def detail(form_id: int, user: UserOut = Depends(R)):
 
 
 @router.patch('/requests/{form_id}', response_model=RequestOut)
-def revise(form_id: int, payload: RequestIn, user: UserOut = Depends(R)):
+def revise(
+    form_id: int,
+    payload: RequestIn,
+    user: UserOut = Depends(R),
+    phase2_policy_loader=Depends(get_phase2_policy_loader),
+):
     with get_db(write=True) as conn:
-        return revise_request(conn, user.id, form_id, payload)
+        return revise_request(conn, user.id, form_id, payload, phase2_policy_loader=phase2_policy_loader)
 
 
 @router.post('/requests/{form_id}/submit', response_model=RequestOut)
@@ -59,10 +73,16 @@ def submit(
     form_id: int,
     user: UserOut = Depends(R),
     ai_service: AIService | None = Depends(get_ai_service),
+    phase2_policy_loader=Depends(get_phase2_policy_loader),
 ):
     try:
         with get_db(write=True) as conn:
-            form_out = prepare_submit(conn, user.id, form_id)
+            form_out = prepare_submit(
+                conn,
+                user.id,
+                form_id,
+                phase2_policy_loader=phase2_policy_loader,
+            )
     except StalePendingRecoveryRequired as exc:
         with get_db(write=True) as conn:
             return recover_failed_submit(
@@ -83,6 +103,7 @@ def submit(
                 provider=provider,
                 model=model,
                 expected_attempt_at=form_out.updated_at,
+                phase2_policy_loader=phase2_policy_loader,
             )
     except HTTPException:
         raise

@@ -1,6 +1,8 @@
 const TOKEN_KEY = 'f6u_v3_token';
 let catalogItems = [];
 let requestSafetyYes = new Set();
+let presentationData = null;
+let presentationStatus = 0;
 
 const getToken = () => sessionStorage.getItem(TOKEN_KEY) || '';
 const setToken = (t) => (t ? sessionStorage.setItem(TOKEN_KEY, t) : sessionStorage.removeItem(TOKEN_KEY));
@@ -42,6 +44,16 @@ async function loadCatalog() {
   requestSafetyYes = new Set(res.request_safety_yes || []);
 }
 
+async function loadPresentation() {
+  try {
+    presentationData = await api('/api/v3/phase2/catalog/presentation');
+    presentationStatus = 200;
+  } catch (err) {
+    presentationData = null;
+    presentationStatus = err?.status ?? 503;
+  }
+}
+
 function populateSubtypes(itemSelect, subtypeSelect, selectedSubtype = '') {
   const item = catalogItems.find((x) => x.id === itemSelect.value);
   const any = node("option", "Bất kỳ subtype (null)"); any.value=""; subtypeSelect.replaceChildren(any);
@@ -56,7 +68,66 @@ function populateSubtypes(itemSelect, subtypeSelect, selectedSubtype = '') {
   }
 }
 
-function renderAttributes(itemSelect, attrsContainer, initialReqs = {}) {
+function getForbiddenKeys(itemTypeId, subtype, attrsContainer) {
+  const forbidden = new Set();
+  if (itemTypeId === 'BACKPACK') {
+    const lap = attrsContainer.querySelector('[data-attr-key="laptop_compartment"]');
+    if (lap && lap.value === 'NO') forbidden.add('max_laptop_inches');
+  }
+  if (presentationData?.policy_status === 'APPROVED' && Array.isArray(presentationData.conditional_rules)) {
+    for (const rule of presentationData.conditional_rules) {
+      if (rule.status === 'BLOCKED_POLICY') continue;
+      if (Array.isArray(rule.modes) && !rule.modes.includes('request')) continue;
+      if (Array.isArray(rule.item_type_ids) && !rule.item_type_ids.includes(itemTypeId)) continue;
+      const w = rule.when || {};
+      if (w.subtype && subtype !== w.subtype) continue;
+      if (w.field) {
+        const el = attrsContainer.querySelector(`[data-attr-key="${w.field}"]`);
+        if (!el || el.value !== w.eq) continue;
+      }
+      for (const k of rule.assert?.forbid_non_null || []) forbidden.add(k);
+    }
+  }
+  return forbidden;
+}
+
+function syncStandaloneConditionals(itemTypeId, subtypeSelect, attrsContainer, controllingEl = null, confirmClear = false) {
+  const forbidden = getForbiddenKeys(itemTypeId, subtypeSelect.value, attrsContainer);
+  const conflicts = [...forbidden]
+    .map((k) => attrsContainer.querySelector(`[data-attr-key="${k}"]`))
+    .filter((inp) => inp && inp.value.trim() !== '');
+  if (confirmClear && conflicts.length > 0 && controllingEl) {
+    if (!window.confirm('Thay đổi lựa chọn này sẽ xóa giá trị ở trường không tương thích. Tiếp tục?')) {
+      controllingEl.value = controllingEl.dataset.prevValue || '';
+      return false;
+    }
+  }
+  attrsContainer.querySelectorAll('.attr-conflict-warn').forEach((n) => n.remove());
+  for (const inp of attrsContainer.querySelectorAll('[data-attr-key]')) {
+    const isForbidden = forbidden.has(inp.dataset.attrKey);
+    const hasVal = inp.value.trim() !== '';
+    if (isForbidden && !confirmClear && hasVal) {
+      inp.disabled = false;
+      if (inp.parentElement) inp.parentElement.hidden = false;
+      const warn = node('span', `Trường ${inp.dataset.attrKey} xung đột với lựa chọn hiện tại — hãy kiểm tra trước khi lưu. `, 'muted attr-conflict-warn');
+      const clr = actionButton('Xóa giá trị cũ', 'secondary');
+      clr.addEventListener('click', () => {
+        inp.value = '';
+        syncStandaloneConditionals(itemTypeId, subtypeSelect, attrsContainer, null, false);
+      });
+      warn.append(clr);
+      attrsContainer.appendChild(warn);
+      continue;
+    }
+    inp.disabled = isForbidden;
+    if (isForbidden) inp.value = '';
+    if (inp.parentElement) inp.parentElement.hidden = isForbidden;
+  }
+  if (controllingEl) controllingEl.dataset.prevValue = controllingEl.value;
+  return true;
+}
+
+function renderAttributes(itemSelect, subtypeSelect, attrsContainer, initialReqs = {}) {
   attrsContainer.replaceChildren();
   const item = catalogItems.find((x) => x.id === itemSelect.value);
   const attrs = item?.attributes || {};
@@ -115,9 +186,15 @@ function renderAttributes(itemSelect, attrsContainer, initialReqs = {}) {
     }
     control.dataset.attrKey = key;
     control.dataset.attrKind = spec.kind;
+    control.dataset.prevValue = control.value;
+    control.addEventListener('change', () => {
+      syncStandaloneConditionals(itemSelect.value, subtypeSelect, attrsContainer, control, true);
+    });
     wrap.appendChild(control);
     attrsContainer.appendChild(wrap);
   }
+  subtypeSelect.dataset.prevValue = subtypeSelect.value;
+  syncStandaloneConditionals(itemSelect.value, subtypeSelect, attrsContainer, null, false);
 }
 
 function addLineRow(line = null) {
@@ -142,10 +219,13 @@ function addLineRow(line = null) {
   }
   if (line) condSelect.value = line.min_condition;
   populateSubtypes(itemSelect, subtypeSelect, line?.subtype || '');
-  renderAttributes(itemSelect, attrsContainer, line?.requirements || {});
+  renderAttributes(itemSelect, subtypeSelect, attrsContainer, line?.requirements || {});
+  subtypeSelect.addEventListener('change', () => {
+    syncStandaloneConditionals(itemSelect.value, subtypeSelect, attrsContainer, subtypeSelect, true);
+  });
   itemSelect.addEventListener('change', () => {
     populateSubtypes(itemSelect, subtypeSelect);
-    renderAttributes(itemSelect, attrsContainer, {});
+    renderAttributes(itemSelect, subtypeSelect, attrsContainer, {});
   });
   card.querySelector('.remove-line').addEventListener('click', () => {
     if (container.children.length > 1) card.remove();
@@ -168,13 +248,22 @@ function collectPayload() {
   const lines = cards.map((card) => {
     const requirements = {};
     for (const input of card.querySelectorAll('[data-attr-key]')) {
+      if (input.disabled) continue;
       const raw = input.value.trim();
       if (!raw) continue;
       requirements[input.dataset.attrKey] = input.dataset.attrKind === 'int' ? Number(raw) : raw;
     }
+    const itemTypeId = card.querySelector('.item-type').value;
     const subtypeVal = card.querySelector('.subtype').value;
+    const ranges = presentationData?.policy_status === 'APPROVED' ? presentationData?.backpack_capacity_size_ranges : null;
+    if (itemTypeId === 'BACKPACK' && ranges && requirements.size && requirements.capacity_l !== undefined) {
+      const r = ranges[requirements.size];
+      if (r && r.max_l != null && requirements.capacity_l > r.max_l) {
+        throw new Error(`Dung tích tối thiểu ${requirements.capacity_l}L vượt quá khoảng cho balo cỡ ${requirements.size} (tối đa ${r.max_l}L).`);
+      }
+    }
     return {
-      item_type_id: card.querySelector('.item-type').value,
+      item_type_id: itemTypeId,
       subtype: subtypeVal || null,
       requirements,
       quantity: Number(card.querySelector('.quantity').value),
@@ -359,14 +448,39 @@ document.getElementById('request-form').addEventListener('submit', async (e) => 
 });
 
 
+let pendingAiOpKey = null;
+let pendingAiOpText = null;
+document.getElementById('ai-request-text').addEventListener('input', () => {
+  if (document.getElementById('ai-request-text').value.trim() !== pendingAiOpText) {
+    pendingAiOpKey = null;
+    pendingAiOpText = null;
+  }
+});
+
 document.getElementById('parse-request-btn').addEventListener('click', async () => {
   const btn=document.getElementById('parse-request-btn'), msg=document.getElementById('ai-request-msg');
   const text=document.getElementById('ai-request-text').value.trim();
   if(!text || !getToken()) {msg.textContent='Nhập mô tả và đăng nhập Recipient trước.';return;}
+  const usePhase2Ai = Boolean(
+    presentationData?.policy_status === 'APPROVED' ||
+    (presentationStatus !== 404 && presentationStatus !== 0) ||
+    window.__F6U_PHASE2_ACTIVE__ === true
+  );
+  if (usePhase2Ai && (!pendingAiOpKey || pendingAiOpText !== text)) {
+    pendingAiOpKey = (window.crypto?.randomUUID ? `op-rec-${window.crypto.randomUUID().slice(0, 20)}` : `op-rec-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    pendingAiOpText = text;
+  }
   btn.disabled=true;
   try {
-    const data=await api('/api/v3/ai/parse',{method:'POST',body:JSON.stringify({mode:'request',text})});
-    msg.textContent=`${data.status}: ${data.message} ${data.missing_fields.join(', ')}`;
+    const raw = usePhase2Ai
+      ? await api('/api/v3/phase2/ai/parse',{method:'POST',body:JSON.stringify({mode:'request',text,operation_key:pendingAiOpKey})})
+      : await api('/api/v3/ai/parse',{method:'POST',body:JSON.stringify({mode:'request',text})});
+    const data = usePhase2Ai && raw?.result ? raw.result : raw;
+    if (usePhase2Ai && ['SUCCEEDED', 'FAILED', 'LIMITED', 'OFFLINE'].includes(raw?.usage_status)) {
+      pendingAiOpKey = null;
+      pendingAiOpText = null;
+    }
+    msg.textContent=`${data.status}: ${data.message} ${(data.missing_fields || []).join(', ')}`;
     if(data.status!=='READY') return;
     if(!window.confirm('Dùng bản nháp AI để thay nội dung form hiện tại? Chưa lưu hoặc gửi duyệt.')) return;
     await loadCatalog();
@@ -380,7 +494,7 @@ document.getElementById('parse-request-btn').addEventListener('click', async () 
 
 (async function init() {
   try {
-    await loadCatalog(); resetForm(); await syncAuth();
+    await Promise.all([loadCatalog(), loadPresentation()]); resetForm(); await syncAuth();
     await Promise.all([refreshTokens(), refreshRequests()]);
   } catch(err) { document.getElementById("form-msg").textContent = err.message; }
 })();

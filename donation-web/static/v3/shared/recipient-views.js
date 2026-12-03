@@ -20,15 +20,36 @@ function pageHeader(title, subtitle, actions = []) {
   );
 }
 
-function renderTokenCards(t) {
+const NOTICE_LABELS_VI = {
+  INTAKE_COUNTED: "Kết quả kiểm đếm vật phẩm",
+  DONATION_REVIEWED: "Kết quả xét duyệt quyên góp",
+  REQUEST_REVIEWED: "Kết quả xét duyệt yêu cầu",
+  ALLOCATION_APPROVED: "Đã duyệt phân bổ",
+  READY: "Sẵn sàng nhận vật phẩm",
+  DONOR_RECEIPT: "Người nhận đã xác nhận",
+  RECIPIENT_RECEIPT: "Xác nhận nhận vật phẩm",
+  CANCELLED: "Cam kết đã hủy",
+};
+
+const REASON_LABELS_VI = {
+  NO_DEMAND: "Không có nhu cầu mở",
+  NO_SUPPLY: "Chưa có nguồn cung phù hợp",
+  INCOMPATIBLE: "Thuộc tính hoặc điều kiện chưa tương thích",
+  COMPETITION: "Đang cạnh tranh nguồn cung với yêu cầu khác",
+  AWAITING_CONFIRMATION: "Đang chờ xác nhận giao nhận",
+  INSUFFICIENT_EVIDENCE: "Chưa đủ bằng chứng để kết luận",
+  FULFILLED: "Đã được đáp ứng đủ",
+};
+
+export function renderTokenCards(t) {
   return el(
     "div",
     { className: "grid-4" },
     [
-      ["Hạn mức tháng", t.allowance, `Kỳ ${t.period || "—"}`],
-      ["Khả dụng", t.available, "Có thể dùng để gửi phiếu mới"],
-      ["Đang giữ (HOLD)", t.held, "Đang chờ duyệt hoặc chờ giao nhận"],
-      ["Đã sử dụng (CONSUME)", t.used, "Tính theo số lượng đã xác nhận nhận"],
+      ["Hạn mức tháng", t.allowance, `Điểm yêu cầu vật phẩm · Kỳ ${t.period || "—"}`],
+      ["Điểm khả dụng", t.available, "Có thể dùng để gửi phiếu mới"],
+      ["Đang tạm giữ", t.held, "Đang chờ duyệt hoặc chờ giao nhận"],
+      ["Đã sử dụng", t.used, "Tính theo số lượng đã xác nhận nhận"],
     ].map(([label, val, note]) =>
       el(
         "article",
@@ -39,6 +60,312 @@ function renderTokenCards(t) {
       ),
     ),
   );
+}
+
+export function renderAiAllowancePanel({ signal }) {
+  const host = el(
+    "section",
+    { className: "card stack" },
+    el("h2", {}, "Lượt trợ lý AI hỗ trợ (tách biệt điểm yêu cầu vật phẩm)"),
+    el("p", { className: "muted", role: "status" }, "Đang kiểm tra hạn mức AI..."),
+  );
+
+  function loadAllowance() {
+    clear(host);
+    host.appendChild(el("h2", {}, "Lượt trợ lý AI hỗ trợ (tách biệt điểm yêu cầu vật phẩm)"));
+    host.appendChild(el("p", { className: "muted", role: "status" }, "Đang kiểm tra hạn mức AI..."));
+    api
+      .getAiAllowance({ signal })
+      .then((info) => {
+        clear(host);
+        host.appendChild(el("h2", {}, "Lượt trợ lý AI hỗ trợ (tách biệt điểm yêu cầu vật phẩm)"));
+        if (!info || info.limit === null || info.limit === undefined) {
+          host.appendChild(
+            createAlert(
+              "info",
+              "Chưa thiết lập hạn mức AI",
+              "Lượt dùng AI không khấu trừ vào điểm yêu cầu vật phẩm. Bạn luôn có thể nhập và gửi phiếu thủ công.",
+            ),
+          );
+          return;
+        }
+        const used = Number(info.used ?? 0);
+        const reserved = Number(info.reserved ?? 0);
+        const remaining = Number(info.remaining ?? 0);
+        const limit = Number(info.limit);
+        if (remaining === 0) {
+          host.appendChild(
+            createAlert(
+              "warning",
+              "Đã hết lượt hỗ trợ AI trong ngày",
+              `Kỳ ${info.period_local || "hôm nay (VN)"}: đã dùng ${formatNumberVN(used)}/${formatNumberVN(limit)} (đang xử lý: ${formatNumberVN(reserved)}, còn lại: 0). Điểm yêu cầu vật phẩm không bị ảnh hưởng; bạn vẫn có thể nhập và gửi phiếu thủ công.`,
+            ),
+          );
+          return;
+        }
+        host.appendChild(
+          el(
+            "p",
+            { style: "margin:0" },
+            `Kỳ ${info.period_local || "hôm nay (VN)"}: còn ${formatNumberVN(remaining)}/${formatNumberVN(limit)} lượt (đã dùng: ${formatNumberVN(used)}, đang xử lý: ${formatNumberVN(reserved)}). Lỗi AI hoặc hết lượt không làm trừ điểm yêu cầu vật phẩm.`,
+          ),
+        );
+      })
+      .catch((err) => {
+        if (err instanceof ApiError && err.code === "ABORTED") return;
+        clear(host);
+        host.appendChild(el("h2", {}, "Lượt trợ lý AI hỗ trợ (tách biệt điểm yêu cầu vật phẩm)"));
+        if (err instanceof ApiError && err.status === 404) {
+          host.appendChild(
+            el("p", { className: "small muted", style: "margin:0" }, "Hạn mức lượt AI Phase 2 chưa được kích hoạt trên máy chủ; biểu mẫu thủ công luôn hoạt động bình thường và không trừ điểm yêu cầu vật phẩm khi AI lỗi."),
+          );
+        } else {
+          host.appendChild(
+            createAlert(
+              "warning",
+              err?.status === 429 ? "Tạm giới hạn truy vấn hạn mức AI" : "Chưa tải được hạn mức AI",
+              `${err?.message || "Bạn vẫn có thể tạo và gửi phiếu thủ công."} Điểm yêu cầu vật phẩm không bị ảnh hưởng.`,
+            ),
+          );
+          host.appendChild(el("div", {}, el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: loadAllowance }, "Thử lại")));
+        }
+      });
+  }
+
+  loadAllowance();
+  return host;
+}
+
+export function renderOwnerNoticesPanel({ signal, itemLabels = {} }) {
+  const host = el("section", { className: "card stack" }, el("h2", {}, "Thông báo của tôi"), el("p", { className: "muted", role: "status" }, "Đang tải thông báo..."));
+  const pageLimit = 10;
+  let currentOffset = 0;
+  let unreadOnly = false;
+  let loadedItems = [];
+  let isLoading = false;
+  let loadSeq = 0;
+
+  async function loadNotices(reset = true) {
+    if (!reset && isLoading) return;
+    const seq = ++loadSeq;
+    isLoading = true;
+    const nextOffset = reset ? 0 : currentOffset;
+    if (reset) {
+      currentOffset = 0;
+      loadedItems = [];
+      clear(host);
+      host.appendChild(el("h2", {}, "Thông báo của tôi"));
+      host.appendChild(el("p", { className: "muted", role: "status" }, "Đang tải thông báo..."));
+    }
+    try {
+      const page = await api.listNotices({ unread_only: unreadOnly, limit: pageLimit, offset: nextOffset }, { signal });
+      if (seq !== loadSeq) return;
+      const batch = Array.isArray(page?.items) ? page.items : [];
+      loadedItems = reset ? batch : [...loadedItems, ...batch];
+      const unreadCount = Number(page?.unread_count || 0);
+      const hasMore = batch.length === pageLimit;
+
+      clear(host);
+      host.appendChild(
+        el(
+          "div",
+          { className: "inline-between" },
+          el("h2", { style: "margin:0" }, "Thông báo của tôi"),
+          el(
+            "div",
+            { className: "inline-row" },
+            el("span", { className: "badge" }, `Chưa đọc: ${formatNumberVN(unreadCount)}`),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                onClick: () => {
+                  unreadOnly = !unreadOnly;
+                  loadNotices(true);
+                },
+              },
+              unreadOnly ? "Hiện tất cả" : "Chỉ chưa đọc",
+            ),
+          ),
+        ),
+      );
+      if (loadedItems.length === 0) {
+        host.appendChild(el("div", { className: "empty-state" }, unreadOnly ? "Không có thông báo chưa đọc." : "Chưa có thông báo mới."));
+        return;
+      }
+      for (const n of loadedItems) {
+        const titleVi = NOTICE_LABELS_VI[n.type] || "Thông báo hệ thống";
+        const itemLabel = n.item_type_id ? (itemLabels[n.item_type_id] || n.item_type_id) : null;
+        const metaParts = [formatDateTimeVN(n.created_at)];
+        if (itemLabel) metaParts.push(itemLabel);
+        if (n.quantity !== null && n.quantity !== undefined) metaParts.push(`SL: ${formatNumberVN(n.quantity)}`);
+
+        const markBtn = !n.read_at
+          ? el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                onClick: async () => {
+                  markBtn.disabled = true;
+                  try {
+                    await api.markNoticeRead(n.id, { signal });
+                    announce("Đã đánh dấu thông báo đã đọc.");
+                    await loadNotices(true);
+                  } catch {
+                    markBtn.disabled = false;
+                  }
+                },
+              },
+              "Đánh dấu đã đọc",
+            )
+          : el("span", { className: "small muted" }, `Đã đọc ${formatDateTimeVN(n.read_at)}`);
+        host.appendChild(
+          el(
+            "article",
+            { className: "sub-card inline-between" },
+            el(
+              "div",
+              { className: "stack" },
+              el("strong", {}, titleVi),
+              el("p", { style: "margin:0" }, n.message),
+              el("span", { className: "small muted" }, metaParts.join(" · ")),
+            ),
+            markBtn,
+          ),
+        );
+      }
+      if (hasMore) {
+        const moreBtn = el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            onClick: () => {
+              if (isLoading) return;
+              moreBtn.disabled = true;
+              currentOffset = nextOffset + pageLimit;
+              loadNotices(false);
+            },
+          },
+          "Xem thêm thông báo",
+        );
+        host.appendChild(el("div", {}, moreBtn));
+      }
+    } catch (err) {
+      if (seq !== loadSeq) return;
+      if (err instanceof ApiError && err.code === "ABORTED") return;
+      clear(host);
+      host.appendChild(el("h2", {}, "Thông báo của tôi"));
+      if (err instanceof ApiError && err.status === 404) {
+        host.appendChild(el("p", { className: "small muted", style: "margin:0" }, "Cổng thông báo Phase 2 chưa được kích hoạt trên máy chủ."));
+      } else {
+        host.appendChild(createAlert("warning", "Không tải được thông báo", err?.message || "Lỗi kết nối."));
+        host.appendChild(el("div", {}, el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: () => loadNotices(true) }, "Thử lại")));
+      }
+    } finally {
+      if (seq === loadSeq) isLoading = false;
+    }
+  }
+
+  loadNotices(true);
+  return host;
+}
+
+export function renderOwnerReasonsPanel({ signal, itemLabels = {} }) {
+  const host = el("section", { className: "card stack" }, el("h2", {}, "Giải thích trạng thái ghép hàng (ẩn danh)"), el("p", { className: "muted", role: "status" }, "Đang tải giải thích..."));
+  const pageLimit = 10;
+  let currentOffset = 0;
+  let loadedItems = [];
+  let isLoading = false;
+  let loadSeq = 0;
+
+  async function loadReasons(reset = true) {
+    if (!reset && isLoading) return;
+    const seq = ++loadSeq;
+    isLoading = true;
+    const nextOffset = reset ? 0 : currentOffset;
+    if (reset) {
+      currentOffset = 0;
+      loadedItems = [];
+      clear(host);
+      host.appendChild(el("h2", {}, "Giải thích trạng thái ghép hàng (ẩn danh)"));
+      host.appendChild(el("p", { className: "muted", role: "status" }, "Đang tải giải thích..."));
+    }
+    try {
+      const page = await api.getMyReasons({ limit: pageLimit, offset: nextOffset }, { signal });
+      if (seq !== loadSeq) return;
+      const batch = Array.isArray(page?.items) ? page.items : [];
+      loadedItems = reset ? batch : [...loadedItems, ...batch];
+      const total = Number(page?.total ?? loadedItems.length);
+      const hasMore = loadedItems.length < total && batch.length > 0;
+
+      clear(host);
+      host.appendChild(
+        el(
+          "div",
+          { className: "inline-between" },
+          el("h2", { style: "margin:0" }, "Giải thích trạng thái ghép hàng (ẩn danh)"),
+          page?.as_of ? el("span", { className: "small muted" }, `Cập nhật: ${formatDateTimeVN(page.as_of)}`) : null,
+        ),
+      );
+      if (loadedItems.length === 0) {
+        host.appendChild(el("div", { className: "empty-state" }, "Chưa có lý do tồn đọng nào cho các yêu cầu của bạn."));
+        return;
+      }
+      for (const r of loadedItems) {
+        const itemLabel = itemLabels[r.item_type_id] || r.item_type_id || "Vật phẩm";
+        const reasonLabel = REASON_LABELS_VI[r.reason_code] || "Trạng thái phân bổ";
+        host.appendChild(
+          el(
+            "article",
+            { className: "sub-card stack" },
+            el(
+              "div",
+              { className: "inline-between" },
+              el("strong", {}, `${itemLabel} — ${reasonLabel}`),
+              el("span", { className: "small muted" }, `${r.quantity !== undefined ? `SL: ${formatNumberVN(r.quantity)} · ` : ""}${r.evaluated_at ? formatDateTimeVN(r.evaluated_at) : ""}`),
+            ),
+            el("p", { style: "margin:0" }, r.message),
+          ),
+        );
+      }
+      if (hasMore) {
+        const moreBtn = el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            onClick: () => {
+              if (isLoading) return;
+              moreBtn.disabled = true;
+              currentOffset = nextOffset + pageLimit;
+              loadReasons(false);
+            },
+          },
+          `Xem thêm (${formatNumberVN(loadedItems.length)}/${formatNumberVN(total)})`,
+        );
+        host.appendChild(el("div", {}, moreBtn));
+      }
+    } catch (err) {
+      if (seq !== loadSeq) return;
+      if (err instanceof ApiError && err.code === "ABORTED") return;
+      clear(host);
+      host.appendChild(el("h2", {}, "Giải thích trạng thái ghép hàng (ẩn danh)"));
+      if (err instanceof ApiError && err.status === 404) {
+        host.appendChild(el("p", { className: "small muted", style: "margin:0" }, "Chức năng giải thích lý do Phase 2 chưa được kích hoạt trên máy chủ."));
+      } else {
+        host.appendChild(createAlert("warning", "Không tải được giải thích trạng thái", err?.message || "Lỗi kết nối."));
+        host.appendChild(el("div", {}, el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: () => loadReasons(true) }, "Thử lại")));
+      }
+    } finally {
+      if (seq === loadSeq) isLoading = false;
+    }
+  }
+
+  loadReasons(true);
+  return host;
 }
 
 /* ==================== 1. RECIPIENT DASHBOARD ==================== */
@@ -55,7 +382,7 @@ function renderRecipientDashboard({ user, signal }) {
     .catch((err) => {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(tokenHost);
-      tokenHost.appendChild(createAlert("warning", "Chưa tải được hạn mức token", err?.message || "Chính sách token có thể đang ở trạng thái DRAFT."));
+      tokenHost.appendChild(createAlert("warning", "Chưa tải được điểm yêu cầu vật phẩm", err?.message || "Chính sách điểm yêu cầu vật phẩm có thể đang ở trạng thái DRAFT."));
     });
 
   api
@@ -112,46 +439,90 @@ function renderRecipientDashboard({ user, signal }) {
       requestsHost.appendChild(createAlert("danger", "Không tải được danh sách phiếu", err?.message || "Lỗi kết nối."));
     });
 
+  const itemLabels = {};
+  const noticesHost = el("div");
+  const reasonsHost = el("div");
+  api
+    .getCatalog("", { signal })
+    .then((cat) => {
+      for (const item of cat?.items || []) {
+        itemLabels[item.id] = item.name;
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (!signal?.aborted) {
+        noticesHost.replaceWith(renderOwnerNoticesPanel({ signal, itemLabels }));
+        reasonsHost.replaceWith(renderOwnerReasonsPanel({ signal, itemLabels }));
+      }
+    });
+
   return el(
     "div",
     { className: "stack" },
     pageHeader(
       `Xin chào, ${user.display_name || user.username}`,
-      "Tạo phiếu nhu cầu cá nhân nhiều món, theo dõi hạn mức token và xác nhận nhận đồ trực tuyến.",
+      "Tạo phiếu nhu cầu cá nhân nhiều món, theo dõi điểm yêu cầu vật phẩm và xác nhận nhận đồ trực tuyến.",
       [
         el("a", { className: "btn btn-primary", href: "#/recipient/requests/new" }, "+ Tạo phiếu yêu cầu"),
         el("a", { className: "btn btn-secondary", href: "#/recipient/catalog" }, "Danh mục vật phẩm"),
       ],
     ),
     tokenHost,
+    renderAiAllowancePanel({ signal }),
     requestsHost,
+    noticesHost,
+    reasonsHost,
   );
 }
 
 /* ==================== 2. CREATE / EDIT REQUEST FORM ==================== */
-function renderRecipientFormEditor({ editId = null, signal }) {
+export function renderRecipientFormEditor({ editId = null, signal, phase2Active = false }) {
   const feedbackBox = el("div", { className: "stack" });
   const formHost = el("div", { className: "stack" }, el("p", { className: "muted", role: "status" }, "Đang tải danh mục chuẩn V3..."));
 
   let catalogItems = [];
   let requestSafetyYes = [];
+  let presentation = null;
   let lineCards = [];
 
   Promise.all([
     api.getCatalog("", { signal }),
     editId ? api.getRequest(editId, { signal }) : Promise.resolve(null),
+    api.getCatalogPresentation({ signal }).then(
+      (data) => ({ ok: true, data, status: 200 }),
+      (err) => ({ ok: false, data: null, status: err?.status ?? 0, code: err?.code, message: err?.message }),
+    ),
   ])
-    .then(([catData, existingForm]) => {
+    .then(([catData, existingForm, presRes]) => {
+      if (presRes.code === "ABORTED") return;
       catalogItems = Array.isArray(catData?.items) ? catData.items : [];
       requestSafetyYes = Array.isArray(catData?.request_safety_yes) ? catData.request_safety_yes : [];
+      presentation = presRes.ok && presRes.data && typeof presRes.data === "object" ? presRes.data : null;
+      const runtimePhase2 = Boolean(
+        phase2Active ||
+          (typeof window !== "undefined" && window.__F6U_PHASE2_ACTIVE__ === true) ||
+          presentation?.policy_status === "APPROVED" ||
+          (!presRes.ok && presRes.status !== 404),
+      );
       clear(formHost);
+
+      if (!presRes.ok && presRes.status !== 404) {
+        formHost.appendChild(
+          createAlert(
+            "warning",
+            "Không tải được cấu hình trình bày danh mục Phase 2",
+            "Biểu mẫu nhập tay vẫn hoạt động bình thường; hệ thống không tự chuyển về AI cũ để tránh lệch hạn mức.",
+          ),
+        );
+      }
 
       if (catData?.policy_status && catData.policy_status !== "ACTIVE") {
         formHost.appendChild(
           createAlert(
             "warning",
-            `Chính sách hạn mức đang ở trạng thái ${catData.policy_status}`,
-            "Bạn có thể lưu bản nháp (DRAFT); thao tác gửi duyệt (submit) chỉ hoạt động khi chính sách quota được kích hoạt.",
+            `Chính sách điểm yêu cầu vật phẩm đang ở trạng thái ${catData.policy_status}`,
+            "Bạn có thể lưu bản nháp (DRAFT); thao tác gửi duyệt (submit) chỉ hoạt động khi chính sách được kích hoạt.",
           ),
         );
       }
@@ -167,11 +538,11 @@ function renderRecipientFormEditor({ editId = null, signal }) {
       });
 
       const linesContainer = el("div", { className: "stack" });
-      const estimateBanner = el("div", { className: "sub-card small" }, "Ước tính chi phí token: 0 token (mức chính thức do máy chủ tính khi gửi duyệt).");
+      const estimateBanner = el("div", { className: "sub-card small" }, "Ước tính điểm yêu cầu vật phẩm: 0 điểm (mức chính thức do máy chủ tính và khóa khi gửi duyệt).");
 
       function updateEstimate() {
         const total = lineCards.reduce((sum, c) => sum + c.getEstimatedTokens(), 0);
-        estimateBanner.textContent = `Ước tính chi phí token theo giá tham chiếu catalog: ${formatNumberVN(total)} token (máy chủ sẽ kiểm tra hạn mức và family cap khi bạn bấm Gửi duyệt).`;
+        estimateBanner.textContent = `Ước tính điểm yêu cầu vật phẩm theo giá tham chiếu danh mục: ${formatNumberVN(total)} điểm (máy chủ sẽ kiểm tra hạn mức và giới hạn nhóm vật phẩm khi bạn bấm Gửi duyệt).`;
       }
 
       function renumberCards() {
@@ -186,6 +557,7 @@ function renderRecipientFormEditor({ editId = null, signal }) {
           initialLine,
           catalogItems,
           requestSafetyYes,
+          presentation,
           signal,
           onChange: updateEstimate,
           onRemove: (targetCard) => {
@@ -207,6 +579,7 @@ function renderRecipientFormEditor({ editId = null, signal }) {
       const aiHelper = createAiDraftAssistant({
         mode: "request",
         signal,
+        usePhase2Ai: runtimePhase2,
         onApplyDraft: (draft) => {
           if (draft?.purpose && !purposeInput.value.trim()) {
             purposeInput.value = draft.purpose;
@@ -350,11 +723,11 @@ function renderRecipientRequestsList({ signal }) {
                 onClick: () => {
                   createModal({
                     title: `Gửi duyệt phiếu yêu cầu #${f.id}?`,
-                    confirmLabel: "Xác nhận gửi duyệt & giữ token",
+                    confirmLabel: "Xác nhận gửi duyệt & giữ điểm yêu cầu",
                     bodyNode: el(
                       "p",
                       { style: "margin:0" },
-                      "Hệ thống sẽ kiểm tra điều kiện hợp lệ, tạm giữ (HOLD) hạn mức token theo tháng và đánh giá tự động. Nếu hợp lệ và AI không cảnh báo, phiếu sẽ tự động vào hàng chờ phân bổ.",
+                      "Hệ thống sẽ kiểm tra điều kiện hợp lệ, tạm giữ điểm yêu cầu vật phẩm theo tháng và đánh giá tự động. Nếu hợp lệ và AI không cảnh báo, phiếu sẽ tự động vào hàng chờ phân bổ.",
                     ),
                     onConfirm: async ({ close }) => {
                       const updated = await api.submitRequest(f.id, { signal });
@@ -406,8 +779,8 @@ function renderRecipientRequestsList({ signal }) {
                 onClick: () => {
                   const warnText =
                     f.status === "APPROVED"
-                      ? "Với phiếu đã APPROVED, hệ thống chỉ hủy phần số lượng chưa được ghép cam kết (remaining) và hoàn lại token tương ứng; các cam kết đang giữ vẫn giữ nguyên."
-                      : "Phiếu sẽ bị hủy và giải phóng toàn bộ token đang tạm giữ (nếu có).";
+                      ? "Với phiếu đã được duyệt, hệ thống chỉ hủy phần số lượng chưa được ghép cam kết và hoàn lại điểm yêu cầu vật phẩm tương ứng; các cam kết đang giữ vẫn giữ nguyên."
+                      : "Phiếu sẽ bị hủy và giải phóng toàn bộ điểm yêu cầu vật phẩm đang tạm giữ (nếu có).";
                   createModal({
                     title: `Hủy phiếu yêu cầu #${f.id}?`,
                     confirmLabel: "Xác nhận hủy",
@@ -441,7 +814,7 @@ function renderRecipientRequestsList({ signal }) {
             el("td", {}, `#${l.line_order}`),
             el("td", {}, el("strong", {}, l.item_type_id), el("div", { className: "small muted" }, `Subtype: ${l.subtype || "Bất kỳ"}`)),
             el("td", {}, renderStatusBadge("condition", l.min_condition)),
-            el("td", { className: "tabular-nums" }, `${l.token_cost} token/đv`),
+            el("td", { className: "tabular-nums" }, `${l.token_cost} điểm/đv`),
             el(
               "td",
               { className: "tabular-nums" },
@@ -461,6 +834,9 @@ function renderRecipientRequestsList({ signal }) {
               el("div", { className: "inline-row" }, actions),
             ),
             el("p", { style: "margin:0" }, el("strong", {}, "Mục đích: "), f.purpose),
+            f.status === "APPROVED"
+              ? el("p", { className: "small muted", style: "margin:0" }, "Đã duyệt vào hàng chờ phân bổ (chưa đồng nghĩa đã ghép cam kết hoặc đã nhận hàng).")
+              : null,
             el(
               "p",
               { className: "small muted", style: "margin:0" },
@@ -508,17 +884,18 @@ function renderRecipientTokens({ signal }) {
     .then((t) => {
       clear(host);
       host.appendChild(renderTokenCards(t));
+      host.appendChild(renderAiAllowancePanel({ signal }));
       host.appendChild(
         el(
           "section",
           { className: "card stack" },
-          el("h2", {}, "Quy tắc tính hạn mức hỗ trợ"),
+          el("h2", {}, "Quy tắc tính điểm yêu cầu vật phẩm"),
           el(
             "ul",
             { style: "margin:0; padding-left: 20px;" },
-            el("li", {}, "Token là hạn mức số lượng vật phẩm được hỗ trợ theo tháng (không phải tiền tệ hay LLM API token)."),
-            el("li", {}, "Khi bạn gửi phiếu hợp lệ, số token tương ứng được tạm giữ (HOLD); chỉ khi bạn xác nhận đã nhận hàng trực tuyến thì token mới chuyển sang đã sử dụng (CONSUME)."),
-            el("li", {}, "Nếu phiếu bị từ chối hoặc bạn hủy phần nhu cầu chưa ghép cam kết, token được giải phóng (RELEASE) về số dư khả dụng."),
+            el("li", {}, "Điểm yêu cầu vật phẩm là hạn mức số lượng vật phẩm được hỗ trợ theo tháng (không phải tiền tệ hay lượt gọi AI/Groq)."),
+            el("li", {}, "Khi bạn gửi phiếu hợp lệ, điểm tương ứng được tạm giữ; chỉ khi bạn xác nhận đã nhận hàng trực tuyến thì điểm mới chuyển sang đã sử dụng."),
+            el("li", {}, "Nếu phiếu bị từ chối hoặc bạn hủy phần nhu cầu chưa ghép cam kết, điểm yêu cầu vật phẩm được hoàn trả về số dư khả dụng. Giới hạn nhóm vật phẩm được kiểm tra riêng tại máy chủ."),
           ),
         ),
       );
@@ -526,13 +903,13 @@ function renderRecipientTokens({ signal }) {
     .catch((err) => {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(host);
-      host.appendChild(createAlert("danger", "Không tải được thông tin hạn mức", err?.message || "Lỗi kết nối."));
+      host.appendChild(createAlert("danger", "Không tải được thông tin điểm yêu cầu vật phẩm", err?.message || "Lỗi kết nối."));
     });
 
   return el(
     "div",
     { className: "stack" },
-    pageHeader("Hạn mức hỗ trợ (Token)", "Số liệu được đồng bộ trực tiếp từ sổ cái token trên máy chủ."),
+    pageHeader("Điểm yêu cầu vật phẩm", "Số liệu được đồng bộ trực tiếp từ sổ cái trên máy chủ (giờ Việt Nam)."),
     host,
   );
 }
@@ -611,7 +988,7 @@ function renderRecipientResults({ user, signal }) {
                         { style: "margin:0" },
                         isReplay
                           ? `Đang đối soát lại yêu cầu nhận ${formatNumberVN(existingIntent.payload.quantity)} đơn vị ${r.item_type_id} (số lượng còn giữ hiện tại trên máy chủ: ${formatNumberVN(r.reserved_quantity)}).`
-                          : `Bạn có thể xác nhận nhận một phần hoặc toàn bộ (1 đến ${formatNumberVN(r.reserved_quantity)} đơn vị ${r.item_type_id}). Hệ thống sẽ khấu trừ token (CONSUME) đúng theo số lượng thực nhận.`,
+                          : `Bạn có thể xác nhận nhận một phần hoặc toàn bộ (1 đến ${formatNumberVN(r.reserved_quantity)} đơn vị ${r.item_type_id}). Hệ thống sẽ khấu trừ điểm yêu cầu vật phẩm đúng theo số lượng thực nhận.`,
                       ),
                       el("div", { className: "field" }, el("label", { className: "field-label" }, "Số lượng đã nhận *"), qtyInput),
                       el("div", { className: "field" }, el("label", { className: "field-label" }, "Ghi chú"), reasonInput),

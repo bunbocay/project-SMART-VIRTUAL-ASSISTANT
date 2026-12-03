@@ -248,10 +248,10 @@ export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
 }
 
 /**
- * G2 AI Draft Assistant (POST /api/v3/ai/parse).
+ * G2 AI Draft Assistant (POST /api/v3/ai/parse hoặc /api/v3/phase2/ai/parse khi Phase 2 active).
  * Chỉ tạo bản nháp để người dùng kiểm tra; tuyệt đối không tự lưu hoặc tự submit.
  */
-export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
+export function createAiDraftAssistant({ mode, onApplyDraft, signal, usePhase2Ai = false }) {
   const textarea = el("textarea", {
     id: `ai-draft-text-${mode}`,
     className: "textarea",
@@ -265,6 +265,22 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
 
   const parseBtn = el("button", { type: "button", className: "btn btn-earth" }, "Phân tích bản nháp bằng AI");
   const feedbackBox = el("div", { className: "stack" });
+  let pendingOpKey = null;
+  let pendingOpText = null;
+
+  textarea.addEventListener("input", () => {
+    if (textarea.value.trim() !== pendingOpText) {
+      pendingOpKey = null;
+      pendingOpText = null;
+    }
+  });
+
+  function makeOperationKey() {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `op-${mode}-${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
+    }
+    return `op-${mode}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  }
 
   parseBtn.addEventListener("click", async () => {
     const text = textarea.value.trim();
@@ -275,22 +291,40 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
       return;
     }
 
+    if (!pendingOpKey || pendingOpText !== text) {
+      pendingOpKey = makeOperationKey();
+      pendingOpText = text;
+    }
+
     parseBtn.disabled = true;
     parseBtn.textContent = "Đang phân tích...";
     try {
-      const res = await api.aiParse({ mode, text }, { signal });
+      const raw = usePhase2Ai
+        ? await api.aiParsePhase2({ mode, text, operation_key: pendingOpKey }, { signal })
+        : await api.aiParse({ mode, text }, { signal });
+      const res = usePhase2Ai && raw?.result ? raw.result : raw;
+      if (usePhase2Ai && (raw?.usage_status === "SUCCEEDED" || raw?.usage_status === "FAILED" || raw?.usage_status === "LIMITED" || raw?.usage_status === "OFFLINE")) {
+        pendingOpKey = null;
+        pendingOpText = null;
+      }
       clear(feedbackBox);
 
       const status = res?.status || "UNAVAILABLE";
       const missing = Array.isArray(res?.missing_fields) ? res.missing_fields : [];
       const draftLines = Array.isArray(res?.draft?.lines) ? res.draft.lines : [];
+      const remainingNote =
+        usePhase2Ai && raw
+          ? raw.remaining_draft_calls === null || raw.remaining_draft_calls === undefined
+            ? " (Hạn mức AI: chưa thiết lập)"
+            : ` (Còn lại ${formatNumberVN(raw.remaining_draft_calls)} lượt AI hôm nay)`
+          : "";
 
       if (status === "UNAVAILABLE") {
         feedbackBox.appendChild(
           createAlert(
             "warning",
-            "Trợ lý AI hiện chưa khả dụng (UNAVAILABLE)",
-            res?.message || "Dịch vụ AI chưa cấu hình hoặc tạm gián đoạn. Bạn vẫn có thể nhập tay đầy đủ các dòng bên dưới.",
+            "Trợ lý AI hiện chưa khả dụng",
+            `${res?.message || "Dịch vụ AI chưa cấu hình hoặc tạm gián đoạn. Bạn vẫn có thể nhập tay đầy đủ các dòng bên dưới."}${remainingNote}`,
           ),
         );
         return;
@@ -299,8 +333,8 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
       const tone = status === "READY" ? "success" : "warning";
       const title =
         status === "READY"
-          ? "AI đã chuẩn hóa bản nháp (chưa lưu vào hệ thống)"
-          : "AI cần bạn bổ sung hoặc xác nhận thêm thông tin";
+          ? `AI đã chuẩn hóa bản nháp (chưa lưu vào hệ thống)${remainingNote}`
+          : `AI cần bạn bổ sung hoặc xác nhận thêm thông tin${remainingNote}`;
 
       const detailNodes = [
         el("p", { style: "margin-bottom: 8px;" }, res?.message || "Vui lòng kiểm tra kỹ từng dòng và thuộc tính trước khi lưu."),
@@ -339,7 +373,25 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
     } catch (err) {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(feedbackBox);
-      feedbackBox.appendChild(createAlert("danger", "Không gọi được trợ lý AI", err?.message || "Vui lòng nhập tay bên dưới."));
+      if (err instanceof ApiError && err.status === 409) {
+        feedbackBox.appendChild(
+          createAlert(
+            "warning",
+            "Thao tác AI đã được xử lý trước đó hoặc đang xung đột",
+            `${err.message} Bản nháp hiện tại trong form của bạn vẫn được giữ nguyên (không gọi lặp lại).`,
+          ),
+        );
+      } else if (err instanceof ApiError && err.status === 429) {
+        feedbackBox.appendChild(
+          createAlert(
+            "warning",
+            "Đã chạm giới hạn lượt hỗ trợ AI tạm thời",
+            `${err.message} Điểm yêu cầu vật phẩm không bị ảnh hưởng; bạn vẫn có thể nhập và gửi phiếu thủ công.`,
+          ),
+        );
+      } else {
+        feedbackBox.appendChild(createAlert("danger", "Không gọi được trợ lý AI", `${err?.message || "Vui lòng nhập tay bên dưới."} Bản nháp trong form vẫn được giữ nguyên.`));
+      }
     } finally {
       parseBtn.disabled = false;
       parseBtn.textContent = "Phân tích bản nháp bằng AI";
@@ -361,6 +413,90 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
   );
 }
 
+function getActiveRulesForLine(presentation, mode, itemTypeId) {
+  const rules = Array.isArray(presentation?.conditional_rules) ? presentation.conditional_rules : [];
+  const isApproved = presentation?.policy_status === "APPROVED";
+  return rules.filter(
+    (r) =>
+      Array.isArray(r.modes) &&
+      r.modes.includes(mode) &&
+      Array.isArray(r.item_type_ids) &&
+      r.item_type_ids.includes(itemTypeId) &&
+      (r.status === "EXISTING" || (isApproved && r.status !== "BLOCKED_POLICY")),
+  );
+}
+
+/**
+ * Kiểm tra quy tắc thuộc tính theo Phase 1 baseline + metadata đã ký từ server (không hardcode ngưỡng Phase 2).
+ */
+export function validateConditionalLineAttributes({ mode, itemTypeId, subtype, attrs, presentation = null }) {
+  if (!attrs || typeof attrs !== "object") return;
+  const isSupply = mode === "donation";
+
+  // Phase 1 EXISTING rules (P2-R01, P2-R02)
+  if (itemTypeId === "NOTEBOOK" && attrs.pages !== undefined && attrs.blank_pages !== undefined) {
+    if (Number(attrs.blank_pages) > Number(attrs.pages)) {
+      throw new Error("Số trang trắng không được vượt tổng số trang.");
+    }
+  }
+  if (itemTypeId === "BACKPACK" && attrs.laptop_compartment === "NO" && attrs.max_laptop_inches !== undefined) {
+    throw new Error("Balo không có ngăn máy tính thì không nhập cỡ máy tính tối đa.");
+  }
+
+  // Signed Phase 2 rules driven exclusively by server presentation DTO
+  if (presentation?.policy_status !== "APPROVED") return;
+
+  for (const rule of getActiveRulesForLine(presentation, mode, itemTypeId)) {
+    const when = rule.when || {};
+    const matchesWhen =
+      (!when.field || attrs[when.field] === when.eq) &&
+      (!when.subtype || subtype === when.subtype) &&
+      (!Array.isArray(when.all_present) || when.all_present.every((k) => attrs[k] !== undefined && attrs[k] !== null && attrs[k] !== ""));
+    if (!matchesWhen) continue;
+
+    const assertion = rule.assert || {};
+    if (Array.isArray(assertion.forbid_non_null)) {
+      for (const fk of assertion.forbid_non_null) {
+        if (attrs[fk] !== undefined && attrs[fk] !== null && attrs[fk] !== "") {
+          throw new Error(rule.message_vi || `Thuộc tính ${fk} không áp dụng với lựa chọn hiện tại.`);
+        }
+      }
+    }
+    if (assertion.op === "mode_aware_capacity_size_consistency") {
+      const ranges = presentation?.[assertion.policy_ref || "backpack_capacity_size_ranges"];
+      const sizeRange = ranges && attrs.size ? ranges[attrs.size] : null;
+      const cap = Number(attrs.capacity_l);
+      if (sizeRange && Number.isFinite(cap)) {
+        if (isSupply && (cap < sizeRange.min_l || cap > sizeRange.max_l)) {
+          throw new Error(`Balo cỡ ${attrs.size} cần dung tích thực tế trong khoảng ${sizeRange.min_l}–${sizeRange.max_l}L.`);
+        }
+        if (!isSupply && cap > sizeRange.max_l) {
+          throw new Error(`Dung tích tối thiểu ${cap}L vượt quá khoảng của balo cỡ ${attrs.size} (tối đa ${sizeRange.max_l}L).`);
+        }
+      }
+    }
+  }
+}
+
+function getForbiddenKeysForLine(itemTypeId, subtype, inputsMap, mode, presentation = null) {
+  const forbidden = new Set();
+  if (itemTypeId === "BACKPACK" && inputsMap.get("laptop_compartment")?.value === "NO") {
+    forbidden.add("max_laptop_inches");
+  }
+  if (presentation?.policy_status === "APPROVED") {
+    for (const rule of getActiveRulesForLine(presentation, mode, itemTypeId)) {
+      const when = rule.when || {};
+      const matchesWhen =
+        (!when.field || inputsMap.get(when.field)?.value === when.eq) &&
+        (!when.subtype || subtype === when.subtype);
+      if (matchesWhen && Array.isArray(rule.assert?.forbid_non_null)) {
+        for (const fk of rule.assert.forbid_non_null) forbidden.add(fk);
+      }
+    }
+  }
+  return forbidden;
+}
+
 /**
  * Thẻ nhập liệu động cho 1 dòng vật phẩm (Donor hoặc Recipient).
  * Tự động tải schema từ GET /api/v3/catalog/{id}/fields?mode=...
@@ -371,6 +507,7 @@ export function createLineEditorCard({
   initialLine = null,
   catalogItems = [],
   requestSafetyYes = [],
+  presentation = null,
   onRemove,
   onChange,
   signal,
@@ -382,6 +519,71 @@ export function createLineEditorCard({
   let loadSeq = 0;
   let lookupSeq = 0;
   let specLoadError = null;
+  let inputsMap = new Map();
+  let fieldWrapsMap = new Map();
+  let fieldWarnMap = new Map();
+
+  function applyConditionalControls(controllingEl = null, confirmClear = false) {
+    const itemTypeId = typeSelect.value;
+    const forbidden = getForbiddenKeysForLine(itemTypeId, subtypeSelect.value, inputsMap, mode, presentation);
+    const conflictInputs = [...forbidden]
+      .map((k) => inputsMap.get(k))
+      .filter((inp) => inp && inp.value.trim() !== "");
+
+    if (confirmClear && conflictInputs.length > 0 && controllingEl) {
+      const msg = "Thay đổi lựa chọn này sẽ xóa giá trị đã nhập ở trường không tương thích. Bạn có muốn tiếp tục?";
+      if (typeof window !== "undefined" && typeof window.confirm === "function" && !window.confirm(msg)) {
+        controllingEl.value = controllingEl.dataset.prevValue ?? "";
+        return false;
+      }
+    }
+
+    for (const [k, inp] of inputsMap.entries()) {
+      const isForbidden = forbidden.has(k);
+      const hasValue = inp.value.trim() !== "";
+      const warnBox = fieldWarnMap.get(k);
+      const wrap = fieldWrapsMap.get(k);
+
+      if (isForbidden && !confirmClear && hasValue) {
+        // Giữ nguyên giá trị cũ khi tải bản nháp/legacy, chỉ cảnh báo và yêu cầu người dùng xác nhận sửa/xóa
+        inp.disabled = false;
+        if (wrap) wrap.hidden = false;
+        if (warnBox) {
+          clear(warnBox);
+          warnBox.hidden = false;
+          warnBox.appendChild(
+            el("span", { className: "small", style: "color:var(--danger,#a83232);margin-right:8px;" }, "Giá trị cũ xung đột với lựa chọn hiện tại — hãy xóa hoặc chỉnh lại trước khi lưu."),
+          );
+          warnBox.appendChild(
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                onClick: () => {
+                  inp.value = "";
+                  applyConditionalControls(null, false);
+                  if (typeof onChange === "function") onChange();
+                },
+              },
+              "Xóa giá trị cũ",
+            ),
+          );
+        }
+        continue;
+      }
+
+      if (warnBox) {
+        clear(warnBox);
+        warnBox.hidden = true;
+      }
+      inp.disabled = isForbidden;
+      if (isForbidden) inp.value = "";
+      if (wrap) wrap.hidden = isForbidden;
+    }
+    if (controllingEl) controllingEl.dataset.prevValue = controllingEl.value;
+    return true;
+  }
 
   const lookupInput = el("input", {
     type: "search",
@@ -506,6 +708,9 @@ export function createLineEditorCard({
     const seq = ++loadSeq;
     currentSpec = null;
     specLoadError = null;
+    inputsMap = new Map();
+    fieldWrapsMap = new Map();
+    fieldWarnMap = new Map();
     clear(attrsGrid);
     attrsSection.hidden = true;
     expiryField.hidden = true;
@@ -612,25 +817,34 @@ export function createLineEditorCard({
           if (presetAttrs[f.key] !== undefined && presetAttrs[f.key] !== null) {
             inputNode.value = String(presetAttrs[f.key]);
           }
+          inputNode.dataset.prevValue = inputNode.value;
+
+          const warnWrap = el("div", { className: "field-hint", hidden: true });
+          const fieldWrap = el(
+            "div",
+            { className: "field" },
+            el("label", { className: "field-label small" }, labelText),
+            isSafetyYes && isSupply
+              ? el("div", { className: "field-hint" }, "Chỉ chọn YES khi món đồ thực sự đạt điều kiện này.")
+              : null,
+            inputNode,
+            warnWrap,
+          );
+          inputsMap.set(f.key, inputNode);
+          fieldWrapsMap.set(f.key, fieldWrap);
+          fieldWarnMap.set(f.key, warnWrap);
 
           inputNode.addEventListener("change", () => {
+            applyConditionalControls(inputNode, true);
             if (typeof onChange === "function") onChange();
           });
 
-          attrsGrid.appendChild(
-            el(
-              "div",
-              { className: "field" },
-              el("label", { className: "field-label small" }, labelText),
-              isSafetyYes && isSupply
-                ? el("div", { className: "field-hint" }, "Chỉ chọn YES khi món đồ thực sự đạt điều kiện này.")
-                : null,
-              inputNode,
-            ),
-          );
+          attrsGrid.appendChild(fieldWrap);
         }
       }
 
+      subtypeSelect.dataset.prevValue = subtypeSelect.value;
+      applyConditionalControls(null, false);
       if (typeof onChange === "function") onChange();
     } catch (err) {
       if (seq !== loadSeq || !card.isConnected || typeSelect.value !== itemTypeId) return;
@@ -643,6 +857,10 @@ export function createLineEditorCard({
   typeSelect.addEventListener("change", () => {
     cancelPendingLookup();
     loadSpec(typeSelect.value, null);
+  });
+  subtypeSelect.addEventListener("change", () => {
+    applyConditionalControls(subtypeSelect, true);
+    if (typeof onChange === "function") onChange();
   });
   qtyInput.addEventListener("input", () => {
     if (typeof onChange === "function") onChange();
@@ -704,6 +922,7 @@ export function createLineEditorCard({
 
     const attrs = {};
     for (const inp of attrsGrid.querySelectorAll("[data-attr-key]")) {
+      if (inp.disabled) continue;
       const key = inp.dataset.attrKey;
       const kind = inp.dataset.attrKind;
       const raw = inp.value.trim();
@@ -716,6 +935,14 @@ export function createLineEditorCard({
         attrs[key] = raw;
       }
     }
+
+    validateConditionalLineAttributes({
+      mode,
+      itemTypeId,
+      subtype: subtypeSelect.value || null,
+      attrs,
+      presentation,
+    });
 
     if (isSupply) {
       const subtype = subtypeSelect.value;

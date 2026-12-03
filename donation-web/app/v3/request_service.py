@@ -1,8 +1,10 @@
 """G4 Request CRUD, Submit/AI flow, Exception Queue, Cancel, and Queue service."""
+import inspect
 import json
 import os
 from datetime import datetime, timedelta, timezone
 from sqlite3 import Connection
+from typing import Callable
 from fastapi import HTTPException
 from app.v3.catalog import read_catalog_sync_status, validate_request_requirements
 from app.v3.contracts import (
@@ -13,6 +15,7 @@ from app.v3.contracts import (
     RequestOut,
     ReviewIn,
 )
+from app.v3.phase2 import CONTRACT_VERSION, SCHEMA_VERSION as PHASE2_SCHEMA_VERSION
 from app.v3.ports import AIService
 from app.v3.token_service import (
     hold_tokens,
@@ -126,11 +129,159 @@ def _get_owned_form(conn: Connection, recipient_id: int, form_id: int):
     return row
 
 
-def _validate_lines_hard_rules(conn: Connection, lines) -> None:
+_CLOTHING_AGE_ITEMS = frozenset({'T_SHIRT', 'SHIRT', 'JACKET', 'TROUSERS', 'SHORTS', 'SKIRT'})
+_BACKPACK_SIZES = ('SMALL', 'MEDIUM', 'LARGE')
+
+
+def _extract_range_bounds(entry) -> tuple[int, int]:
+    if isinstance(entry, dict):
+        low = entry.get('low', entry.get('min_l'))
+        high = entry.get('high', entry.get('max_l'))
+    else:
+        low = getattr(entry, 'low', getattr(entry, 'min_l', None))
+        high = getattr(entry, 'high', getattr(entry, 'max_l', None))
+    if type(low) is not int or type(high) is not int or not (1 <= low <= high <= 100):
+        raise HTTPException(409, 'Invalid capacity range bounds in trusted Phase 2 policy')
+    return low, high
+
+
+def _validate_and_normalize_trusted_policy(raw_policy) -> dict:
+    if raw_policy is None:
+        raise HTTPException(409, 'Trusted Phase 2 policy loader returned None')
+    if isinstance(raw_policy, dict):
+        adult_child = raw_policy.get('adult_child_exclusive')
+        wood_pencil = raw_policy.get('wood_pencil_exclusive')
+        ranges = raw_policy.get('capacity_ranges')
+    else:
+        adult_child = getattr(raw_policy, 'adult_child_exclusive', None)
+        wood_pencil = getattr(raw_policy, 'wood_pencil_exclusive', None)
+        ranges = getattr(raw_policy, 'capacity_ranges', None)
+
+    if type(adult_child) is not bool:
+        raise HTTPException(409, 'Trusted Phase 2 policy adult_child_exclusive must be strict bool')
+    if type(wood_pencil) is not bool:
+        raise HTTPException(409, 'Trusted Phase 2 policy wood_pencil_exclusive must be strict bool')
+
+    norm_ranges = None
+    if ranges is not None:
+        if not isinstance(ranges, dict) or set(ranges) != set(_BACKPACK_SIZES):
+            raise HTTPException(409, 'Trusted Phase 2 capacity_ranges must define complete SMALL/MEDIUM/LARGE partition')
+        norm_ranges = {sz: _extract_range_bounds(ranges[sz]) for sz in _BACKPACK_SIZES}
+        s_lo, s_hi = norm_ranges['SMALL']
+        m_lo, m_hi = norm_ranges['MEDIUM']
+        l_lo, l_hi = norm_ranges['LARGE']
+        if s_lo != 1 or m_lo != s_hi + 1 or l_lo != m_hi + 1 or l_hi != 100:
+            raise HTTPException(409, 'Trusted Phase 2 capacity_ranges must partition 1..100 cleanly')
+
+    return {
+        'raw': raw_policy,
+        'adult_child_exclusive': adult_child,
+        'wood_pencil_exclusive': wood_pencil,
+        'capacity_ranges': norm_ranges,
+    }
+
+
+def resolve_effective_phase2_policy(
+    conn: Connection,
+    *,
+    phase2_policy_loader: Callable | None = None,
+) -> dict | None:
+    """Explicitly separate V3 vs V4; fail closed on V4 unless ACTIVE with valid contract & trusted loader."""
+    has_p2_meta = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='p2_meta'"
+    ).fetchone() is not None
+    user_version = conn.execute('PRAGMA user_version').fetchone()[0]
+    if not has_p2_meta:
+        if type(user_version) is int and user_version >= PHASE2_SCHEMA_VERSION:
+            raise HTTPException(409, 'Phase 2 V4 schema inconsistent: missing p2_meta table')
+        # Preserve V3 historical baseline: never implicitly activate Phase 2 rules on V3.
+        return None
+
+    if user_version != PHASE2_SCHEMA_VERSION:
+        raise HTTPException(409, f'Invalid Phase 2 database user_version: {user_version}')
+    meta = conn.execute(
+        'SELECT contract_version, state, legacy_lot_policy FROM p2_meta WHERE id=1'
+    ).fetchone()
+    if meta is None:
+        raise HTTPException(409, 'Phase 2 p2_meta row is missing')
+    if meta['contract_version'] != CONTRACT_VERSION:
+        raise HTTPException(409, f"Phase 2 contract_version mismatch: {meta['contract_version']}")
+    if meta['state'] != 'ACTIVE':
+        raise HTTPException(409, f"Phase 2 state is {meta['state']}, not ACTIVE")
+    if phase2_policy_loader is None or not callable(phase2_policy_loader):
+        raise HTTPException(409, 'Trusted Phase 2 policy loader is required when V4 is ACTIVE')
+
+    sig = inspect.signature(phase2_policy_loader)
+    params = [
+        p for p in sig.parameters.values()
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    raw_policy = phase2_policy_loader(conn) if params else phase2_policy_loader()
+    return _validate_and_normalize_trusted_policy(raw_policy)
+
+
+def validate_phase2_request_line_rules(
+    item_type_id: str,
+    subtype: str | None,
+    reqs: dict,
+    *,
+    signed_policy: dict | None = None,
+) -> None:
+    """Enforce Phase 2 demand rules strictly from validated trusted policy (aligned with G5)."""
+    if signed_policy is None:
+        return
+    if not isinstance(signed_policy, dict) or 'raw' not in signed_policy:
+        signed_policy = _validate_and_normalize_trusted_policy(signed_policy)
+
+    # Cross-check directly with G5 validator when G5 module is present and raw matches G5Policy
+    raw = signed_policy.get('raw')
+    try:
+        from app.v3.phase2 import g5 as _g5_mod
+    except ImportError:
+        _g5_mod = None
+    if _g5_mod is not None and hasattr(_g5_mod, 'G5Policy') and hasattr(_g5_mod, 'attribute_violations'):
+        if isinstance(raw, _g5_mod.G5Policy):
+            violations = _g5_mod.attribute_violations(
+                item_type_id, subtype, reqs, supply=False, policy=raw
+            )
+            if violations:
+                raise ValueError(f"Vi phạm quy tắc thuộc tính Phase 2: {', '.join(violations)}")
+            return
+
+    if signed_policy['adult_child_exclusive'] and item_type_id in _CLOTHING_AGE_ITEMS:
+        age = reqs.get('age_group')
+        if age == 'ADULT' and reqs.get('child_height_cm') is not None:
+            raise ValueError('Không nhập chiều cao trẻ em cho vật phẩm người lớn (ADULT)')
+        if age == 'CHILD' and reqs.get('size') is not None:
+            raise ValueError('Không nhập kích thước người lớn cho vật phẩm trẻ em (CHILD)')
+    if (
+        signed_policy['wood_pencil_exclusive']
+        and item_type_id == 'PENCIL'
+        and subtype == 'WOOD'
+        and reqs.get('lead_size_mm') is not None
+    ):
+        raise ValueError('Bút chì gỗ (WOOD) không dùng cỡ ruột bút chì kim (lead_size_mm)')
+    ranges = signed_policy['capacity_ranges']
+    if ranges is not None and item_type_id == 'BACKPACK' and 'size' in reqs and 'capacity_l' in reqs:
+        bounds = ranges.get(reqs['size'])
+        cap = reqs['capacity_l']
+        if bounds is not None and type(cap) is int and cap > bounds[1]:
+            raise ValueError(
+                f"Dung tích tối thiểu {cap}L không giao với khoảng dung tích của balo cỡ {reqs['size']} (tối đa {bounds[1]}L)"
+            )
+
+
+def _validate_lines_hard_rules(
+    conn: Connection,
+    lines,
+    *,
+    phase2_policy_loader: Callable | None = None,
+) -> None:
     if not read_catalog_sync_status(conn)['definition_in_sync']:
         raise HTTPException(409, 'CATALOG_DRIFT: canonical item definitions out of sync')
     if not lines:
         raise HTTPException(422, 'Request must have at least one line')
+    signed_policy = resolve_effective_phase2_policy(conn, phase2_policy_loader=phase2_policy_loader)
     for line in lines:
         item = conn.execute(
             'SELECT id, active FROM item_types WHERE id=?',
@@ -141,18 +292,50 @@ def _validate_lines_hard_rules(conn: Connection, lines) -> None:
         try:
             reqs = json.loads(line['requirements_json'])
             validate_request_requirements(line['item_type_id'], line['subtype'], reqs)
+            validate_phase2_request_line_rules(
+                line['item_type_id'], line['subtype'], reqs, signed_policy=signed_policy
+            )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
 
-def _insert_lines(conn: Connection, request_id: int, payload: RequestIn, now: str) -> None:
+def _prepare_lines_rows(
+    conn: Connection,
+    payload: RequestIn,
+    *,
+    phase2_policy_loader: Callable | None = None,
+) -> list[tuple]:
+    signed_policy = resolve_effective_phase2_policy(conn, phase2_policy_loader=phase2_policy_loader)
+    rows: list[tuple] = []
     for idx, line in enumerate(payload.lines, start=1):
+        try:
+            validate_phase2_request_line_rules(
+                line.item_type_id, line.subtype, line.requirements, signed_policy=signed_policy
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         item = conn.execute(
             'SELECT id, token_cost, active FROM item_types WHERE id=?',
             (line.item_type_id,),
         ).fetchone()
         if item is None or item['active'] != 1:
             raise HTTPException(422, f'Item type {line.item_type_id} is unavailable')
+        rows.append(
+            (
+                idx,
+                line.item_type_id,
+                line.subtype,
+                json.dumps(line.requirements, ensure_ascii=False),
+                line.min_condition,
+                line.quantity,
+                item['token_cost'],
+            )
+        )
+    return rows
+
+
+def _insert_prepared_lines(conn: Connection, request_id: int, prepared: list[tuple], now: str) -> None:
+    for idx, item_type_id, subtype, req_json, min_cond, qty, cost in prepared:
         conn.execute(
             '''
             INSERT INTO request_lines(
@@ -161,25 +344,21 @@ def _insert_lines(conn: Connection, request_id: int, payload: RequestIn, now: st
                 token_cost, created_at, updated_at
             ) VALUES(?,?,?,?,?,?,?,0,0,?,?,?)
             ''',
-            (
-                request_id,
-                idx,
-                line.item_type_id,
-                line.subtype,
-                json.dumps(line.requirements, ensure_ascii=False),
-                line.min_condition,
-                line.quantity,
-                item['token_cost'],
-                now,
-                now,
-            ),
+            (request_id, idx, item_type_id, subtype, req_json, min_cond, qty, cost, now, now),
         )
 
 
-def create_request(conn: Connection, recipient_id: int, payload: RequestIn) -> RequestOut:
+def create_request(
+    conn: Connection,
+    recipient_id: int,
+    payload: RequestIn,
+    *,
+    phase2_policy_loader: Callable | None = None,
+) -> RequestOut:
     purpose = payload.purpose.strip()
     if not purpose:
         raise HTTPException(422, 'Purpose is required')
+    prepared = _prepare_lines_rows(conn, payload, phase2_policy_loader=phase2_policy_loader)
     now = utc_now()
     request_id = conn.execute(
         '''
@@ -188,7 +367,7 @@ def create_request(conn: Connection, recipient_id: int, payload: RequestIn) -> R
         ''',
         (recipient_id, purpose, now, now),
     ).lastrowid
-    _insert_lines(conn, request_id, payload, now)
+    _insert_prepared_lines(conn, request_id, prepared, now)
     form = conn.execute('SELECT * FROM request_forms WHERE id=?', (request_id,)).fetchone()
     return _fetch_request_out(conn, form)
 
@@ -206,7 +385,14 @@ def get_request(conn: Connection, recipient_id: int, form_id: int) -> RequestOut
     return _fetch_request_out(conn, form)
 
 
-def revise_request(conn: Connection, recipient_id: int, form_id: int, payload: RequestIn) -> RequestOut:
+def revise_request(
+    conn: Connection,
+    recipient_id: int,
+    form_id: int,
+    payload: RequestIn,
+    *,
+    phase2_policy_loader: Callable | None = None,
+) -> RequestOut:
     purpose = payload.purpose.strip()
     if not purpose:
         raise HTTPException(422, 'Purpose is required')
@@ -237,6 +423,7 @@ def revise_request(conn: Connection, recipient_id: int, form_id: int, payload: R
             f'Cannot replace lines with existing token ledger entries (held={held_total}); cancel and create a new request',
         )
 
+    prepared = _prepare_lines_rows(conn, payload, phase2_policy_loader=phase2_policy_loader)
     now = utc_now()
     next_revision = form['revision'] + 1 if form['status'] == 'NEEDS_REVIEW' else form['revision']
     conn.execute(
@@ -248,7 +435,7 @@ def revise_request(conn: Connection, recipient_id: int, form_id: int, payload: R
         (purpose, next_revision, now, form_id),
     )
     conn.execute('DELETE FROM request_lines WHERE request_id=?', (form_id,))
-    _insert_lines(conn, form_id, payload, now)
+    _insert_prepared_lines(conn, form_id, prepared, now)
     updated = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
     return _fetch_request_out(conn, updated)
 
@@ -259,6 +446,7 @@ def prepare_submit(
     form_id: int,
     *,
     timeout_seconds: int | None = None,
+    phase2_policy_loader: Callable | None = None,
 ) -> RequestOut:
     """Validate hard rules, hold quota atomically, and transition DRAFT -> PENDING_AI (or recover stale PENDING_AI)."""
     form = _get_owned_form(conn, recipient_id, form_id)
@@ -271,7 +459,7 @@ def prepare_submit(
         raise HTTPException(422, 'Submit timeout must be a positive integer')
 
     if form['status'] == 'DRAFT':
-        _validate_lines_hard_rules(conn, lines)
+        _validate_lines_hard_rules(conn, lines, phase2_policy_loader=phase2_policy_loader)
         now = _next_attempt_timestamp(form['updated_at'])
         for line in lines:
             item_row = conn.execute(
@@ -303,7 +491,7 @@ def prepare_submit(
         if elapsed < timeout:
             raise HTTPException(409, f"Only DRAFT requests can be submitted (current: {form['status']})")
         try:
-            _validate_lines_hard_rules(conn, lines)
+            _validate_lines_hard_rules(conn, lines, phase2_policy_loader=phase2_policy_loader)
             # Do not mutate token_cost on stale retry: HOLD already locked cost on this revision.
             hold_tokens(conn, form_id)
         except HTTPException as exc:
@@ -349,6 +537,7 @@ def finalize_ai_assessment(
     provider: str = 'groq',
     model: str = 'unknown',
     expected_attempt_at: str | None = None,
+    phase2_policy_loader: Callable | None = None,
 ) -> RequestOut:
     """Record AI assessment and auto-approve PASS (no flags) or route to NEEDS_REVIEW."""
     form = conn.execute('SELECT * FROM request_forms WHERE id=?', (form_id,)).fetchone()
@@ -385,7 +574,7 @@ def finalize_ai_assessment(
         ).fetchall()
         try:
             validate_request_ready_for_approval(conn, form_id)
-            _validate_lines_hard_rules(conn, lines)
+            _validate_lines_hard_rules(conn, lines, phase2_policy_loader=phase2_policy_loader)
         except HTTPException as exc:
             # Leave review_records(request_id, revision) free for Admin exception review
             cur = conn.execute(
@@ -554,6 +743,7 @@ def enter_queue(
     decision: ReviewIn,
     *,
     admin_id: int | None = None,
+    phase2_policy_loader: Callable | None = None,
 ) -> RequestOut:
     """G6 Admin exception review entry point on shared connection."""
     form = conn.execute('SELECT * FROM request_forms WHERE id=?', (request_id,)).fetchone()
@@ -580,7 +770,7 @@ def enter_queue(
             'SELECT * FROM request_lines WHERE request_id=? ORDER BY line_order, id',
             (request_id,),
         ).fetchall()
-        _validate_lines_hard_rules(conn, lines)
+        _validate_lines_hard_rules(conn, lines, phase2_policy_loader=phase2_policy_loader)
 
     if admin_id is not None:
         admin = conn.execute('SELECT id, role, active FROM users WHERE id=?', (admin_id,)).fetchone()
@@ -787,6 +977,9 @@ def list_queue(conn: Connection) -> list[Demand]:
 class G4RequestService:
     """Real RequestService port implementation for cross-module (G6) integration."""
 
+    def __init__(self, *, phase2_policy_loader: Callable | None = None):
+        self._phase2_policy_loader = phase2_policy_loader
+
     def hold_tokens(self, conn: Connection, request_id: int) -> None:
         hold_tokens(conn, request_id)
 
@@ -797,8 +990,16 @@ class G4RequestService:
         decision: ReviewIn,
         *,
         admin_id: int | None = None,
+        phase2_policy_loader: Callable | None = None,
     ) -> RequestOut:
-        return enter_queue(conn, request_id, decision, admin_id=admin_id)
+        loader = phase2_policy_loader if phase2_policy_loader is not None else self._phase2_policy_loader
+        return enter_queue(
+            conn,
+            request_id,
+            decision,
+            admin_id=admin_id,
+            phase2_policy_loader=loader,
+        )
 
     def settle_tokens(self, conn: Connection, request_line_id: int, received: int, event_key: str) -> None:
         settle_tokens(conn, request_line_id, received, event_key)

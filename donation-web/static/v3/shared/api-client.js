@@ -511,6 +511,20 @@ export const api = {
   },
   getReconciliation: (options = {}) =>
     apiRequest("/admin/reconciliation", { ...options, method: "GET", expectShape: "object" }),
+
+  // Phase 2 Extensions (G2/G6 — graceful until mounted)
+  getCatalogPresentation: (options = {}) =>
+    apiRequest("/phase2/catalog/presentation", { ...options, method: "GET", auth: false }),
+  aiParsePhase2: (payload, options = {}) =>
+    apiRequest("/phase2/ai/parse", { ...options, method: "POST", body: payload, timeoutMs: 35000 }),
+  getAiAllowance: (options = {}) =>
+    apiRequest("/phase2/ai/allowance", { ...options, method: "GET", expectShape: "object" }),
+  listNotices: (query = { unread_only: false, limit: 50, offset: 0 }, options = {}) =>
+    apiRequest("/phase2/notices", { ...options, method: "GET", query, expectShape: "object" }),
+  markNoticeRead: (noticeId, options = {}) =>
+    apiRequest(`/phase2/notices/${encodeURIComponent(noticeId)}/read`, { ...options, method: "POST" }),
+  getMyReasons: (query = { limit: 50, offset: 0 }, options = {}) =>
+    apiRequest("/phase2/me/reasons", { ...options, method: "GET", query, expectShape: "object" }),
 };
 
 export default api;
