@@ -456,6 +456,7 @@ class ResultService:
                             in (
                                 "PHASE2_POLICY_NOT_ACTIVE",
                                 "PHASE2_POLICY_UNSIGNED",
+                                "PHASE2_POLICY_INVALID",
                                 "PHASE2_POLICY_MISMATCH",
                                 "PHASE2_POLICY_LOADER_FAILED",
                             )

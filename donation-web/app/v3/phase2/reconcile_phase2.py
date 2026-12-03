@@ -18,7 +18,11 @@ from typing import Any
 from app.v3.allocation_service import canonical
 from app.v3.compatibility import parse_timestamp
 from app.v3.phase2 import CONTRACT_VERSION, SCHEMA_VERSION as PHASE2_SCHEMA_VERSION
-from app.v3.phase2.db_phase2 import normalize_db_utc_z, utc_now_z
+from app.v3.phase2.db_phase2 import (
+    audit_phase2_schema_integrity,
+    normalize_db_utc_z,
+    utc_now_z,
+)
 from app.v3.phase2.eligibility import evaluate_phase2_universe
 from app.v3.phase2.errors import Phase2Error
 from app.v3.phase2.g5 import G5Phase2Error, G5Policy, _count_proof, _source_rows
@@ -56,13 +60,9 @@ def reconcile_phase2_database(
     if integrity != "ok":
         issues.append(f"PRAGMA integrity_check failed: {integrity}")
 
-    fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
-    if fk_errors:
-        issues.append(f"PRAGMA foreign_key_check returned {len(fk_errors)} violation(s)")
-
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    if version != PHASE2_SCHEMA_VERSION:
-        issues.append(f"Expected user_version={PHASE2_SCHEMA_VERSION}, got {version}")
+    schema_issues, _ = audit_phase2_schema_integrity(conn)
+    issues.extend(schema_issues)
 
     existing_objects = {
         row[0]
@@ -73,11 +73,7 @@ def reconcile_phase2_database(
     missing_v3 = sorted(REQUIRED_V3_OBJECTS - existing_objects)
     missing_p2 = sorted(REQUIRED_P2_OBJECTS - existing_objects)
     if missing_v3 or missing_p2:
-        if missing_v3:
-            issues.append(f"Missing V3 tables/views: {', '.join(missing_v3)}")
-        if missing_p2:
-            issues.append(f"Missing Phase 2 tables: {', '.join(missing_p2)}")
-        return ReconciliationReport(ok=False, schema_version=version, issues=issues)
+        return ReconciliationReport(ok=False, schema_version=version, issues=list(dict.fromkeys(issues)))
 
     # 0. p2_meta check
     meta_rows = conn.execute("SELECT * FROM p2_meta").fetchall()
@@ -128,14 +124,20 @@ def reconcile_phase2_database(
     if dup_batches:
         issues.append(f"Multiple APPROVED runs share batch_id: {[r[0] for r in dup_batches]}")
 
-    issues.extend(_check_approved_run_provenance_readonly(conn))
-    issues.extend(
-        audit_approved_donation_evidence_readonly(
-            conn,
-            inventory_service=inventory_service,
-            upload_dir_override=upload_dir_override,
+    try:
+        issues.extend(_check_approved_run_provenance_readonly(conn))
+    except Exception as exc:
+        issues.append(f"Approved run provenance audit failed: {exc}")
+    try:
+        issues.extend(
+            audit_approved_donation_evidence_readonly(
+                conn,
+                inventory_service=inventory_service,
+                upload_dir_override=upload_dir_override,
+            )
         )
-    )
+    except Exception as exc:
+        issues.append(f"Approved donation evidence audit failed: {exc}")
 
     unreviewed_donors = conn.execute(
         "SELECT df.id FROM donation_forms df "
@@ -442,4 +444,4 @@ def reconcile_phase2_database(
         except (Phase2Error, G5Phase2Error) as exc:
             issues.append(f"G5/G6 eligibility parity check failed: {exc}")
 
-    return ReconciliationReport(ok=len(issues) == 0, schema_version=version, issues=issues)
+    return ReconciliationReport(ok=len(issues) == 0, schema_version=version, issues=list(dict.fromkeys(issues)))

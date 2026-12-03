@@ -37,7 +37,7 @@ from app.v3.contracts import (
     RunIn,
     Snapshot,
 )
-from app.v3.phase2.db_phase2 import get_phase2_db, open_phase2_readonly_inspection
+from app.v3.phase2.db_phase2 import make_phase2_db_factory, open_phase2_readonly_inspection
 from app.v3.phase2.errors import Phase2Error
 from app.v3.phase2.g5 import G5Policy
 from app.v3.phase2.g6_router import create_g6_phase2_test_app
@@ -62,6 +62,7 @@ from scripts.phase2_prepare_db import prepare
 ROOT = Path(__file__).resolve().parents[1]
 P_GF = G5Policy(legacy_lot_policy="GRANDFATHER", adult_child_exclusive=True, wood_pencil_exclusive=True)
 P_GF_LOADER = lambda _c: P_GF
+p2_db = make_phase2_db_factory(P_GF_LOADER)
 
 
 def _png_bytes() -> bytes:
@@ -124,7 +125,7 @@ def s01_env(tmp_path, monkeypatch):
 
 def test_prepared_v4_db_refused_by_phase2_routes_and_reconcile_active_guard(s01_env):
     """G6-06: PREPARED v4 DB must not serve runtime Phase 2 endpoints before activation."""
-    app = create_g6_phase2_test_app()
+    app = create_g6_phase2_test_app(phase2_policy_loader=P_GF_LOADER)
     with TestClient(app) as client:
         resp = client.get(
             "/api/v3/phase2/admin/ai/usage",
@@ -165,12 +166,13 @@ def test_full_s01_end_to_end_counts_allocation_handover_23_notices_reasons_and_r
     review_svc = ReviewService(
         inventory_service=g3_inventory,
         upload_dir=upload_dir,
-        db_factory=get_phase2_db,
+        db_factory=p2_db,
+        phase2_policy_loader=P_GF_LOADER,
         clock=lambda: datetime(2026, 11, 30, 9, 30, 0, tzinfo=timezone.utc),
     )
 
     # 1. Create 5 donation lines on form #1, count all 5 lines, and approve via ReviewService (G6-01)
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         configure_notice_cutover(conn, cutoff_utc=t_cut, enabled_types=REPORT_S01_NOTICE_TYPES)
         conn.execute(
             "INSERT INTO donation_forms(id, donor_id, status, revision, created_at, updated_at) "
@@ -249,7 +251,7 @@ def test_full_s01_end_to_end_counts_allocation_handover_23_notices_reasons_and_r
 
     # Normalize lot created_at to deterministic UTC within report window [09:00Z, 10:00Z)
     t_lot = "2026-11-30T09:30:00Z"
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute("UPDATE inventory_lots SET created_at = ?, updated_at = ?", (t_lot, t_lot))
 
         # 2. Seed 3 approved requests (6 request_lines, 14 units, 28 held tokens) matching S-01
@@ -299,7 +301,7 @@ def test_full_s01_end_to_end_counts_allocation_handover_23_notices_reasons_and_r
         assert total_held_initial == 28
 
     # 3. Run real G5 producer compare (A=9, B=10/6 lines, C=10) and persist real stamped B run!
-    monkeypatch.setattr(v3_db, "get_db", get_phase2_db)
+    monkeypatch.setattr(v3_db, "get_db", p2_db)
     cmp_out = g5_alloc.compare(0.5, phase2_policy_loader=P_GF_LOADER)
     assert [sum(x["quantity"] for x in r["proposal"]["lines"]) for r in cmp_out["results"]] == [9, 10, 10]
     ctx = seed_context(min_expiry_days=7)
@@ -315,7 +317,7 @@ def test_full_s01_end_to_end_counts_allocation_handover_23_notices_reasons_and_r
     assert sum(x.quantity for x in created_b.proposal.lines) == 10
 
     result_svc = ResultService(
-        db_factory=get_phase2_db,
+        db_factory=p2_db,
         phase2_policy_loader=P_GF_LOADER,
         clock=lambda: datetime(2026, 11, 30, 9, 45, 0, tzinfo=timezone.utc),
     )
@@ -323,7 +325,7 @@ def test_full_s01_end_to_end_counts_allocation_handover_23_notices_reasons_and_r
     assert decided.status == "APPROVED"
 
     # 4. Mark all 6 commitments READY then RECEIVED
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         comms = conn.execute(
             "SELECT c.id, c.quantity, rf.recipient_id "
             "FROM v_commitment_quantities c "
@@ -341,7 +343,7 @@ def test_full_s01_end_to_end_counts_allocation_handover_23_notices_reasons_and_r
         result_svc.mark_received(cid, HandoverIn(event_key=f"s01-rec-{cid}", quantity=qty, reason="ok"), recipient_id=rec_uid)
 
     # 5. Project notices & verify exact S-01 numbers
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         inserted_notices = project_notices(conn)
         assert inserted_notices == 23  # 5 count + 6 READY + 6 donor receipt + 6 recipient receipt!
         assert project_notices(conn) == 0  # idempotent replay
@@ -442,7 +444,7 @@ def test_alert_boundaries_d2_07_csv_formula_escape_window_validation_and_ai_usag
             (100 + idx, 100 + idx, item_id, qty, status, created_utc, created_utc),
         )
 
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         # Group A (ERASER): 10 matured lots x 2 = 20 approved, 4 received (20% < 25%) -> TRIGGERS ALERT!
         # Also mark 1 ERASER lot BLOCKED to verify blocked_free reconciliation + inclusion in cohort!
         for i in range(1, 11):
@@ -542,7 +544,7 @@ def test_alert_boundaries_d2_07_csv_formula_escape_window_validation_and_ai_usag
             (as_of_str, as_of_str),
         )
 
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         # Without explicit alert_policy, default stays NOT_CONFIGURED
         rep_default = build_cohort_report(
             conn,
@@ -639,7 +641,7 @@ def test_http_reports_export_cancel_modes_expiry_buffer_and_reconcile_tamper_det
         raw.commit()
 
     t0 = "2026-12-01T10:00:00Z"
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         # 1. Lot #10 (TOWEL qty=10) + Lot #11 (BISCUITS expiring too soon -> blocked_free!)
         conn.execute(
             "INSERT INTO donation_forms(id, donor_id, status, revision, created_at, updated_at) "
@@ -704,7 +706,7 @@ def test_http_reports_export_cancel_modes_expiry_buffer_and_reconcile_tamper_det
         conn.execute("UPDATE allocation_runs SET status = 'APPROVED', approved_by = ?, approved_at = ? WHERE id = 20", (admin, t0))
         conn.execute("INSERT INTO commitments(id, allocation_line_id, quantity, created_at, updated_at) VALUES(20, ?, 8, ?, ?)", (alid, t0, t0))
 
-    res_svc = ResultService(db_factory=get_phase2_db)
+    res_svc = ResultService(db_factory=p2_db)
     res_svc.mark_ready(20, HandoverIn(event_key="c-rdy", quantity=8, reason="ok"), donor_id=donor)
     res_svc.mark_received(20, HandoverIn(event_key="c-rec", quantity=3, reason="ok"), recipient_id=r1)
     res_svc.cancel_commitment(20, HandoverIn(event_key="c-can1", quantity=2, reason="reallocate"), admin_id=admin, mode="REALLOCATE")
@@ -713,7 +715,7 @@ def test_http_reports_export_cancel_modes_expiry_buffer_and_reconcile_tamper_det
     # Verify CohortRow reconciliation via HTTP JSON and CSV export:
     # TOWEL: approved=10, received=3, reserved=1, withdrawn=2, available=4 (2 unallocated + 2 REALLOCATE), blocked_free=0, committed_net=4!
     # BISCUITS (expiry 2026-12-04 < 7 days from Dec 2): approved=3, available=0, blocked_free=3!
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         rep = build_cohort_report(
             conn,
             from_utc="2026-12-01T00:00:00Z",
@@ -773,13 +775,13 @@ def test_http_reports_export_cancel_modes_expiry_buffer_and_reconcile_tamper_det
         assert r_bad_ai.json()["detail"]["code"] == "INVALID_PERIOD_LOCAL"
 
     # Tamper test for reconcile_phase2_database: coupling p2_ai_operations.operation_key to token_events.event_key is caught!
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute(
             "INSERT INTO p2_ai_operations(user_id, operation_key, task, payload_hmac, period_local, status, draft_slot, created_at) "
             "VALUES(?, 'hold:20', 'DRAFT_REQUEST', ?, '2026-12-02', 'OFFLINE', 0, ?)",
             (r1, "f" * 64, t0),
         )
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         tampered = reconcile_phase2_database(conn, require_active=True)
         assert not tampered.ok
         assert any("coupled to p2_ai_operations" in msg for msg in tampered.issues)

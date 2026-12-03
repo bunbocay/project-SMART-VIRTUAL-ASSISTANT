@@ -32,11 +32,15 @@ from app.v3.phase2.contracts import (
     ReasonOut,
     ReasonPage,
 )
-from app.v3.phase2.db_phase2 import load_labels_vi, parse_utc_z, utc_now_z, verify_phase2_active
-from app.v3.phase2.eligibility import MISSING_PROOF_REASONS, evaluate_phase2_universe
+from app.v3.phase2.db_phase2 import load_labels_vi, parse_utc_z, utc_now_z
+from app.v3.phase2.eligibility import (
+    MISSING_PROOF_REASONS,
+    evaluate_phase2_universe,
+    resolve_g5_policy,
+)
 from app.v3.phase2.errors import Phase2Error
 from app.v3.phase2.g5 import G5Phase2Error, G5Policy, graph_evidence
-from app.v3.verification import VerificationError, compute_catalog_hash
+from app.v3.verification import HEX64_RE, AllocationVerifier, VerificationError, compute_catalog_hash
 
 
 def _item_vi(item_type_id: str) -> str:
@@ -92,9 +96,21 @@ def _evaluate_run_snapshot(
     *,
     run_id: int,
     evaluated_at: str,
+    policy: G5Policy | None = None,
+    policy_loader: Callable[[sqlite3.Connection], Any] | None = None,
 ) -> list[tuple[int, str, ReasonOut]]:
-    """Evaluate historical run context via G5 ``graph_evidence`` without reinterpreting old rules."""
-    verify_phase2_active(conn)
+    """Evaluate historical run context via strict persisted provenance + G5 ``graph_evidence`` (R2-04).
+
+    Never evaluates an old run against live stock/policy (which would falsely invalidate
+    completed historical runs), and never marks ``evidence_complete=True`` when
+    persisted hashes, metrics, schedule receipt, or Phase 2 provenance stamp are missing/corrupt.
+    """
+    _, _, verified_meta = resolve_g5_policy(
+        conn,
+        policy=policy,
+        policy_loader=policy_loader,
+    )
+    prepared_at = str(verified_meta["prepared_at"])
 
     run = conn.execute("SELECT * FROM allocation_runs WHERE id = ?", (run_id,)).fetchone()
     if run is None:
@@ -119,12 +135,22 @@ def _evaluate_run_snapshot(
     try:
         raw_snap = json.loads(run["snapshot_json"])
         snap = Snapshot.model_validate(raw_snap)
-        cfg = json.loads(run["config_json"])
-        raw_metrics = json.loads(run["metrics_json"])
-        if not isinstance(cfg, dict) or not isinstance(raw_metrics, dict):
-            cfg, raw_metrics = {}, {}
     except Exception as exc:
         raise Phase2Error(422, "CORRUPT_RUN_SNAPSHOT", f"Dữ liệu snapshot của đợt #{run_id} không hợp lệ.") from exc
+
+    missing_meta: list[str] = []
+    cfg: dict[str, Any] = {}
+    raw_metrics: dict[str, Any] = {}
+    try:
+        parsed_cfg = json.loads(run["config_json"])
+        parsed_metrics = json.loads(run["metrics_json"])
+        if not isinstance(parsed_cfg, dict) or not isinstance(parsed_metrics, dict):
+            missing_meta.append("corrupt_run_metadata")
+        else:
+            cfg = parsed_cfg
+            raw_metrics = parsed_metrics
+    except Exception:
+        missing_meta.append("corrupt_run_metadata")
 
     alloc_lines = [
         AllocationLine(
@@ -143,7 +169,10 @@ def _evaluate_run_snapshot(
         metrics={k: float(v) for k, v in raw_metrics.items() if isinstance(v, (int, float)) and not isinstance(v, bool)},
     )
 
-    missing_meta: list[str] = []
+    triggered_by = str(run["triggered_by"])
+    if triggered_by not in ("MANUAL", "SCHEDULED", "BENCHMARK"):
+        missing_meta.append("triggered_by")
+
     if cfg.get("policy_version") != POLICY_VERSION:
         missing_meta.append("policy_version")
     if cfg.get("catalog_hash") != compute_catalog_hash():
@@ -155,17 +184,68 @@ def _evaluate_run_snapshot(
     if not isinstance(active_raw, list) or not all(isinstance(x, str) and x in BY_ID for x in active_raw):
         missing_meta.append("active_item_ids")
 
+    # Distinguish genuine pre-migration V3 historical runs vs Phase 2 era runs (created_at >= prepared_at)
+    try:
+        run_created_dt = parse_timestamp(str(run["created_at"]))
+        prepared_dt = parse_timestamp(prepared_at)
+        is_phase2_era = (run_created_dt >= prepared_dt) or ("phase2_stamp" in cfg)
+    except Exception:
+        is_phase2_era = True
+        missing_meta.append("run_timestamp")
+
+    if is_phase2_era:
+        stamp = cfg.get("phase2_stamp")
+        if not isinstance(stamp, str) or not HEX64_RE.match(stamp):
+            missing_meta.append("phase2_stamp")
+
+    if triggered_by == "SCHEDULED":
+        if run["created_by"] is not None:
+            missing_meta.append("scheduled_created_by")
+        tk = cfg.get("trigger_key")
+        if not isinstance(tk, str) or not tk:
+            missing_meta.append("scheduled_receipt")
+        else:
+            rec_row = conn.execute(
+                "SELECT value_json FROM settings WHERE key = ?",
+                (f"g5_receipt:{tk}",),
+            ).fetchone()
+            try:
+                rec_val = json.loads(rec_row["value_json"]) if rec_row is not None else None
+            except Exception:
+                rec_val = None
+            if rec_val != run_id:
+                missing_meta.append("scheduled_receipt")
+
     ctx: MatchingContext | None = None
     g5_ev: dict[str, Any] | None = None
-    if not missing_meta:
+    can_verify_strict = (
+        type(min_exp) is int
+        and 0 <= min_exp <= 36500
+        and isinstance(active_raw, list)
+        and all(isinstance(x, str) and x in BY_ID for x in active_raw)
+        and triggered_by in ("MANUAL", "SCHEDULED", "BENCHMARK")
+        and bool(cfg)
+    )
+    if can_verify_strict:
         try:
             ctx = seed_context(min_expiry_days=min_exp, active_item_ids=frozenset(active_raw))
             snap = validated_snapshot(snap, ctx)
+            AllocationVerifier(min_expiry_days=min_exp).verify_strict(
+                snap,
+                proposal,
+                config=cfg,
+                active_policy_version=POLICY_VERSION,
+                active_item_types=frozenset(active_raw),
+                triggered_by=triggered_by,
+            )
             g5_ev = graph_evidence(snap, ctx, proposal)
-        except (MatchingInputError, G5Phase2Error, VerificationError):
+        except VerificationError as exc:
+            missing_meta.append(exc.code)
+        except (MatchingInputError, G5Phase2Error, ValueError, TypeError):
             missing_meta.append("graph_evidence")
 
-    if missing_meta or ctx is None or g5_ev is None:
+    dedup_missing = list(dict.fromkeys(missing_meta))
+    if dedup_missing or ctx is None or g5_ev is None:
         results: list[tuple[int, str, ReasonOut]] = []
         for s in sorted(snap.items, key=lambda x: x.lot_id):
             results.append(
@@ -181,7 +261,7 @@ def _evaluate_run_snapshot(
                         evidence=ReasonEvidence(
                             source="RUN_SNAPSHOT",
                             evidence_complete=False,
-                            missing_fields=list(missing_meta),
+                            missing_fields=list(dedup_missing),
                         ),
                         evaluated_at=evaluated_at,
                         run_id=run_id,
@@ -202,7 +282,7 @@ def _evaluate_run_snapshot(
                         evidence=ReasonEvidence(
                             source="RUN_SNAPSHOT",
                             evidence_complete=False,
-                            missing_fields=list(missing_meta),
+                            missing_fields=list(dedup_missing),
                         ),
                         evaluated_at=evaluated_at,
                         run_id=run_id,
@@ -271,6 +351,7 @@ def _evaluate_run_snapshot(
                 missing_fields=list(unconfirmed),
             )
         elif rem == 0:
+            miss_done: list[str] = []
             if run["status"] == "APPROVED":
                 if res_q > 0:
                     code, qty = "AWAITING_CONFIRMATION", res_q
@@ -278,10 +359,12 @@ def _evaluate_run_snapshot(
                     code, qty = "FULFILLED", rec_q
                 else:
                     code, qty = "INSUFFICIENT_EVIDENCE", 0
+                    miss_done = ["commitment_cancelled_or_empty"]
             elif run["status"] == "PROPOSED" and alloc_q > 0:
                 code, qty = "AWAITING_CONFIRMATION", alloc_q
             else:
                 code, qty = "INSUFFICIENT_EVIDENCE", s.quantity
+                miss_done = ["run_not_approved"]
             ev = ReasonEvidence(
                 source="RUN_SNAPSHOT",
                 evidence_complete=(code != "INSUFFICIENT_EVIDENCE"),
@@ -292,6 +375,7 @@ def _evaluate_run_snapshot(
                 received=rec_q,
                 competing_lines=0,
                 competed_units=0,
+                missing_fields=miss_done,
             )
         else:
             qty = rem
@@ -367,6 +451,7 @@ def _evaluate_run_snapshot(
         compat_lots = edges_by_req[d.request_line_id]
 
         if rem == 0:
+            miss_done_req: list[str] = []
             if run["status"] == "APPROVED":
                 if res_q > 0:
                     code, qty = "AWAITING_CONFIRMATION", res_q
@@ -374,10 +459,12 @@ def _evaluate_run_snapshot(
                     code, qty = "FULFILLED", rec_q
                 else:
                     code, qty = "INSUFFICIENT_EVIDENCE", 0
+                    miss_done_req = ["commitment_cancelled_or_empty"]
             elif run["status"] == "PROPOSED" and alloc_q > 0:
                 code, qty = "AWAITING_CONFIRMATION", alloc_q
             else:
                 code, qty = "INSUFFICIENT_EVIDENCE", d.quantity
+                miss_done_req = ["run_not_approved"]
             ev = ReasonEvidence(
                 source="RUN_SNAPSHOT",
                 evidence_complete=(code != "INSUFFICIENT_EVIDENCE"),
@@ -388,6 +475,7 @@ def _evaluate_run_snapshot(
                 received=rec_q,
                 competing_lines=0,
                 competed_units=0,
+                missing_fields=miss_done_req,
             )
         else:
             qty = rem
@@ -894,7 +982,13 @@ def list_admin_reasons(
             as_of = as_of_utc
         else:
             as_of = utc_now_z()
-        raw = _evaluate_run_snapshot(conn, run_id=int(run_id), evaluated_at=as_of)
+        raw = _evaluate_run_snapshot(
+            conn,
+            run_id=int(run_id),
+            evaluated_at=as_of,
+            policy=policy,
+            policy_loader=policy_loader,
+        )
     else:
         as_of, raw = _evaluate_current_state(
             conn,

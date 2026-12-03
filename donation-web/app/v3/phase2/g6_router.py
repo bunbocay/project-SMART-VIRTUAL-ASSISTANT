@@ -1,7 +1,10 @@
-"""Mountable G6 Phase 2 FastAPI router and isolated test-app factory.
+"""Mountable G6 Phase 2 FastAPI router and isolated test-app factory (R2-01).
 
 IMPORTANT: ``main.py`` is intentionally NOT modified before the centralized
 integrator PR so ``OPENAPI_PHASE1_BASELINE.json`` (42 paths) remains untouched.
+Every route and auth dependency binds the router's trusted server
+``phase2_policy_loader`` and fails closed (``503 PHASE2_POLICY_UNSIGNED``) when
+no reviewed policy loader is configured.
 """
 from __future__ import annotations
 
@@ -27,7 +30,7 @@ from app.v3.phase2.contracts import (
     ReasonPage,
     ReportOut,
 )
-from app.v3.phase2.db_phase2 import get_phase2_db
+from app.v3.phase2.db_phase2 import get_phase2_db, make_phase2_db_factory
 from app.v3.phase2.errors import Phase2Error
 from app.v3.phase2.intake_gate import search_admin_donations
 from app.v3.phase2.notices_service import (
@@ -43,13 +46,45 @@ from app.v3.phase2.reports_service import (
 )
 
 
+def _build_phase2_auth_deps(
+    phase2_policy_loader: Callable[[sqlite3.Connection], Any] | None,
+):
+    db_factory = make_phase2_db_factory(phase2_policy_loader)
+
+    def _current_user(
+        credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    ) -> UserOut:
+        if credentials is None or not credentials.credentials or len(credentials.credentials) > 256:
+            raise Phase2Error(401, "AUTH_REQUIRED", "Vui lòng đăng nhập để thực hiện thao tác này.")
+        with db_factory() as conn:
+            row = conn.execute(
+                "SELECT u.* FROM users u "
+                "JOIN sessions s ON s.user_id = u.id "
+                "WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1",
+                (token_hash(credentials.credentials), utc()),
+            ).fetchone()
+        if row is None:
+            raise Phase2Error(401, "SESSION_INVALID", "Phiên đăng nhập không hợp lệ hoặc đã hết hạn.")
+        return user_out(row)
+
+    def _require_role(*roles: str):
+        def _dep(user: UserOut = Depends(_current_user)) -> UserOut:
+            if user.role not in roles:
+                raise Phase2Error(403, "ROLE_NOT_PERMITTED", "Tài khoản không có quyền truy cập chức năng này.")
+            return user
+
+        return _dep
+
+    return db_factory, _current_user, _require_role
+
+
 def current_phase2_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
 ) -> UserOut:
-    """Authenticate Bearer session against an ACTIVE Phase 2 v4 database."""
+    """Fail-closed default dependency (requires configured router factory with policy loader)."""
     if credentials is None or not credentials.credentials or len(credentials.credentials) > 256:
         raise Phase2Error(401, "AUTH_REQUIRED", "Vui lòng đăng nhập để thực hiện thao tác này.")
-    with get_phase2_db() as conn:
+    with get_phase2_db(policy_loader=None) as conn:
         row = conn.execute(
             "SELECT u.* FROM users u "
             "JOIN sessions s ON s.user_id = u.id "
@@ -107,11 +142,12 @@ def build_g6_phase2_router(
     phase2_policy_loader: Callable[[sqlite3.Connection], Any] | None = None,
     alert_policy_loader: Callable[[sqlite3.Connection], Mapping[str, Any] | None] | None = None,
 ) -> APIRouter:
-    """Create the G6 Phase 2 APIRouter (prefix ``/api/v3/phase2``)."""
+    """Create the G6 Phase 2 APIRouter (prefix ``/api/v3/phase2``) bound to a trusted policy loader."""
     router = APIRouter(prefix="/api/v3/phase2", tags=["G6 Phase 2 Feedback & Analytics"])
 
-    admin_only = require_phase2_role("ADMIN")
-    owner_only = require_phase2_role("DONOR", "RECIPIENT")
+    db_factory, _, require_role = _build_phase2_auth_deps(phase2_policy_loader)
+    admin_only = require_role("ADMIN")
+    owner_only = require_role("DONOR", "RECIPIENT")
 
     if include_coowned_search:
         @router.get("/admin/donations/search", response_model=DonationSearchOut)
@@ -127,7 +163,7 @@ def build_g6_phase2_router(
             user: UserOut = Depends(admin_only),
         ) -> DonationSearchOut:
             del user
-            with get_phase2_db() as conn:
+            with db_factory() as conn:
                 return search_admin_donations(
                     conn,
                     q=q,
@@ -147,10 +183,10 @@ def build_g6_phase2_router(
         offset: int = Query(default=0, ge=0),
         user: UserOut = Depends(owner_only),
     ) -> NoticePage:
-        # Durable catch-up projection when cutover is configured (recovers missed post-commit scans)
-        with get_phase2_db(write=True) as wconn:
+        # Durable catch-up projection inside policy-verified write transaction
+        with db_factory(write=True) as wconn:
             project_notices(wconn)
-        with get_phase2_db() as conn:
+        with db_factory() as conn:
             return list_notices(
                 conn,
                 user.id,
@@ -164,7 +200,7 @@ def build_g6_phase2_router(
         notice_id: int = Path(..., ge=1),
         user: UserOut = Depends(owner_only),
     ) -> NoticeOut:
-        with get_phase2_db(write=True) as conn:
+        with db_factory(write=True) as conn:
             return mark_notice_read(conn, user.id, notice_id)
 
     @router.get("/me/reasons", response_model=OwnerReasonPage)
@@ -174,7 +210,7 @@ def build_g6_phase2_router(
         offset: int = Query(default=0, ge=0),
         user: UserOut = Depends(owner_only),
     ) -> OwnerReasonPage:
-        with get_phase2_db() as conn:
+        with db_factory() as conn:
             return list_owner_reasons(
                 conn,
                 user.id,
@@ -195,7 +231,7 @@ def build_g6_phase2_router(
         user: UserOut = Depends(admin_only),
     ) -> ReasonPage:
         del user
-        with get_phase2_db() as conn:
+        with db_factory() as conn:
             return list_admin_reasons(
                 conn,
                 run_id=run_id,
@@ -214,7 +250,7 @@ def build_g6_phase2_router(
         user: UserOut = Depends(admin_only),
     ) -> ReportOut:
         del user
-        with get_phase2_db() as conn:
+        with db_factory() as conn:
             alert_cfg = alert_policy_loader(conn) if alert_policy_loader is not None else None
             return build_cohort_report(
                 conn,
@@ -234,7 +270,7 @@ def build_g6_phase2_router(
         user: UserOut = Depends(admin_only),
     ) -> Response:
         del user
-        with get_phase2_db() as conn:
+        with db_factory() as conn:
             alert_cfg = alert_policy_loader(conn) if alert_policy_loader is not None else None
             report = build_cohort_report(
                 conn,
@@ -266,13 +302,14 @@ def build_g6_phase2_router(
         user: UserOut = Depends(admin_only),
     ) -> AIUsageOut:
         del user
-        with get_phase2_db() as conn:
+        with db_factory() as conn:
             return get_admin_ai_usage(conn, period_local=period_local)
 
     return router
 
 
-g6_router = build_g6_phase2_router(include_coowned_search=False)
+# Fail-closed unconfigured candidate router (must be constructed via build_g6_phase2_router with policy_loader)
+g6_router = build_g6_phase2_router(include_coowned_search=False, phase2_policy_loader=None)
 
 
 def create_g6_phase2_test_app(

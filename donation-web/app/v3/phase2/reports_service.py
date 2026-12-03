@@ -12,6 +12,7 @@ import csv
 from datetime import date, datetime, timedelta, timezone
 import io
 import json
+import math
 from pathlib import Path
 import sqlite3
 from typing import Any, Callable, Mapping
@@ -35,10 +36,14 @@ from app.v3.phase2.g5 import G5Policy
 from app.v3.verification import VN_TZ
 
 MAX_REPORT_WINDOW_DAYS = 366
-POLICY_EXAMPLE_PATH = Path(__file__).with_name("policy.example.json")
 CSV_COLUMNS_PATH = Path(__file__).resolve().parents[3] / "docs" / "phase2" / "report_csv_columns.json"
 
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_REQUIRED_ENABLED_ALERT_KEYS = frozenset(
+    {"enabled", "sample_unit", "sample_min", "minimum_age_days", "window_days", "receipt_rate_lt"}
+)
+_OPTIONAL_ALERT_PROVENANCE_KEYS = frozenset({"policy_version", "approved_by"})
+_ALLOWED_ALERT_KEYS = _REQUIRED_ENABLED_ALERT_KEYS | _OPTIONAL_ALERT_PROVENANCE_KEYS
 
 
 def load_csv_columns() -> list[str]:
@@ -63,31 +68,65 @@ def _item_vi(item_type_id: str) -> str:
 def _validate_signed_alert_policy(
     override: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    """Resolve D2-07 alert config; stays NOT_CONFIGURED unless explicitly supplied & valid."""
-    default_cfg = json.loads(POLICY_EXAMPLE_PATH.read_text(encoding="utf-8"))["alert"]
+    """Strictly validate explicit D2-07 alert config; NEVER merges policy.example.json defaults (R2-03)."""
     if override is None:
-        return dict(default_cfg)
+        return {"enabled": False}
     if not isinstance(override, Mapping):
-        raise Phase2Error(503, "INVALID_ALERT_POLICY", "Cấu hình cảnh báo không hợp lệ.")
-    merged = {**default_cfg, **dict(override)}
-    if not bool(merged.get("enabled")):
-        return merged
+        raise Phase2Error(503, "INVALID_ALERT_POLICY", "Cấu hình cảnh báo D2-07 không hợp lệ.")
 
-    sample_unit = merged.get("sample_unit")
-    sample_min = merged.get("sample_min")
-    min_age_days = merged.get("minimum_age_days")
-    window_days = merged.get("window_days")
-    threshold = merged.get("receipt_rate_lt")
+    unknown_keys = set(override.keys()) - _ALLOWED_ALERT_KEYS
+    if unknown_keys:
+        raise Phase2Error(
+            503,
+            "INVALID_ALERT_POLICY",
+            f"Cấu hình cảnh báo D2-07 chứa trường không được hỗ trợ: {', '.join(sorted(map(str, unknown_keys)))}.",
+        )
+
+    if "enabled" not in override or type(override["enabled"]) is not bool:
+        raise Phase2Error(
+            503,
+            "INVALID_ALERT_POLICY",
+            "Trường enabled của cấu hình cảnh báo D2-07 phải có kiểu boolean chính xác.",
+        )
+
+    if override["enabled"] is False:
+        return {"enabled": False}
+
+    missing_keys = _REQUIRED_ENABLED_ALERT_KEYS - set(override.keys())
+    if missing_keys:
+        raise Phase2Error(
+            503,
+            "INVALID_ALERT_POLICY",
+            f"Cấu hình cảnh báo D2-07 thiếu tham số bắt buộc ({', '.join(sorted(missing_keys))}); không tự điền ngưỡng mẫu.",
+        )
+
+    for prov_key in _OPTIONAL_ALERT_PROVENANCE_KEYS:
+        if prov_key in override:
+            val = override[prov_key]
+            if not isinstance(val, str) or not val.strip():
+                raise Phase2Error(
+                    503,
+                    "INVALID_ALERT_POLICY",
+                    f"Trường chứng thực {prov_key} của cấu hình cảnh báo phải là chuỗi không rỗng.",
+                )
+
+    sample_unit = override["sample_unit"]
+    sample_min = override["sample_min"]
+    min_age_days = override["minimum_age_days"]
+    window_days = override["window_days"]
+    threshold = override["receipt_rate_lt"]
     if (
         sample_unit not in ("LOT", "APPROVED_UNIT")
         or type(sample_min) is not int
-        or sample_min < 1
+        or not (1 <= sample_min <= 100_000)
         or type(min_age_days) is not int
-        or min_age_days < 0
+        or not (0 <= min_age_days <= 365)
         or type(window_days) is not int
-        or window_days < 1
+        or not (1 <= window_days <= 365)
+        or window_days < min_age_days
         or not isinstance(threshold, (int, float))
         or isinstance(threshold, bool)
+        or not math.isfinite(float(threshold))
         or not (0.0 < float(threshold) <= 1.0)
     ):
         raise Phase2Error(
@@ -95,7 +134,15 @@ def _validate_signed_alert_policy(
             "INVALID_ALERT_POLICY",
             "Ngưỡng cấu hình cảnh báo D2-07 không hợp lệ.",
         )
-    return merged
+
+    return {
+        "enabled": True,
+        "sample_unit": sample_unit,
+        "sample_min": sample_min,
+        "minimum_age_days": min_age_days,
+        "window_days": window_days,
+        "receipt_rate_lt": float(threshold),
+    }
 
 
 def build_cohort_report(
@@ -203,7 +250,7 @@ def build_cohort_report(
         )
 
     # 2. Rolling 30-day UTC cohort alerts (D2-07)
-    if not bool(resolved_alert.get("enabled")):
+    if resolved_alert["enabled"] is not True:
         return ReportOut(
             as_of=as_of_str,
             window_start=from_utc,

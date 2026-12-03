@@ -15,7 +15,7 @@ from app.v3.allocation_service import canonical, context_json, digest, state_has
 from app.v3.auth import token_hash
 from app.v3.compatibility import MIN_NUMERIC, POLICY_VERSION, seed_context
 from app.v3.contracts import Demand, HandoverIn, RunIn, Snapshot, Supply
-from app.v3.phase2.db_phase2 import get_phase2_db
+from app.v3.phase2.db_phase2 import make_phase2_db_factory
 from app.v3.phase2.g5 import G5Policy
 from app.v3.phase2.g6_router import create_g6_phase2_test_app
 from app.v3.phase2.intake_gate import build_line_snapshot_json
@@ -36,6 +36,7 @@ T_ACT = "2026-12-02T05:00:00Z"
 T_HAND = "2026-12-02T06:00:00Z"
 P_GF = G5Policy(legacy_lot_policy="GRANDFATHER", adult_child_exclusive=True, wood_pencil_exclusive=True)
 P_GF_LOADER = lambda _c: P_GF
+p2_db = make_phase2_db_factory(P_GF_LOADER)
 
 
 @pytest.fixture
@@ -117,7 +118,7 @@ def p2_env(tmp_path, monkeypatch):
         raw.commit()
 
     tokens: dict[str, str] = {}
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         for label, uid in [
             ("admin", admin),
             ("donor1", donor1),
@@ -149,7 +150,7 @@ def test_all_eight_notice_types_cutover_privacy_idempotency_and_read(p2_env):
     rec1 = p2_env["rec1"]
     tokens = p2_env["tokens"]
 
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         # Without cutoff configured, project_notices must emit 0 notices (no historical spam)
         assert project_notices(conn) == 0
 
@@ -239,7 +240,7 @@ def test_all_eight_notice_types_cutover_privacy_idempotency_and_read(p2_env):
             (alloc_line_id, T_ACT, T_ACT),
         )
 
-    res_svc = ResultService(db_factory=get_phase2_db)
+    res_svc = ResultService(db_factory=p2_db)
     res_svc.mark_ready(50, HandoverIn(event_key="rdy-50", quantity=4, reason="GHI_CHU_DONOR_RIENG"), donor_id=donor1)
     res_svc.mark_received(50, HandoverIn(event_key="rec-50", quantity=3, reason="GHI_CHU_REC_RIENG"), recipient_id=rec1)
     res_svc.cancel_commitment(
@@ -320,7 +321,7 @@ def test_all_eight_notice_types_cutover_privacy_idempotency_and_read(p2_env):
                 assert bad not in n["message"]
 
         # Re-running projection is 100% idempotent (0 duplicates)
-        with get_phase2_db(write=True) as conn:
+        with p2_db(write=True) as conn:
             assert project_notices(conn) == 0
 
         # Wrong owner reading donor1's notice -> 404 (not 403, prevents enumeration)
@@ -380,7 +381,7 @@ def test_all_seven_reason_codes_current_and_run_snapshot_and_owner_privacy(p2_en
     #   and Request line 104 (rec2, NOTEBOOK qty=2, unmet) -> COMPETITION!
     # - Lot 4 (donor2, TOWEL qty=2) allocated to Request line 105 (rec2, TOWEL qty=2, reserved=2) -> AWAITING_CONFIRMATION!
     # - Lot 5 (donor2, BALLPOINT_PEN works=YES qty=2) + Request line 106 (rec1, BALLPOINT_PEN qty=2) sitting OPEN unallocated -> INSUFFICIENT_EVIDENCE (never falsely called COMPETITION)!
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         for fid, did, lid, item_id, sub, attrs, qty in [
             (2, donor1, 2, "SHOES", "SPORT", {"size_eu": 42, "complete_pair": "YES"}, 1),
             (3, donor1, 3, "NOTEBOOK", "GRID", {"pages": 100, "blank_pages": 100}, 2),
@@ -500,11 +501,11 @@ def test_all_seven_reason_codes_current_and_run_snapshot_and_owner_privacy(p2_en
         conn.execute("INSERT INTO commitments(id, allocation_line_id, quantity, created_at, updated_at) VALUES(2, ?, 2, ?, ?)", (al_tw, T_HAND, T_HAND))
 
     # Complete handover on commitment #1 (NOTEBOOK -> FULFILLED), leave commitment #2 (TOWEL) reserved -> AWAITING_CONFIRMATION
-    res_svc = ResultService(db_factory=get_phase2_db)
+    res_svc = ResultService(db_factory=p2_db)
     res_svc.mark_ready(1, HandoverIn(event_key="rdy-1", quantity=2, reason="ok"), donor_id=donor1)
     res_svc.mark_received(1, HandoverIn(event_key="rec-1", quantity=2, reason="ok"), recipient_id=rec1)
 
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         cur_page = list_admin_reasons(conn, policy=P_GF, as_of_utc="2026-12-02T07:00:00Z")
         by_key = {(r.entity_kind, r.entity_id): r for r in cur_page.items}
 
@@ -536,7 +537,7 @@ def test_all_seven_reason_codes_current_and_run_snapshot_and_owner_privacy(p2_en
         }
 
         # Evaluate RUN_SNAPSHOT for run_id=10
-        run_page = list_admin_reasons(conn, run_id=10, as_of_utc="2026-12-02T07:00:00Z")
+        run_page = list_admin_reasons(conn, run_id=10, policy=P_GF, as_of_utc="2026-12-02T07:00:00Z")
         run_map = {(r.entity_kind, r.entity_id): r for r in run_page.items}
         assert run_map[("LOT", 1)].reason_code == "NO_DEMAND"
         assert run_map[("LOT", 2)].reason_code == "INCOMPATIBLE"
@@ -586,7 +587,7 @@ def test_supply_lot_competition_and_incomplete_run_snapshot_insufficient_evidenc
     rec1 = p2_env["rec1"]
     tokens = p2_env["tokens"]
 
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         # Two compatible PENCIL lots (Lot 21 from donor1 qty=3, Lot 22 from donor2 qty=3), only 1 demand line #201 qty=3!
         for fid, did, lid in [(21, donor1, 21), (22, donor2, 22)]:
             conn.execute(

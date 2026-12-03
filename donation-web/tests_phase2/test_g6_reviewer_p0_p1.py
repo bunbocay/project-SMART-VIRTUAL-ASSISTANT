@@ -47,6 +47,7 @@ from app.v3.contracts import (
 from app.v3.phase2 import CONTRACT_VERSION
 from app.v3.phase2.db_phase2 import (
     get_phase2_db,
+    make_phase2_db_factory,
     open_phase2_readonly_inspection,
     verify_phase2_active,
 )
@@ -74,6 +75,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _ORIG_V3_GET_DB = v3_db.get_db
 P_GF = G5Policy(legacy_lot_policy="GRANDFATHER", adult_child_exclusive=True, wood_pencil_exclusive=True)
 P_GF_LOADER = lambda _c: P_GF
+p2_db = make_phase2_db_factory(P_GF_LOADER)
 T_BASE = "2026-11-30T08:00:00Z"
 T_INTAKE = "2026-11-30T09:10:00Z"
 T_LOT = "2026-11-30T09:30:00Z"
@@ -143,8 +145,8 @@ def _build_active_s01_v4(tmp_path: Path, monkeypatch, *, corrupt_lot1_count: boo
 
     prepare(v3_path, v4_path)
     monkeypatch.setattr(v3_db, "DB_PATH", v4_path)
-    monkeypatch.setattr(v3_db, "get_db", get_phase2_db)
-    monkeypatch.setattr(g5_scheduler, "get_db", get_phase2_db)
+    monkeypatch.setattr(v3_db, "get_db", p2_db)
+    monkeypatch.setattr(g5_scheduler, "get_db", p2_db)
 
     with sqlite3.connect(v4_path) as raw:
         raw.execute("UPDATE p2_meta SET state = 'ACTIVE', legacy_lot_policy = 'GRANDFATHER' WHERE id = 1")
@@ -158,7 +160,7 @@ def _build_active_s01_v4(tmp_path: Path, monkeypatch, *, corrupt_lot1_count: boo
     admin_tok = "tok-adm-" + secrets.token_hex(6)
     donor_tok = "tok-don-" + secrets.token_hex(6)
 
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute(
             "INSERT INTO sessions(token_hash, user_id, expires_at) VALUES(?, ?, '2099-01-01T00:00:00Z')",
             (token_hash(admin_tok), admin),
@@ -226,7 +228,7 @@ def _build_active_s01_v4(tmp_path: Path, monkeypatch, *, corrupt_lot1_count: boo
 
     if corrupt_lot1_count:
         # Insert lots directly to simulate a persisted DB where a count snapshot was corrupted (matching G5 fixture)
-        with get_phase2_db(write=True) as conn:
+        with p2_db(write=True) as conn:
             conn.execute(
                 "INSERT INTO review_records(donation_id, revision, admin_id, source, decision, reason, created_at) "
                 "VALUES(1, 1, ?, 'ADMIN', 'APPROVED', 'S-01 approved', ?)",
@@ -257,7 +259,8 @@ def _build_active_s01_v4(tmp_path: Path, monkeypatch, *, corrupt_lot1_count: boo
             request_service=g4_req_mod.request_service,
             strict_ports=True,
             upload_dir=upload_dir,
-            db_factory=get_phase2_db,
+            db_factory=p2_db,
+            phase2_policy_loader=P_GF_LOADER,
             clock=lambda: datetime(2026, 11, 30, 9, 30, 0, tzinfo=timezone.utc),
         )
         review_svc.review_donation(
@@ -282,7 +285,7 @@ def _build_active_s01_v4(tmp_path: Path, monkeypatch, *, corrupt_lot1_count: boo
             admin_id=admin,
         )
 
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute("UPDATE inventory_lots SET created_at = ?, updated_at = ?", (T_LOT, T_LOT))
 
         req_owners = {1: r1, 2: r2, 3: r3}
@@ -357,7 +360,7 @@ def test_g6_p0_01_approval_stamp_verification_stale_scheduled_actor_and_concurre
     res_svc = ResultService(
         request_service=g4_req_mod.request_service,
         strict_ports=True,
-        db_factory=get_phase2_db,
+        db_factory=p2_db,
         phase2_policy_loader=P_GF_LOADER,
     )
 
@@ -365,7 +368,7 @@ def test_g6_p0_01_approval_stamp_verification_stale_scheduled_actor_and_concurre
     no_loader_svc = ResultService(
         request_service=g4_req_mod.request_service,
         strict_ports=True,
-        db_factory=get_phase2_db,
+        db_factory=p2_db,
     )
     with pytest.raises(ResultError) as exc_nl:
         no_loader_svc.decide_run(run_b.id, DecisionIn(decision="APPROVED", reason="no loader"), admin_id=admin)
@@ -377,7 +380,7 @@ def test_g6_p0_01_approval_stamp_verification_stale_scheduled_actor_and_concurre
     assert exc_role.value.status_code == 403 and exc_role.value.code == "ROLE_NOT_PERMITTED"
 
     # Save original config_json for clean tamper permutations
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         orig_cfg_json = conn.execute("SELECT config_json FROM allocation_runs WHERE id = ?", (run_b.id,)).fetchone()[0]
     orig_cfg = json.loads(orig_cfg_json)
     assert "phase2_stamp" in orig_cfg
@@ -385,13 +388,13 @@ def test_g6_p0_01_approval_stamp_verification_stale_scheduled_actor_and_concurre
     # 2. Reviewer exact reproduction: strip phase2_stamp AND recompute config_hash -> MUST REJECT 409 PHASE2_UNSTAMPED_RUN!
     stripped = {k: v for k, v in orig_cfg.items() if k != "phase2_stamp"}
     stripped["config_hash"] = _recompute_config_hash(stripped)
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute("UPDATE allocation_runs SET config_json = ? WHERE id = ?", (g5_alloc.canonical(stripped), run_b.id))
     with pytest.raises(ResultError) as exc_unstamped:
         res_svc.decide_run(run_b.id, DecisionIn(decision="APPROVED", reason="bypass test"), admin_id=admin)
     assert exc_unstamped.value.status_code == 409
     assert exc_unstamped.value.code == "PHASE2_UNSTAMPED_RUN"
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         # Zero commitments and run history preserved (still PROPOSED)
         assert conn.execute("SELECT count(*) FROM commitments").fetchone()[0] == 0
         assert conn.execute("SELECT status FROM allocation_runs WHERE id = ?", (run_b.id,)).fetchone()[0] == "PROPOSED"
@@ -399,12 +402,12 @@ def test_g6_p0_01_approval_stamp_verification_stale_scheduled_actor_and_concurre
     # 3. Modify phase2_stamp WITHOUT recomputing config_hash -> 422 CONFIG_HASH_MISMATCH, 0 writes
     bad_hash_cfg = dict(orig_cfg)
     bad_hash_cfg["phase2_stamp"] = "0" * 64
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute("UPDATE allocation_runs SET config_json = ? WHERE id = ?", (g5_alloc.canonical(bad_hash_cfg), run_b.id))
     with pytest.raises(ResultError) as exc_cfg_hash:
         res_svc.decide_run(run_b.id, DecisionIn(decision="APPROVED", reason="bad hash"), admin_id=admin)
     assert exc_cfg_hash.value.status_code == 422
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         assert conn.execute("SELECT count(*) FROM commitments").fetchone()[0] == 0
         assert conn.execute("SELECT status FROM allocation_runs WHERE id = ?", (run_b.id,)).fetchone()[0] == "PROPOSED"
 
@@ -412,13 +415,13 @@ def test_g6_p0_01_approval_stamp_verification_stale_scheduled_actor_and_concurre
     forged_stamp = dict(orig_cfg)
     forged_stamp["phase2_stamp"] = "0" * 64
     forged_stamp["config_hash"] = _recompute_config_hash(forged_stamp)
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute("UPDATE allocation_runs SET config_json = ? WHERE id = ?", (g5_alloc.canonical(forged_stamp), run_b.id))
     with pytest.raises(ResultError) as exc_forged:
         res_svc.decide_run(run_b.id, DecisionIn(decision="APPROVED", reason="forged stamp"), admin_id=admin)
     assert exc_forged.value.status_code == 409
     assert exc_forged.value.code == "PHASE2_STALE_CAPTURE"
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         assert conn.execute("SELECT count(*) FROM commitments").fetchone()[0] == 0
         assert conn.execute("SELECT status FROM allocation_runs WHERE id = ?", (run_b.id,)).fetchone()[0] == "STALE"
 
@@ -431,7 +434,7 @@ def test_g6_p0_01_approval_stamp_verification_stale_scheduled_actor_and_concurre
     res_svc = ResultService(
         request_service=g4_req_mod.request_service,
         strict_ports=True,
-        db_factory=get_phase2_db,
+        db_factory=p2_db,
         phase2_policy_loader=P_GF_LOADER,
     )
 
@@ -449,12 +452,12 @@ def test_g6_p0_01_approval_stamp_verification_stale_scheduled_actor_and_concurre
 
     # 6. Stock drift on a fresh PROPOSED run (algorithm A) -> 409 PHASE2_STALE_CAPTURE, marked STALE
     run_a_stale = g5_alloc.create_run(RunIn(algorithm="A"), actor_id=admin, phase2_policy_loader=P_GF_LOADER)
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute("UPDATE inventory_lots SET withdrawn_quantity = 1 WHERE id = 4")
     with pytest.raises(ResultError) as exc_stk:
         res_svc.decide_run(run_a_stale.id, DecisionIn(decision="APPROVED", reason="stock drift"), admin_id=admin)
     assert exc_stk.value.status_code == 409 and exc_stk.value.code == "PHASE2_STALE_CAPTURE"
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute("UPDATE inventory_lots SET withdrawn_quantity = 0 WHERE id = 4")
 
     # 7. Scheduled run receipt & actor verification via real g5_scheduler.tick (fresh DB so algorithm A/B batch is clean)
@@ -466,20 +469,20 @@ def test_g6_p0_01_approval_stamp_verification_stale_scheduled_actor_and_concurre
     res_svc = ResultService(
         request_service=g4_req_mod.request_service,
         strict_ports=True,
-        db_factory=get_phase2_db,
+        db_factory=p2_db,
         phase2_policy_loader=P_GF_LOADER,
     )
     slot_now = datetime(2026, 12, 3, 11, 0, 0, tzinfo=timezone.utc)  # 18:00 Asia/Ho_Chi_Minh
     sched_run = g5_scheduler.tick(slot_now, phase2_policy_loader=P_GF_LOADER)
     assert sched_run is not None and sched_run.status == "PROPOSED"
     # Tamper created_by on scheduled run -> 422 INVALID_SCHEDULED_ACTOR
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute("UPDATE allocation_runs SET created_by = ? WHERE id = ?", (admin, sched_run.id))
     with pytest.raises(ResultError) as exc_sact:
         res_svc.decide_run(sched_run.id, DecisionIn(decision="APPROVED", reason="bad actor"), admin_id=admin)
     assert exc_sact.value.status_code == 422 and exc_sact.value.code == "INVALID_SCHEDULED_ACTOR"
     # Restore created_by=None, remove receipt -> 422 MISSING_SCHEDULED_RECEIPT
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute("UPDATE allocation_runs SET created_by = NULL WHERE id = ?", (sched_run.id,))
         receipt_key = "g5_receipt:schedule:2026-12-03:18:00"
         saved_receipt = conn.execute("SELECT value_json FROM settings WHERE key = ?", (receipt_key,)).fetchone()[0]
@@ -487,7 +490,7 @@ def test_g6_p0_01_approval_stamp_verification_stale_scheduled_actor_and_concurre
     with pytest.raises(ResultError) as exc_srec:
         res_svc.decide_run(sched_run.id, DecisionIn(decision="APPROVED", reason="no receipt"), admin_id=admin)
     assert exc_srec.value.status_code == 422 and exc_srec.value.code == "MISSING_SCHEDULED_RECEIPT"
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute(
             "INSERT INTO settings(key, value_json, updated_at) VALUES(?, ?, ?)",
             (receipt_key, saved_receipt, T_LOT),
@@ -515,7 +518,7 @@ def test_g6_p0_01_approval_stamp_verification_stale_scheduled_actor_and_concurre
     assert errs[0][1] == 409
 
     # Wrong actor on cancel_commitment -> 403 ROLE_NOT_PERMITTED
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         cid = int(conn.execute("SELECT id FROM commitments ORDER BY id LIMIT 1").fetchone()[0])
     with pytest.raises(ResultError) as exc_can_role:
         res_svc.cancel_commitment(
@@ -525,7 +528,7 @@ def test_g6_p0_01_approval_stamp_verification_stale_scheduled_actor_and_concurre
         )
     assert exc_can_role.value.status_code == 403 and exc_can_role.value.code == "ROLE_NOT_PERMITTED"
 
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         rep = reconcile_phase2_database(conn, require_active=True, g5_policy=P_GF, upload_dir_override=env_sched["upload_dir"])
         assert rep.ok, rep.issues
 
@@ -550,7 +553,7 @@ def test_g6_p0_02_v4_guard_contract_version_schema_integrity_and_policy(tmp_path
         raw.commit()
 
     with pytest.raises(Phase2Error) as exc_cv:
-        with get_phase2_db():
+        with p2_db():
             pass
     assert exc_cv.value.status_code == 503 and exc_cv.value.code == "PHASE2_CONTRACT_MISMATCH"
 
@@ -574,7 +577,7 @@ def test_g6_p0_02_v4_guard_contract_version_schema_integrity_and_policy(tmp_path
         raw.execute("UPDATE settings SET value_json = '\"DRAFT\"' WHERE key = 'policy_status'")
         raw.commit()
     with pytest.raises(Phase2Error) as exc_ps:
-        with get_phase2_db():
+        with p2_db():
             pass
     assert exc_ps.value.status_code == 503 and exc_ps.value.code == "PHASE2_POLICY_NOT_ACTIVE"
 
@@ -584,7 +587,7 @@ def test_g6_p0_02_v4_guard_contract_version_schema_integrity_and_policy(tmp_path
         raw.execute("DROP TABLE p2_notices")
         raw.commit()
     with pytest.raises(Phase2Error) as exc_sc:
-        with get_phase2_db():
+        with p2_db():
             pass
     assert exc_sc.value.status_code == 503 and exc_sc.value.code == "PHASE2_SCHEMA_INCOMPLETE"
 
@@ -594,7 +597,7 @@ def test_g6_p0_03_report_reason_g5_parity_corrupt_count_attr_rules_and_fail_clos
     # 1. Exact reviewer reproduction: S-01 with corrupted count snapshot on Lot 1 (BACKPACK qty=1)
     env = _build_active_s01_v4(tmp_path, monkeypatch, corrupt_lot1_count=True)
 
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         cap = g5_capture(conn, P_GF)
         assert len(cap.snapshot.items) == 4
         assert sum(s.quantity for s in cap.snapshot.items) == 10
@@ -636,7 +639,7 @@ def test_g6_p0_03_report_reason_g5_parity_corrupt_count_attr_rules_and_fail_clos
     env2 = _build_active_s01_v4(env2_dir, monkeypatch, corrupt_lot1_count=False)
     admin = env2["admin"]
     donor = env2["donor"]
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         # Add 3 SCHOOL backpacks with capacity_l = 19, 20, 21 on form #50
         conn.execute(
             "INSERT INTO donation_forms(id, donor_id, status, revision, created_at, updated_at) "
@@ -684,7 +687,7 @@ def test_g6_p0_03_report_reason_g5_parity_corrupt_count_attr_rules_and_fail_clos
             "LARGE": CapacityRange(low=31, high=100),
         },
     )
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         cap2 = g5_capture(conn, cap_policy)
         admitted_bp = {s.lot_id for s in cap2.snapshot.items if s.item_type_id == "BACKPACK"}
         # Lot 1 (25L), Lot 2 (15L, no size), Lot 52 (MEDIUM 20L), Lot 53 (MEDIUM 21L) admitted; Lot 51 (MEDIUM 19L) excluded!
@@ -705,7 +708,7 @@ def test_g6_p0_03_report_reason_g5_parity_corrupt_count_attr_rules_and_fail_clos
         raw.execute("UPDATE settings SET value_json = '\"bad\"' WHERE key = 'min_expiry_days'")
         raw.commit()
     with pytest.raises(Phase2Error) as exc_exp:
-        with get_phase2_db():
+        with p2_db():
             pass
     assert exc_exp.value.status_code == 503 and exc_exp.value.code == "PHASE2_POLICY_NOT_ACTIVE"
 
@@ -803,7 +806,7 @@ def test_g6_p0_04_count_gate_forged_snapshot_future_timestamp_non_admin_and_repl
         "attributes": {"pages": 100, "blank_pages": 100},
         "expiry_date": None,
     }
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         # Form 10: forged attributes in line_snapshot_json (despite declared_quantity == 5)
         _seed_pending_form(conn, 10, forged_snap, T_INTAKE, admin)
         # Form 11: future recorded_at (10:00Z > approval clock 09:30Z)
@@ -815,15 +818,15 @@ def test_g6_p0_04_count_gate_forged_snapshot_future_timestamp_non_admin_and_repl
 
     # Inverted received_at > recorded_at and non-Z timestamps are blocked at DB CHECK constraint boundary
     with pytest.raises(sqlite3.IntegrityError):
-        with get_phase2_db(write=True) as conn:
+        with p2_db(write=True) as conn:
             _seed_pending_form(conn, 15, None, "2026-11-30T09:10:00Z", admin, received_at="2026-11-30T09:15:00Z")
     with pytest.raises(sqlite3.IntegrityError):
-        with get_phase2_db(write=True) as conn:
+        with p2_db(write=True) as conn:
             _seed_pending_form(conn, 16, None, "2026-11-30T09:10:00+00:00", admin)
 
     # Non-ADMIN checked_by is rejected immediately at DB trigger boundary (P2_ADMIN_REQUIRED)
     with pytest.raises(sqlite3.IntegrityError, match="P2_ADMIN_REQUIRED"):
-        with get_phase2_db(write=True) as conn:
+        with p2_db(write=True) as conn:
             _seed_pending_form(conn, 14, None, T_INTAKE, donor)
 
     review_svc = ReviewService(
@@ -831,7 +834,8 @@ def test_g6_p0_04_count_gate_forged_snapshot_future_timestamp_non_admin_and_repl
         request_service=g4_req_mod.request_service,
         strict_ports=True,
         upload_dir=upload_dir,
-        db_factory=get_phase2_db,
+        db_factory=p2_db,
+        phase2_policy_loader=P_GF_LOADER,
         clock=lambda: datetime(2026, 11, 30, 9, 30, 0, tzinfo=timezone.utc),
     )
 
@@ -861,7 +865,7 @@ def test_g6_p0_04_count_gate_forged_snapshot_future_timestamp_non_admin_and_repl
         review_svc.review_donation(12, DonationReviewIn(revision=1, decision="APPROVED", reason="ok", lots=[_lot(12)]), admin_id=admin)
     assert exc_cond.value.status_code == 409 and exc_cond.value.code == "COUNT_SOURCE_MISMATCH"
 
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         assert conn.execute("SELECT count(*) FROM inventory_lots").fetchone()[0] == 0
 
     # 4. Clean count on form 13 -> approves cleanly, and same-revision replay fails 409 DONATION_NOT_REVIEWABLE
@@ -883,7 +887,7 @@ def test_g6_p0_05_notice_cutover_without_explicit_types_fails_closed_no_extras(t
     donor_tok = env["donor_tok"]
 
     # Exact reviewer reproduction: ONLY set p2_notice_cutoff_utc, leave p2_notice_enabled_types ABSENT!
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute(
             "INSERT INTO settings(key, value_json, updated_at) VALUES(?, ?, ?)",
             (NOTICE_CUTOFF_SETTING_KEY, json.dumps("2026-11-30T09:00:00Z"), T_LOT),
@@ -901,7 +905,7 @@ def test_g6_p0_05_notice_cutover_without_explicit_types_fails_closed_no_extras(t
         assert resp.json()["items"] == [] and resp.json()["unread_count"] == 0
 
     # Now configure ONLY REPORT_S01_NOTICE_TYPES -> emits ONLY the 5 INTAKE_COUNTED notices (0 review/allocation extras!)
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         configure_notice_cutover(conn, cutoff_utc="2026-11-30T09:00:00Z", enabled_types=REPORT_S01_NOTICE_TYPES)
         inserted = project_notices(conn)
         assert inserted == 5
@@ -970,7 +974,7 @@ def test_g6_p1_non_phase2_validation_handler_and_real_g4_g5_g6_service_chain(tmp
 
     prepare(v3_path, v4_path)
     monkeypatch.setattr(v3_db, "DB_PATH", v4_path)
-    monkeypatch.setattr(v3_db, "get_db", get_phase2_db)
+    monkeypatch.setattr(v3_db, "get_db", p2_db)
     with sqlite3.connect(v4_path) as raw:
         raw.execute("UPDATE p2_meta SET state = 'ACTIVE', legacy_lot_policy = 'GRANDFATHER' WHERE id = 1")
         raw.commit()
@@ -982,7 +986,7 @@ def test_g6_p1_non_phase2_validation_handler_and_real_g4_g5_g6_service_chain(tmp
     png_sha = hashlib.sha256(raw_png).hexdigest()
 
     # Seed Donor form + counts, then approve through real ReviewService + G3 InventoryService
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         configure_notice_cutover(conn, cutoff_utc="2026-11-30T09:00:00Z", enabled_types=REPORT_S01_NOTICE_TYPES)
         conn.execute(
             "INSERT INTO donation_forms(id, donor_id, status, revision, created_at, updated_at) "
@@ -1021,7 +1025,8 @@ def test_g6_p1_non_phase2_validation_handler_and_real_g4_g5_g6_service_chain(tmp
         request_service=g4_req_mod.request_service,
         strict_ports=True,
         upload_dir=upload_dir,
-        db_factory=get_phase2_db,
+        db_factory=p2_db,
+        phase2_policy_loader=P_GF_LOADER,
         clock=lambda: datetime(2026, 11, 30, 9, 30, 0, tzinfo=timezone.utc),
     )
     review_svc.review_donation(
@@ -1051,7 +1056,7 @@ def test_g6_p1_non_phase2_validation_handler_and_real_g4_g5_g6_service_chain(tmp
         def assess_request(self, form):
             return Assessment(status="PASS", summary="Offline deterministic PASS", flags=[])
 
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         for uid, req_lines in [
             (
                 r1,
@@ -1108,13 +1113,13 @@ def test_g6_p1_non_phase2_validation_handler_and_real_g4_g5_g6_service_chain(tmp
     result_svc = ResultService(
         request_service=g4_req_mod.request_service,
         strict_ports=True,
-        db_factory=get_phase2_db,
+        db_factory=p2_db,
         phase2_policy_loader=P_GF_LOADER,
     )
     decided = result_svc.decide_run(run_b.id, DecisionIn(decision="APPROVED", reason="Real chain B"), admin_id=admin)
     assert decided.status == "APPROVED"
 
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         comms = conn.execute(
             "SELECT c.id, c.quantity, rf.recipient_id "
             "FROM v_commitment_quantities c "
@@ -1128,7 +1133,7 @@ def test_g6_p1_non_phase2_validation_handler_and_real_g4_g5_g6_service_chain(tmp
         result_svc.mark_ready(cid, HandoverIn(event_key=f"ch-rdy-{cid}", quantity=qty, reason="ok"), donor_id=donor)
         result_svc.mark_received(cid, HandoverIn(event_key=f"ch-rec-{cid}", quantity=qty, reason="ok"), recipient_id=ruid)
 
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         assert project_notices(conn) == 23
         held_after = int(conn.execute("SELECT sum(held) FROM v_token_held").fetchone()[0])
         consumed_after = int(conn.execute("SELECT sum(amount) FROM token_events WHERE kind = 'CONSUME'").fetchone()[0])

@@ -17,7 +17,7 @@ from app.v3 import allocation_service as g5_alloc, database as v3_db, inventory_
 from app.v3.auth import token_hash
 from app.v3.compatibility import POLICY_VERSION
 from app.v3.contracts import DecisionIn, DonationReviewIn, LotIn, RunIn
-from app.v3.phase2.db_phase2 import get_phase2_db
+from app.v3.phase2.db_phase2 import get_phase2_db, make_phase2_db_factory
 from app.v3.phase2.g5 import G5Policy
 from app.v3.phase2.g6_router import create_g6_phase2_test_app
 from app.v3.phase2.intake_gate import build_line_snapshot_json
@@ -28,6 +28,9 @@ from scripts.phase2_prepare_db import prepare
 
 T0 = "2026-12-01T08:00:00Z"
 T1 = "2026-12-02T05:00:00Z"
+P_GF = G5Policy(legacy_lot_policy="GRANDFATHER", adult_child_exclusive=True, wood_pencil_exclusive=True)
+P_GF_LOADER = lambda _c: P_GF
+p2_db = make_phase2_db_factory(P_GF_LOADER)
 
 
 def _make_png_bytes() -> bytes:
@@ -192,7 +195,8 @@ def active_v4_env(tmp_path, monkeypatch):
     review_svc = ReviewService(
         inventory_service=g3_inventory,
         upload_dir=upload_dir,
-        db_factory=get_phase2_db,
+        db_factory=p2_db,
+        phase2_policy_loader=P_GF_LOADER,
         clock=lambda: datetime(2026, 12, 2, 6, 0, 0, tzinfo=timezone.utc),
     )
     return {
@@ -243,7 +247,7 @@ def test_approval_rejected_before_count_and_multi_line_partial_count(active_v4_e
     assert uncounted_exc.value.code == "COUNT_REQUIRED"
 
     # Add second line #11, count only line #10 -> still 409 COUNT_REQUIRED!
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute(
             "INSERT INTO donation_lines(id, donation_id, line_order, item_type_id, subtype, attributes_json, condition, quantity) "
             "VALUES(11, 10, 2, 'ERASER', 'GENERAL', '{}', 'GOOD', 5)"
@@ -261,7 +265,7 @@ def test_approval_rejected_before_count_and_multi_line_partial_count(active_v4_e
     assert partial_exc.value.code == "COUNT_REQUIRED"
 
     # Count second line as 0 -> now approving 8 on line #10 and 0 on line #11 succeeds!
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         _record_count(conn, form_id=10, line_id=11, counted_quantity=0, admin_id=admin_id)
 
     approved = svc.review_donation(
@@ -272,7 +276,7 @@ def test_approval_rejected_before_count_and_multi_line_partial_count(active_v4_e
     assert approved.status == "APPROVED"
     assert [(ln.id, ln.approved_quantity) for ln in approved.lines] == [(10, 8), (11, 0)]
 
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         avail = conn.execute(
             "SELECT sum(available_quantity) FROM v_inventory_quantities WHERE donation_line_id IN (10, 11)"
         ).fetchone()[0]
@@ -285,7 +289,7 @@ def test_count_10_to_8_overapproval_zero_count_and_multi_lot_rollback(active_v4_
     svc: ReviewService = active_v4_env["review_svc"]
     admin_id = active_v4_env["admin_id"]
 
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         _record_count(conn, form_id=10, line_id=10, counted_quantity=8, admin_id=admin_id)
 
     # Approve 9 (> counted 8, <= declared 10) -> 422 APPROVAL_EXCEEDS_COUNT
@@ -325,7 +329,8 @@ def test_count_10_to_8_overapproval_zero_count_and_multi_lot_rollback(active_v4_
     failing_svc = ReviewService(
         inventory_service=FailingInventoryPort(),
         upload_dir=active_v4_env["upload_dir"],
-        db_factory=get_phase2_db,
+        db_factory=p2_db,
+        phase2_policy_loader=P_GF_LOADER,
     )
     with pytest.raises(RuntimeError, match="Simulated mid-split failure"):
         failing_svc.review_donation(
@@ -339,7 +344,7 @@ def test_count_10_to_8_overapproval_zero_count_and_multi_lot_rollback(active_v4_
             admin_id=admin_id,
         )
 
-    with get_phase2_db() as conn:
+    with p2_db() as conn:
         assert conn.execute("SELECT status FROM donation_forms WHERE id = 10").fetchone()[0] == "PENDING_REVIEW"
         assert conn.execute("SELECT count(*) FROM inventory_lots WHERE donation_line_id = 10").fetchone()[0] == 0
         assert conn.execute("SELECT counted_quantity FROM p2_intake_counts WHERE donation_id = 10").fetchone()[0] == 8
@@ -363,7 +368,7 @@ def test_zero_count_and_needs_review_resubmit_requires_new_count(active_v4_env):
     svc: ReviewService = active_v4_env["review_svc"]
     admin_id = active_v4_env["admin_id"]
 
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         _record_count(conn, form_id=10, line_id=10, counted_quantity=0, admin_id=admin_id)
 
     # Zero count cannot APPROVED empty lots (422 LOTS_REQUIRED) or 1 lot (422 APPROVAL_EXCEEDS_COUNT)
@@ -394,7 +399,7 @@ def test_zero_count_and_needs_review_resubmit_requires_new_count(active_v4_env):
     assert reviewed.status == "NEEDS_REVIEW"
 
     # Donor revises to revision 2 and resubmits -> rev 1 count MUST NOT satisfy rev 2!
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute("UPDATE donation_forms SET revision = 2, status = 'PENDING_REVIEW' WHERE id = 10")
         _write_evidence(conn, active_v4_env["upload_dir"], line_id=10, revision=2)
         conn.execute(
@@ -422,7 +427,7 @@ def test_legacy_lot_policy_grandfather_vs_reverify_and_admin_search_http(active_
     # Create valid sessions for Admin & Donor and test HTTP search + ErrorDetail envelope
     admin_tok = "admin-token-" + secrets.token_hex(8)
     donor_tok = "donor-token-" + secrets.token_hex(8)
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute(
             "INSERT INTO sessions(token_hash, user_id, expires_at) VALUES(?, ?, '2099-01-01T00:00:00Z')",
             (token_hash(admin_tok), admin_id),
@@ -432,7 +437,7 @@ def test_legacy_lot_policy_grandfather_vs_reverify_and_admin_search_http(active_
             (token_hash(donor_tok), donor_id),
         )
 
-    app = create_g6_phase2_test_app(include_coowned_search=True)
+    app = create_g6_phase2_test_app(include_coowned_search=True, phase2_policy_loader=P_GF_LOADER)
     with TestClient(app) as client:
         # Unauthenticated -> 401 ErrorDetail
         r401 = client.get("/api/v3/phase2/admin/donations/search")
@@ -479,7 +484,7 @@ def test_legacy_lot_policy_grandfather_vs_reverify_and_admin_search_http(active_
 
     # Seed approved demand and create a genuine G5-stamped run on GRANDFATHER legacy lot #1,
     # then switch policy to REVERIFY -> ResultService.decide_run must reject and mark STALE.
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute(
             "INSERT INTO request_forms(id, recipient_id, purpose, status, revision, created_at, updated_at) "
             "VALUES(1, ?, 'Học tập', 'NEEDS_REVIEW', 1, ?, ?)",
@@ -504,9 +509,11 @@ def test_legacy_lot_policy_grandfather_vs_reverify_and_admin_search_http(active_
             (T0,),
         )
 
-    monkeypatch.setattr(v3_db, "get_db", get_phase2_db)
+    monkeypatch.setattr(v3_db, "get_db", p2_db)
     gf_policy = G5Policy(legacy_lot_policy="GRANDFATHER", adult_child_exclusive=True, wood_pencil_exclusive=True)
     rv_policy = G5Policy(legacy_lot_policy="REVERIFY", adult_child_exclusive=True, wood_pencil_exclusive=True)
+    rv_loader = lambda _c: rv_policy
+    p2_rv_db = make_phase2_db_factory(rv_loader)
     created = g5_alloc.create_run(
         RunIn(algorithm="A"),
         actor_id=admin_id,
@@ -515,18 +522,18 @@ def test_legacy_lot_policy_grandfather_vs_reverify_and_admin_search_http(active_
     assert created.status == "PROPOSED"
     assert len(created.proposal.lines) == 1 and created.proposal.lines[0].lot_id == 1
 
-    with get_phase2_db(write=True) as conn:
+    with p2_db(write=True) as conn:
         conn.execute("UPDATE p2_meta SET legacy_lot_policy = 'REVERIFY' WHERE id = 1")
 
     res_svc = ResultService(
-        db_factory=get_phase2_db,
-        phase2_policy_loader=lambda _c: rv_policy,
+        db_factory=p2_rv_db,
+        phase2_policy_loader=rv_loader,
         clock=lambda: datetime(2026, 12, 2, 6, 0, 0, tzinfo=timezone.utc),
     )
     with pytest.raises(ResultError) as stale_exc:
         res_svc.decide_run(created.id, DecisionIn(decision="APPROVED", reason="test reverify"), admin_id=admin_id)
     assert stale_exc.value.status_code == 409
     assert stale_exc.value.code == "PHASE2_STALE_CAPTURE"
-    with get_phase2_db() as conn:
+    with p2_rv_db() as conn:
         assert conn.execute("SELECT status FROM allocation_runs WHERE id = ?", (created.id,)).fetchone()[0] == "STALE"
         assert conn.execute("SELECT count(*) FROM commitments").fetchone()[0] == 0

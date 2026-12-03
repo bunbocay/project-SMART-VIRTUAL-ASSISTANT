@@ -34,7 +34,7 @@ from app.v3.contracts import (
     ReviewIn,
     Supply,
 )
-from app.v3.database import get_db
+from app.v3.database import SCHEMA_VERSION, get_db
 from app.v3.ports import InventoryService, RequestService
 from app.v3.verification import CONDITION_RANK, VN_TZ, VerificationError, check_supply_safety
 
@@ -809,6 +809,44 @@ class ReviewService:
             dt = dt.astimezone(timezone.utc)
         return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
+    @staticmethod
+    def _verify_phase2_review_policy(
+        conn: sqlite3.Connection,
+        effective_loader: Callable[[sqlite3.Connection], Any] | None,
+    ) -> Any:
+        """Fail closed on V4 databases unless a trusted server policy_loader verifies ACTIVE + G5Policy (R2-01)."""
+        db_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if db_version == SCHEMA_VERSION and effective_loader is None:
+            return None
+
+        from app.v3.phase2 import SCHEMA_VERSION as PHASE2_SCHEMA_VERSION
+        from app.v3.phase2.db_phase2 import verify_phase2_active
+        from app.v3.phase2.errors import Phase2Error
+
+        if db_version != PHASE2_SCHEMA_VERSION or effective_loader is None:
+            raise ReviewError(
+                409,
+                "PHASE2_POLICY_UNSIGNED",
+                "Phase 2 review requires an ACTIVE V4 database and a trusted server policy loader",
+            )
+        try:
+            verified_env = verify_phase2_active(conn, policy_loader=effective_loader)
+        except Phase2Error as exc:
+            mapped_status = (
+                409
+                if exc.code
+                in (
+                    "PHASE2_POLICY_NOT_ACTIVE",
+                    "PHASE2_POLICY_UNSIGNED",
+                    "PHASE2_POLICY_INVALID",
+                    "PHASE2_POLICY_MISMATCH",
+                    "PHASE2_POLICY_LOADER_FAILED",
+                )
+                else exc.status_code
+            )
+            raise ReviewError(mapped_status, exc.code, exc.message) from exc
+        return verified_env["g5_policy"]
+
     # ------------------------------------------------------------------
     # G6-01 & G6-02: Donor reviews
     # ------------------------------------------------------------------
@@ -841,6 +879,8 @@ class ReviewService:
             ).fetchone()
             if admin_row is None:
                 raise ReviewError(403, "ROLE_NOT_PERMITTED", "Active ADMIN actor is required for donation review")
+
+            g5_phase2_policy = self._verify_phase2_review_policy(conn, effective_loader)
 
             form = conn.execute("SELECT * FROM donation_forms WHERE id = ?", (form_id,)).fetchone()
             if form is None:
@@ -941,16 +981,6 @@ class ReviewService:
             except CountGateError as exc:
                 raise ReviewError(exc.status_code, exc.code, exc.message) from exc
 
-            g5_phase2_policy = None
-            if effective_loader is not None:
-                from app.v3.phase2.db_phase2 import verify_phase2_active
-                from app.v3.phase2.errors import Phase2Error
-
-                try:
-                    g5_phase2_policy = verify_phase2_active(conn, policy_loader=effective_loader)["g5_policy"]
-                except Phase2Error as exc:
-                    raise ReviewError(exc.status_code, exc.code, exc.message) from exc
-
             if not payload.lots:
                 raise ReviewError(422, "LOTS_REQUIRED", "At least one approved lot is required for approval")
 
@@ -1010,13 +1040,20 @@ class ReviewService:
                 if g5_phase2_policy is not None:
                     from app.v3.phase2.g5 import attribute_violations
 
-                    attr_errs = attribute_violations(
-                        lot.item_type_id,
-                        lot.subtype,
-                        lot.attributes,
-                        supply=True,
-                        policy=g5_phase2_policy,
-                    )
+                    try:
+                        attr_errs = attribute_violations(
+                            lot.item_type_id,
+                            lot.subtype,
+                            lot.attributes,
+                            supply=True,
+                            policy=g5_phase2_policy,
+                        )
+                    except Exception as exc:
+                        raise ReviewError(
+                            422,
+                            "ATTRIBUTE_RULE_VIOLATION",
+                            f"Lot on line {lot.donation_line_id} failed Phase 2 attribute validation: {exc}",
+                        ) from exc
                     if attr_errs:
                         raise ReviewError(
                             422,
@@ -1464,6 +1501,8 @@ class ReviewService:
             if admin_row is None:
                 raise ReviewError(403, "ROLE_NOT_PERMITTED", "Active ADMIN actor is required for request review")
 
+            g5_phase2_policy = self._verify_phase2_review_policy(conn, effective_loader)
+
             form = conn.execute("SELECT * FROM request_forms WHERE id = ?", (form_id,)).fetchone()
             if form is None:
                 raise ReviewError(404, "REQUEST_NOT_FOUND", f"Request form {form_id} not found")
@@ -1618,23 +1657,24 @@ class ReviewService:
 
             self._validate_recipient_quota_and_holds(conn, form, line_rows)
 
-            if effective_loader is not None:
-                from app.v3.phase2.db_phase2 import verify_phase2_active
-                from app.v3.phase2.errors import Phase2Error
+            if g5_phase2_policy is not None:
                 from app.v3.phase2.g5 import attribute_violations
 
-                try:
-                    g5_phase2_policy = verify_phase2_active(conn, policy_loader=effective_loader)["g5_policy"]
-                except Phase2Error as exc:
-                    raise ReviewError(exc.status_code, exc.code, exc.message) from exc
                 for rl in line_rows:
-                    attr_errs = attribute_violations(
-                        rl["item_type_id"],
-                        rl["subtype"],
-                        json.loads(rl["requirements_json"]),
-                        supply=False,
-                        policy=g5_phase2_policy,
-                    )
+                    try:
+                        attr_errs = attribute_violations(
+                            rl["item_type_id"],
+                            rl["subtype"],
+                            json.loads(rl["requirements_json"]),
+                            supply=False,
+                            policy=g5_phase2_policy,
+                        )
+                    except Exception as exc:
+                        raise ReviewError(
+                            422,
+                            "ATTRIBUTE_RULE_VIOLATION",
+                            f"Request line {rl['id']} failed Phase 2 attribute validation: {exc}",
+                        ) from exc
                     if attr_errs:
                         raise ReviewError(
                             422,
