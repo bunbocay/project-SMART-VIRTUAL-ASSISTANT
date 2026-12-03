@@ -16,6 +16,7 @@ from app.v3.auth import token_hash
 from app.v3.compatibility import MIN_NUMERIC, POLICY_VERSION, seed_context
 from app.v3.contracts import Demand, HandoverIn, RunIn, Snapshot, Supply
 from app.v3.phase2.db_phase2 import get_phase2_db
+from app.v3.phase2.g5 import G5Policy
 from app.v3.phase2.g6_router import create_g6_phase2_test_app
 from app.v3.phase2.intake_gate import build_line_snapshot_json
 from app.v3.phase2.notices_service import (
@@ -33,6 +34,8 @@ T_PRE = "2026-11-28T08:00:00Z"
 T_CUTOFF = "2026-12-01T00:00:00Z"
 T_ACT = "2026-12-02T05:00:00Z"
 T_HAND = "2026-12-02T06:00:00Z"
+P_GF = G5Policy(legacy_lot_policy="GRANDFATHER", adult_child_exclusive=True, wood_pencil_exclusive=True)
+P_GF_LOADER = lambda _c: P_GF
 
 
 @pytest.fixture
@@ -250,7 +253,7 @@ def test_all_eight_notice_types_cutover_privacy_idempotency_and_read(p2_env):
     # Expected 9 notices:
     # donor1: INTAKE_COUNTED, DONATION_REVIEWED, DONOR_RECEIPT, CANCELLED (4)
     # rec1: REQUEST_REVIEWED, ALLOCATION_APPROVED (HANDOVER/ALLOCATION:50!), READY, RECIPIENT_RECEIPT, CANCELLED (5)
-    app = create_g6_phase2_test_app()
+    app = create_g6_phase2_test_app(phase2_policy_loader=P_GF_LOADER)
     with TestClient(app) as client:
         # Pagination test: limit=2 on donor1 still returns unread_count == 4 (total for owner!)
         d_resp = client.get(
@@ -502,7 +505,7 @@ def test_all_seven_reason_codes_current_and_run_snapshot_and_owner_privacy(p2_en
     res_svc.mark_received(1, HandoverIn(event_key="rec-1", quantity=2, reason="ok"), recipient_id=rec1)
 
     with get_phase2_db() as conn:
-        cur_page = list_admin_reasons(conn, as_of_utc="2026-12-02T07:00:00Z")
+        cur_page = list_admin_reasons(conn, policy=P_GF, as_of_utc="2026-12-02T07:00:00Z")
         by_key = {(r.entity_kind, r.entity_id): r for r in cur_page.items}
 
         assert by_key[("LOT", 1)].reason_code == "NO_DEMAND"
@@ -546,7 +549,7 @@ def test_all_seven_reason_codes_current_and_run_snapshot_and_owner_privacy(p2_en
         assert run_map[("REQUEST_LINE", 105)].reason_code == "AWAITING_CONFIRMATION"
 
     # Owner HTTP endpoints verify strict owner scoping and zero counterpart evidence leaks
-    app = create_g6_phase2_test_app()
+    app = create_g6_phase2_test_app(phase2_policy_loader=P_GF_LOADER)
     with TestClient(app) as client:
         d1_reasons = client.get(
             "/api/v3/phase2/me/reasons",
@@ -685,7 +688,7 @@ def test_supply_lot_competition_and_incomplete_run_snapshot_insufficient_evidenc
             (snap.model_dump_json(), admin, T_HAND, T_HAND),
         )
 
-    app = create_g6_phase2_test_app()
+    app = create_g6_phase2_test_app(phase2_policy_loader=P_GF_LOADER)
     with TestClient(app) as client:
         cur_p = client.get(
             "/api/v3/phase2/admin/reasons",

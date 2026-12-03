@@ -5,9 +5,11 @@ integrator PR so ``OPENAPI_PHASE1_BASELINE.json`` (42 paths) remains untouched.
 """
 from __future__ import annotations
 
-from typing import Literal
+import sqlite3
+from typing import Any, Callable, Literal, Mapping
 
-from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Path, Query, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
@@ -95,11 +97,16 @@ def install_phase2_exception_handlers(app: FastAPI) -> None:
                 field_paths=field_paths,
             )
             return JSONResponse(status_code=422, content={"detail": detail.model_dump()})
-        # Preserve default FastAPI 422 shape for non-Phase-2 routes
-        return JSONResponse(status_code=422, content={"detail": exc.errors()})
+        # Delegate non-Phase-2 validation errors to FastAPI's built-in handler (jsonable_encoder-safe)
+        return await request_validation_exception_handler(request, exc)
 
 
-def build_g6_phase2_router(*, include_coowned_search: bool = False) -> APIRouter:
+def build_g6_phase2_router(
+    *,
+    include_coowned_search: bool = False,
+    phase2_policy_loader: Callable[[sqlite3.Connection], Any] | None = None,
+    alert_policy_loader: Callable[[sqlite3.Connection], Mapping[str, Any] | None] | None = None,
+) -> APIRouter:
     """Create the G6 Phase 2 APIRouter (prefix ``/api/v3/phase2``)."""
     router = APIRouter(prefix="/api/v3/phase2", tags=["G6 Phase 2 Feedback & Analytics"])
 
@@ -154,7 +161,7 @@ def build_g6_phase2_router(*, include_coowned_search: bool = False) -> APIRouter
 
     @router.post("/notices/{notice_id}/read", response_model=NoticeOut)
     def post_notice_read(
-        notice_id: int,
+        notice_id: int = Path(..., ge=1),
         user: UserOut = Depends(owner_only),
     ) -> NoticeOut:
         with get_phase2_db(write=True) as conn:
@@ -175,6 +182,7 @@ def build_g6_phase2_router(*, include_coowned_search: bool = False) -> APIRouter
                 item_type_id=item_type_id,
                 limit=limit,
                 offset=offset,
+                policy_loader=phase2_policy_loader,
             )
 
     @router.get("/admin/reasons", response_model=ReasonPage)
@@ -195,6 +203,7 @@ def build_g6_phase2_router(*, include_coowned_search: bool = False) -> APIRouter
                 item_type_id=item_type_id,
                 limit=limit,
                 offset=offset,
+                policy_loader=phase2_policy_loader,
             )
 
     @router.get("/admin/reports", response_model=ReportOut)
@@ -206,11 +215,14 @@ def build_g6_phase2_router(*, include_coowned_search: bool = False) -> APIRouter
     ) -> ReportOut:
         del user
         with get_phase2_db() as conn:
+            alert_cfg = alert_policy_loader(conn) if alert_policy_loader is not None else None
             return build_cohort_report(
                 conn,
                 from_utc=from_utc,
                 to_utc=to_utc,
                 item_type_id=item_type_id,
+                policy_loader=phase2_policy_loader,
+                alert_policy=alert_cfg,
             )
 
     @router.get("/admin/reports/export")
@@ -223,11 +235,14 @@ def build_g6_phase2_router(*, include_coowned_search: bool = False) -> APIRouter
     ) -> Response:
         del user
         with get_phase2_db() as conn:
+            alert_cfg = alert_policy_loader(conn) if alert_policy_loader is not None else None
             report = build_cohort_report(
                 conn,
                 from_utc=from_utc,
                 to_utc=to_utc,
                 item_type_id=item_type_id,
+                policy_loader=phase2_policy_loader,
+                alert_policy=alert_cfg,
             )
         if format == "csv":
             csv_body = export_report_csv(report)
@@ -260,9 +275,20 @@ def build_g6_phase2_router(*, include_coowned_search: bool = False) -> APIRouter
 g6_router = build_g6_phase2_router(include_coowned_search=False)
 
 
-def create_g6_phase2_test_app(*, include_coowned_search: bool = True) -> FastAPI:
+def create_g6_phase2_test_app(
+    *,
+    include_coowned_search: bool = False,
+    phase2_policy_loader: Callable[[sqlite3.Connection], Any] | None = None,
+    alert_policy_loader: Callable[[sqlite3.Connection], Mapping[str, Any] | None] | None = None,
+) -> FastAPI:
     """Build an isolated FastAPI app mounting G6 Phase 2 routes without touching ``main.py``."""
     app = FastAPI(title="F6U G6 Phase 2 Isolated Test App", version=CONTRACT_VERSION)
     install_phase2_exception_handlers(app)
-    app.include_router(build_g6_phase2_router(include_coowned_search=include_coowned_search))
+    app.include_router(
+        build_g6_phase2_router(
+            include_coowned_search=include_coowned_search,
+            phase2_policy_loader=phase2_policy_loader,
+            alert_policy_loader=alert_policy_loader,
+        )
+    )
     return app

@@ -26,11 +26,9 @@ from fastapi.testclient import TestClient
 from PIL import Image
 import pytest
 
-from app.v3 import database as v3_db, inventory_service as g3_inventory
-from app.v3.allocation_engine import solve
-from app.v3.allocation_service import canonical, context_json, digest, state_hash
+from app.v3 import allocation_service as g5_alloc, database as v3_db, inventory_service as g3_inventory
 from app.v3.auth import token_hash
-from app.v3.compatibility import MIN_NUMERIC, POLICY_VERSION, build_candidate_graph, seed_context
+from app.v3.compatibility import POLICY_VERSION, build_candidate_graph, seed_context
 from app.v3.contracts import (
     DecisionIn,
     DonationReviewIn,
@@ -39,8 +37,9 @@ from app.v3.contracts import (
     RunIn,
     Snapshot,
 )
-from app.v3.phase2.db_phase2 import get_phase2_db
+from app.v3.phase2.db_phase2 import get_phase2_db, open_phase2_readonly_inspection
 from app.v3.phase2.errors import Phase2Error
+from app.v3.phase2.g5 import G5Policy
 from app.v3.phase2.g6_router import create_g6_phase2_test_app
 from app.v3.phase2.intake_gate import build_line_snapshot_json
 from app.v3.phase2.notices_service import (
@@ -51,7 +50,6 @@ from app.v3.phase2.notices_service import (
 from app.v3.phase2.reasons_service import list_admin_reasons
 from app.v3.phase2.reconcile_phase2 import reconcile_phase2_database
 from app.v3.phase2.reports_service import (
-    ALERT_POLICY_SETTING_KEY,
     build_cohort_report,
     export_report_csv,
     get_admin_ai_usage,
@@ -62,6 +60,8 @@ from app.v3.review_service import ReviewService
 from scripts.phase2_prepare_db import prepare
 
 ROOT = Path(__file__).resolve().parents[1]
+P_GF = G5Policy(legacy_lot_policy="GRANDFATHER", adult_child_exclusive=True, wood_pencil_exclusive=True)
+P_GF_LOADER = lambda _c: P_GF
 
 
 def _png_bytes() -> bytes:
@@ -133,7 +133,7 @@ def test_prepared_v4_db_refused_by_phase2_routes_and_reconcile_active_guard(s01_
         assert resp.status_code == 503
         assert resp.json()["detail"]["code"] == "PHASE2_NOT_ACTIVE"
 
-    with get_phase2_db(require_active=False) as conn:
+    with open_phase2_readonly_inspection() as conn:
         rep_prep = reconcile_phase2_database(conn, require_active=False)
         assert rep_prep.ok
         rep_req_active = reconcile_phase2_database(conn, require_active=True)
@@ -141,7 +141,7 @@ def test_prepared_v4_db_refused_by_phase2_routes_and_reconcile_active_guard(s01_
         assert any("expected 'ACTIVE'" in x for x in rep_req_active.issues)
 
 
-def test_full_s01_end_to_end_counts_allocation_handover_23_notices_reasons_and_reports(s01_env):
+def test_full_s01_end_to_end_counts_allocation_handover_23_notices_reasons_and_reports(s01_env, monkeypatch):
     """Full S-01 fixture verification across G6-01..G6-06."""
     upload_dir: Path = s01_env["upload_dir"]
     admin = s01_env["admin"]
@@ -298,50 +298,28 @@ def test_full_s01_end_to_end_counts_allocation_handover_23_notices_reasons_and_r
         total_held_initial = int(conn.execute("SELECT sum(held) FROM v_token_held").fetchone()[0])
         assert total_held_initial == 28
 
-        # 3. Solve S-01 with Algorithm A (=9), B (=10, 6 lines), C (=10 at alpha=0.5), persist & approve B!
-        ctx = seed_context(min_expiry_days=7)
-        assert len(build_candidate_graph(fixture, ctx).edges) == 7
-        res_a = solve(fixture, RunIn(algorithm="A"), ctx)
-        res_b = solve(fixture, RunIn(algorithm="B"), ctx)
-        res_c = solve(fixture, RunIn(algorithm="C", alpha=0.5), ctx)
-        assert sum(x.quantity for x in res_a.proposal.lines) == 9
-        assert sum(x.quantity for x in res_b.proposal.lines) == 10 and len(res_b.proposal.lines) == 6
-        assert sum(x.quantity for x in res_c.proposal.lines) == 10
+    # 3. Run real G5 producer compare (A=9, B=10/6 lines, C=10) and persist real stamped B run!
+    monkeypatch.setattr(v3_db, "get_db", get_phase2_db)
+    cmp_out = g5_alloc.compare(0.5, phase2_policy_loader=P_GF_LOADER)
+    assert [sum(x["quantity"] for x in r["proposal"]["lines"]) for r in cmp_out["results"]] == [9, 10, 10]
+    ctx = seed_context(min_expiry_days=7)
+    assert len(build_candidate_graph(fixture, ctx).edges) == 7
 
-        sh = state_hash(fixture, ctx)
-        batch_b = "g5:" + sh
-        meta_b = {
-            **RunIn(algorithm="B").model_dump(),
-            **context_json(ctx),
-            **res_b.metadata,
-            "matching_version": POLICY_VERSION,
-            "objective_version": POLICY_VERSION,
-            "batch_id": batch_b,
-            "trigger_key": "manual:" + digest([batch_b, "B", None]),
-            "state_hash": sh,
-            "snapshot_hash": digest(fixture.model_dump()),
-            "tie_policy": "J,G,FIFO_LINE,PAIR_LEX",
-            "attribute_operators": {k: "gte" for k in sorted(MIN_NUMERIC - {"max_laptop_inches"})},
-            "matching_rules": {"max_laptop_inches": "numeric_gte", "water_resistance": "ordered_gte", "text": "normalized_eq"},
-            "catalog_context": json.loads(ctx.catalog_json),
-        }
-        meta_b["config_hash"] = digest(meta_b)
-        conn.execute(
-            "INSERT INTO allocation_runs(id, algorithm, status, snapshot_json, config_json, metrics_json, triggered_by, created_by, created_at, updated_at) "
-            "VALUES(1, 'B', 'PROPOSED', ?, ?, ?, 'MANUAL', ?, '2026-11-30T09:40:00Z', '2026-11-30T09:40:00Z')",
-            (fixture.model_dump_json(), canonical(meta_b), canonical(res_b.proposal.metrics), admin),
-        )
-        for ln in res_b.proposal.lines:
-            conn.execute(
-                "INSERT INTO allocation_lines(run_id, lot_id, request_line_id, quantity) VALUES(1, ?, ?, ?)",
-                (ln.lot_id, ln.request_line_id, ln.quantity),
-            )
+    created_b = g5_alloc.create_run(
+        RunIn(algorithm="B"),
+        actor_id=admin,
+        phase2_policy_loader=P_GF_LOADER,
+    )
+    assert created_b.status == "PROPOSED"
+    assert len(created_b.proposal.lines) == 6
+    assert sum(x.quantity for x in created_b.proposal.lines) == 10
 
     result_svc = ResultService(
         db_factory=get_phase2_db,
+        phase2_policy_loader=P_GF_LOADER,
         clock=lambda: datetime(2026, 11, 30, 9, 45, 0, tzinfo=timezone.utc),
     )
-    decided = result_svc.decide_run(1, DecisionIn(decision="APPROVED", reason="Approve S-01 B"), admin_id=admin)
+    decided = result_svc.decide_run(created_b.id, DecisionIn(decision="APPROVED", reason="Approve S-01 B"), admin_id=admin)
     assert decided.status == "APPROVED"
 
     # 4. Mark all 6 commitments READY then RECEIVED
@@ -373,7 +351,7 @@ def test_full_s01_end_to_end_counts_allocation_handover_23_notices_reasons_and_r
         assert (consumed_after, held_after) == (24, 4)
 
         # Reasons verification: 1 noodle free (NO_DEMAND) + 4 notebooks unmet (2 + 2 COMPETITION)
-        reasons = list_admin_reasons(conn, as_of_utc="2026-11-30T10:00:00Z")
+        reasons = list_admin_reasons(conn, policy=P_GF, as_of_utc="2026-11-30T10:00:00Z")
         rmap = {(r.entity_kind, r.entity_id): r for r in reasons.items}
         assert rmap[("LOT", 4)].reason_code == "NO_DEMAND" and rmap[("LOT", 4)].quantity == 1
         assert rmap[("REQUEST_LINE", 2)].reason_code == "COMPETITION" and rmap[("REQUEST_LINE", 2)].quantity == 2
@@ -384,6 +362,7 @@ def test_full_s01_end_to_end_counts_allocation_handover_23_notices_reasons_and_r
             conn,
             from_utc="2026-11-30T09:00:00Z",
             to_utc="2026-11-30T10:00:00Z",
+            policy=P_GF,
             as_of_utc="2026-11-30T10:05:00Z",
         )
         assert report.alert_status == "NOT_CONFIGURED"
@@ -412,7 +391,7 @@ def test_full_s01_end_to_end_counts_allocation_handover_23_notices_reasons_and_r
             assert int(crow["received"]) == rmodel.received
             assert float(crow["received_over_approved"]) == pytest.approx(rmodel.received_over_approved)
 
-        rec_report = reconcile_phase2_database(conn, require_active=True, upload_dir_override=upload_dir)
+        rec_report = reconcile_phase2_database(conn, require_active=True, g5_policy=P_GF, upload_dir_override=upload_dir)
         assert rec_report.ok, rec_report.issues
 
 
@@ -539,7 +518,7 @@ def test_alert_boundaries_d2_07_csv_formula_escape_window_validation_and_ai_usag
                 (rlid, q, f"handover-receive:rec-{idx_c}", t_mature),
             )
 
-        # Configure signed alert policy in settings
+        # Explicit reviewed alert policy fixture (NOT auto-enabled without caller passing alert_policy)
         signed_alert = {
             "enabled": True,
             "sample_unit": "LOT",
@@ -548,10 +527,6 @@ def test_alert_boundaries_d2_07_csv_formula_escape_window_validation_and_ai_usag
             "window_days": 30,
             "receipt_rate_lt": 0.25,
         }
-        conn.execute(
-            "INSERT INTO settings(key, value_json, updated_at) VALUES(?, ?, ?)",
-            (ALERT_POLICY_SETTING_KEY, json.dumps(signed_alert), t_mature),
-        )
 
         # Also seed AI operations & attempts for D2-09 AI usage testing
         conn.execute(
@@ -568,11 +543,23 @@ def test_alert_boundaries_d2_07_csv_formula_escape_window_validation_and_ai_usag
         )
 
     with get_phase2_db() as conn:
+        # Without explicit alert_policy, default stays NOT_CONFIGURED
+        rep_default = build_cohort_report(
+            conn,
+            from_utc="2026-12-19T00:00:00Z",
+            to_utc="2026-12-20T00:00:00Z",
+            policy=P_GF,
+            as_of_utc=as_of_str,
+        )
+        assert rep_default.alert_status == "NOT_CONFIGURED" and rep_default.alerts == []
+
         # Query a narrow 1-day window [Dec 19, Dec 20) where rows == [], yet rolling 30d alert STILL fires for ERASER!
         rep_narrow = build_cohort_report(
             conn,
             from_utc="2026-12-19T00:00:00Z",
             to_utc="2026-12-20T00:00:00Z",
+            policy=P_GF,
+            alert_policy=signed_alert,
             as_of_utc=as_of_str,
         )
         assert rep_narrow.rows == []
@@ -590,6 +577,8 @@ def test_alert_boundaries_d2_07_csv_formula_escape_window_validation_and_ai_usag
             conn,
             from_utc="2026-12-01T00:00:00Z",
             to_utc="2026-12-20T00:00:00Z",
+            policy=P_GF,
+            alert_policy=signed_alert,
             as_of_utc=as_of_str,
         )
         rmap = {r.item_type_id: r for r in rep_full.rows}
@@ -620,7 +609,7 @@ def test_alert_boundaries_d2_07_csv_formula_escape_window_validation_and_ai_usag
             ("2026-12-01T07:00:00+07:00", "2026-12-10T00:00:00Z", "INVALID_UTC_TIMESTAMP"),
         ]:
             with pytest.raises(Phase2Error) as w_exc:
-                build_cohort_report(conn, from_utc=f_utc, to_utc=t_utc, as_of_utc=as_of_str)
+                build_cohort_report(conn, from_utc=f_utc, to_utc=t_utc, policy=P_GF, as_of_utc=as_of_str)
             assert w_exc.value.status_code == 422
             assert w_exc.value.code == expected_code
 
@@ -729,6 +718,7 @@ def test_http_reports_export_cancel_modes_expiry_buffer_and_reconcile_tamper_det
             conn,
             from_utc="2026-12-01T00:00:00Z",
             to_utc="2026-12-02T00:00:00Z",
+            policy=P_GF,
             as_of_utc="2026-12-02T12:00:00Z",
         )
         rm = {r.item_type_id: r for r in rep.rows}
@@ -745,7 +735,7 @@ def test_http_reports_export_cancel_modes_expiry_buffer_and_reconcile_tamper_det
         assert rm["TOWEL"].received_over_committed == pytest.approx(0.75)
         assert (rm["BISCUITS"].approved, rm["BISCUITS"].available, rm["BISCUITS"].blocked_free) == (3, 0, 3)
 
-    app = create_g6_phase2_test_app()
+    app = create_g6_phase2_test_app(phase2_policy_loader=P_GF_LOADER)
     with TestClient(app) as client:
         r_json = client.get(
             "/api/v3/phase2/admin/reports",

@@ -1,12 +1,19 @@
-"""G6-01 intake count approval gate and co-owned Admin donation search read model."""
+"""G6-01 / G6-P0-04 intake count approval gate and co-owned Admin donation search read model.
+
+Enforces full canonical ``line_snapshot_json``, timestamp order
+(``received_at <= recorded_at <= approval_now_utc``), ``ADMIN`` actor provenance,
+and ``0 <= approved <= counted <= declared`` parity with ``app.v3.phase2.g5._count_proof``.
+"""
 from __future__ import annotations
 
 import json
 import sqlite3
 from typing import Mapping
 
+from app.v3.allocation_service import canonical
 from app.v3.catalog import BY_ID
-from app.v3.phase2.contracts import DonationSearchOut, DonationSearchRow
+from app.v3.compatibility import parse_timestamp
+from app.v3.phase2.contracts import DonationSearchOut, DonationSearchRow, utc_text
 from app.v3.phase2.db_phase2 import has_table, normalize_db_utc_z, parse_utc_z
 from app.v3.phase2.errors import Phase2Error
 
@@ -23,38 +30,134 @@ VALID_DONATION_STATUSES = frozenset(
 )
 
 
-def load_verified_line_counts(
+def canonical_line_snapshot_dict(line_row: sqlite3.Row) -> dict[str, object]:
+    """Canonical 8-field line snapshot dictionary matching ``g5._line_snapshot``."""
+    return {
+        "id": int(line_row["id"]),
+        "line_order": int(line_row["line_order"]),
+        "item_type_id": str(line_row["item_type_id"]),
+        "subtype": str(line_row["subtype"]),
+        "quantity": int(line_row["quantity"]),
+        "condition": str(line_row["condition"]),
+        "attributes": json.loads(line_row["attributes_json"]),
+        "expiry_date": line_row["expiry_date"],
+    }
+
+
+def build_line_snapshot_json(line_row: sqlite3.Row) -> str:
+    """Canonical server-derived snapshot JSON for ``p2_intake_counts`` (never trusts client)."""
+    return canonical(canonical_line_snapshot_dict(line_row))
+
+
+def verify_form_counts_for_approval(
     conn: sqlite3.Connection,
     *,
     form_id: int,
     revision: int,
     lines_by_id: Mapping[int, sqlite3.Row],
+    approval_now_utc: str,
 ) -> dict[int, int] | None:
-    """Return verified ``{line_id: counted_quantity}`` when ``p2_intake_counts`` exists.
+    """Validate full G5-compatible count provenance for every current line before APPROVED.
 
     Returns ``None`` on Phase 1 V3 databases (where ``p2_intake_counts`` is absent).
-    Raises `` LookupError`` / ``ValueError`` details via caller or returns missing IDs.
+    Raises ``(status_code, code, message)`` via ``CountGateError`` on any provenance defect.
     """
     if not has_table(conn, "p2_intake_counts"):
         return None
 
+    approval_dt = parse_timestamp(approval_now_utc)
     counted_by_line: dict[int, int] = {}
+
     for line_id, src in lines_by_id.items():
-        row = conn.execute(
-            "SELECT id, item_type_id, subtype, revision, declared_quantity, counted_quantity "
-            "FROM p2_intake_counts "
+        rows = conn.execute(
+            "SELECT * FROM p2_intake_counts "
             "WHERE donation_id = ? AND donation_line_id = ? AND revision = ?",
             (form_id, line_id, revision),
-        ).fetchone()
+        ).fetchall()
+        if len(rows) != 1:
+            raise CountGateError(
+                409,
+                "COUNT_REQUIRED",
+                f"Donation line {line_id} requires physical intake count for revision {revision}",
+            )
+
+        cnt = rows[0]
+        declared = canonical_line_snapshot_dict(src)
+        try:
+            actual = json.loads(cnt["line_snapshot_json"])
+        except Exception as exc:
+            raise CountGateError(
+                409,
+                "COUNT_SOURCE_MISMATCH",
+                f"Intake count snapshot JSON is malformed for line {line_id}",
+            ) from exc
+
         if (
-            row is None
-            or row["item_type_id"] != src["item_type_id"]
-            or row["subtype"] != src["subtype"]
-            or int(row["declared_quantity"]) != int(src["quantity"])
+            not isinstance(actual, dict)
+            or any(k not in actual for k in declared)
+            or canonical({k: actual[k] for k in declared}) != canonical(declared)
+            or cnt["item_type_id"] != declared["item_type_id"]
+            or cnt["subtype"] != declared["subtype"]
+            or int(cnt["declared_quantity"]) != int(declared["quantity"])
         ):
-            raise KeyError(line_id)
-        counted_by_line[line_id] = int(row["counted_quantity"])
+            raise CountGateError(
+                409,
+                "COUNT_SOURCE_MISMATCH",
+                f"Intake count snapshot for line {line_id} does not match current donation line",
+            )
+
+        counted_qty = int(cnt["counted_quantity"])
+        declared_qty = int(declared["quantity"])
+        if not (0 <= counted_qty <= declared_qty):
+            raise CountGateError(
+                422,
+                "COUNT_QUANTITY_MISMATCH",
+                f"Counted quantity {counted_qty} out of bounds 0..{declared_qty} for line {line_id}",
+            )
+
+        try:
+            rec_in_str = utc_text(str(cnt["received_at"]))
+            rec_at_str = utc_text(str(cnt["recorded_at"]))
+            rec_in_dt = parse_timestamp(rec_in_str)
+            rec_at_dt = parse_timestamp(rec_at_str)
+        except Exception as exc:
+            raise CountGateError(
+                422,
+                "COUNT_TIME_MISMATCH",
+                f"Intake count timestamps on line {line_id} must be valid UTC ending with Z",
+            ) from exc
+
+        if not (rec_in_dt <= rec_at_dt <= approval_dt):
+            raise CountGateError(
+                422,
+                "COUNT_TIME_MISMATCH",
+                f"Intake count timestamp ordering invalid or in the future on line {line_id}",
+            )
+
+        actor = conn.execute(
+            "SELECT role FROM users WHERE id = ?",
+            (cnt["checked_by"],),
+        ).fetchone()
+        if actor is None or actor["role"] != "ADMIN":
+            raise CountGateError(
+                409,
+                "COUNT_ACTOR_MISMATCH",
+                f"Intake count on line {line_id} lacks valid ADMIN actor provenance",
+            )
+
+        counted_by_line[line_id] = counted_qty
+
     return counted_by_line
+
+
+class CountGateError(Exception):
+    """Internal gate exception translated cleanly to ``ReviewError``."""
+
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        super().__init__(f"[{code}] {message}")
 
 
 def _escape_like(term: str) -> str:
@@ -92,7 +195,6 @@ def search_admin_donations(
             "Cần truyền đồng thời cả from_utc và to_utc khi lọc theo khoảng thời gian.",
             ["from_utc", "to_utc"],
         )
-    from_dt = to_dt = None
     if from_utc is not None and to_utc is not None:
         from_dt = parse_utc_z(from_utc, field_path="from_utc")
         to_dt = parse_utc_z(to_utc, field_path="to_utc")
@@ -162,7 +264,6 @@ def search_admin_donations(
             "SELECT DISTINCT item_type_id FROM donation_lines WHERE donation_id = ? ORDER BY line_order, id",
             (row["donation_id"],),
         ).fetchall()
-        # Preserve canonical unique list sorted deterministically
         seen: list[str] = []
         for tr in type_rows:
             tid = str(tr["item_type_id"])
@@ -186,18 +287,3 @@ def search_admin_donations(
         offset=int(offset),
         total=total,
     )
-
-
-def build_line_snapshot_json(line_row: sqlite3.Row) -> str:
-    """Canonical server-derived snapshot JSON for p2_intake_counts (never trusts client)."""
-    snapshot = {
-        "id": int(line_row["id"]),
-        "line_order": int(line_row["line_order"]),
-        "item_type_id": str(line_row["item_type_id"]),
-        "subtype": str(line_row["subtype"]),
-        "attributes": json.loads(line_row["attributes_json"]),
-        "condition": str(line_row["condition"]),
-        "expiry_date": line_row["expiry_date"],
-        "quantity": int(line_row["quantity"]),
-    }
-    return json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

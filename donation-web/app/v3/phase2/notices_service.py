@@ -1,14 +1,8 @@
 """G6-02 durable event notice projection, owner-scoped listing, and idempotent read (D2-10).
 
-All notices are projected strictly from committed rows in:
-  - ``p2_intake_counts`` -> ``INTAKE_COUNTED`` (donor)
-  - ``review_records`` -> ``DONATION_REVIEWED`` (donor), ``REQUEST_REVIEWED`` (recipient)
-  - ``commitments`` (of ``APPROVED`` runs) -> ``ALLOCATION_APPROVED`` (recipient; source_id = commitments.id)
-  - ``handover_events`` -> ``READY`` (recipient), ``DONOR_RECEIPT`` (donor),
-    ``RECIPIENT_RECEIPT`` (recipient), ``CANCELLED`` (both affected donor & recipient)
-
-Messages use localized Vietnamese labels from ``labels_vi.json`` and never include
-counterpart identities, contact details, raw Admin/Donor/Recipient notes, or AI prompts.
+G6-P0-05: Projection requires BOTH an explicit reviewed ``cutoff_utc`` AND an
+explicit reviewed ``enabled_types`` set; absent either configuration, projection
+fails closed (0 rows inserted) and NEVER silently enables unsigned extra types.
 """
 from __future__ import annotations
 
@@ -113,31 +107,38 @@ def configure_notice_cutover(
     conn: sqlite3.Connection,
     *,
     cutoff_utc: str,
-    enabled_types: Iterable[NoticeType] | None = None,
+    enabled_types: Iterable[NoticeType | str],
 ) -> None:
-    """Persist durable notice cutover timestamp (and optional enabled notice type set) in settings."""
+    """Persist explicit reviewed notice cutover timestamp AND explicit enabled notice types."""
     parse_utc_z(cutoff_utc, field_path="cutoff_utc")
+    normalized = sorted(set(enabled_types))
+    if not normalized:
+        raise Phase2Error(
+            422,
+            "EMPTY_NOTICE_TYPES",
+            "Danh sách loại thông báo được phép kích hoạt không được rỗng.",
+            ["enabled_types"],
+        )
+    unknown = set(normalized) - ALL_D2_10_NOTICE_TYPES
+    if unknown:
+        raise Phase2Error(
+            422,
+            "INVALID_NOTICE_TYPES",
+            f"Loại thông báo không hợp lệ: {', '.join(sorted(unknown))}",
+            ["enabled_types"],
+        )
+
     now = utc_now_z()
     conn.execute(
         "INSERT INTO settings(key, value_json, updated_at) VALUES(?, ?, ?) "
         "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
         (NOTICE_CUTOFF_SETTING_KEY, json.dumps(cutoff_utc), now),
     )
-    if enabled_types is not None:
-        normalized = sorted(set(enabled_types))
-        unknown = set(normalized) - ALL_D2_10_NOTICE_TYPES
-        if unknown:
-            raise Phase2Error(
-                422,
-                "INVALID_NOTICE_TYPES",
-                f"Loại thông báo không hợp lệ: {', '.join(sorted(unknown))}",
-                ["enabled_types"],
-            )
-        conn.execute(
-            "INSERT INTO settings(key, value_json, updated_at) VALUES(?, ?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-            (NOTICE_TYPES_SETTING_KEY, json.dumps(normalized), now),
-        )
+    conn.execute(
+        "INSERT INTO settings(key, value_json, updated_at) VALUES(?, ?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+        (NOTICE_TYPES_SETTING_KEY, json.dumps(normalized), now),
+    )
 
 
 def _resolve_cutoff_and_types(
@@ -152,19 +153,27 @@ def _resolve_cutoff_and_types(
         if isinstance(cfg_cutoff, str):
             raw_cutoff = cfg_cutoff
     if raw_cutoff is None:
-        # Fail closed against historical spam when no explicit cutover is configured.
         return None, frozenset()
 
     cutoff_dt = parse_utc_z(raw_cutoff, field_path="cutoff_utc")
 
+    # G6-P0-05: Require explicit reviewed notice_types; NEVER default to ALL_D2_10_NOTICE_TYPES.
     if notice_types is not None:
         types_set = frozenset(notice_types)
     else:
         cfg_types = _read_json_setting(conn, NOTICE_TYPES_SETTING_KEY)
-        if isinstance(cfg_types, list) and all(isinstance(x, str) for x in cfg_types):
-            types_set = frozenset(cfg_types)
-        else:
-            types_set = ALL_D2_10_NOTICE_TYPES
+        if cfg_types is None:
+            return None, frozenset()
+        if not isinstance(cfg_types, list) or not all(isinstance(x, str) for x in cfg_types):
+            raise Phase2Error(
+                503,
+                "INVALID_NOTICE_POLICY",
+                "Cấu hình danh sách loại thông báo (p2_notice_enabled_types) không hợp lệ.",
+            )
+        types_set = frozenset(cfg_types)
+
+    if not types_set:
+        return None, frozenset()
 
     unknown = types_set - ALL_D2_10_NOTICE_TYPES
     if unknown:
@@ -185,7 +194,7 @@ def project_notices(
 ) -> int:
     """Idempotently project committed business events after ``cutoff_utc`` into ``p2_notices``.
 
-    Returns the number of newly inserted notice rows (0 on exact replay or when no cutoff is set).
+    Returns the number of newly inserted notice rows (0 on replay or when cutover/types are unsigned).
     """
     if not has_table(conn, "p2_notices"):
         return 0

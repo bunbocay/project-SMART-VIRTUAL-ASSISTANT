@@ -13,11 +13,12 @@ from fastapi.testclient import TestClient
 from PIL import Image
 import pytest
 
-from app.v3 import database as v3_db, inventory_service as g3_inventory
+from app.v3 import allocation_service as g5_alloc, database as v3_db, inventory_service as g3_inventory
 from app.v3.auth import token_hash
 from app.v3.compatibility import POLICY_VERSION
-from app.v3.contracts import DecisionIn, DonationReviewIn, LotIn
+from app.v3.contracts import DecisionIn, DonationReviewIn, LotIn, RunIn
 from app.v3.phase2.db_phase2 import get_phase2_db
+from app.v3.phase2.g5 import G5Policy
 from app.v3.phase2.g6_router import create_g6_phase2_test_app
 from app.v3.phase2.intake_gate import build_line_snapshot_json
 from app.v3.phase2.reconcile_phase2 import reconcile_phase2_database
@@ -413,7 +414,7 @@ def test_zero_count_and_needs_review_resubmit_requires_new_count(active_v4_env):
     assert rev2_exc.value.code == "COUNT_REQUIRED"
 
 
-def test_legacy_lot_policy_grandfather_vs_reverify_and_admin_search_http(active_v4_env):
+def test_legacy_lot_policy_grandfather_vs_reverify_and_admin_search_http(active_v4_env, monkeypatch):
     admin_id = active_v4_env["admin_id"]
     donor_id = active_v4_env["donor_id"]
     recipient_id = active_v4_env["recipient_id"]
@@ -476,60 +477,8 @@ def test_legacy_lot_policy_grandfather_vs_reverify_and_admin_search_http(active_
         assert r422.status_code == 422
         assert r422.json()["detail"]["code"] == "UNPAIRED_DATE_FILTER"
 
-    # Verify REVERIFY blocks legacy lot #1 during ResultService.decide_run
-    from app.v3.allocation_engine import solve
-    from app.v3.allocation_service import canonical, context_json, digest, state_hash
-    from app.v3.compatibility import MIN_NUMERIC, seed_context
-    from app.v3.contracts import Demand, RunIn, Snapshot, Supply
-
-    ctx = seed_context(min_expiry_days=7)
-    snap = Snapshot(
-        as_of="2026-12-02T05:00:00Z",
-        items=[
-            Supply(
-                lot_id=1,
-                item_type_id="NOTEBOOK",
-                subtype="GRID",
-                attributes={"pages": 100, "blank_pages": 100},
-                condition="GOOD",
-                expiry_date=None,
-                quantity=5,
-            )
-        ],
-        requests=[
-            Demand(
-                request_id=1,
-                request_line_id=1,
-                line_order=1,
-                approved_at=T0,
-                item_type_id="NOTEBOOK",
-                subtype=None,
-                requirements={},
-                min_condition="USABLE",
-                quantity=2,
-            )
-        ],
-    )
-    solved = solve(snap, RunIn(algorithm="A"), ctx)
-    sh = state_hash(snap, ctx)
-    batch_id = "g5:" + sh
-    meta = {
-        **RunIn(algorithm="A").model_dump(),
-        **context_json(ctx),
-        **solved.metadata,
-        "matching_version": POLICY_VERSION,
-        "objective_version": POLICY_VERSION,
-        "batch_id": batch_id,
-        "trigger_key": "manual:" + digest([batch_id, "A", None]),
-        "state_hash": sh,
-        "snapshot_hash": digest(snap.model_dump()),
-        "tie_policy": "J,G,FIFO_LINE,PAIR_LEX",
-        "attribute_operators": {k: "gte" for k in sorted(MIN_NUMERIC - {"max_laptop_inches"})},
-        "matching_rules": {"max_laptop_inches": "numeric_gte", "water_resistance": "ordered_gte", "text": "normalized_eq"},
-        "catalog_context": json.loads(ctx.catalog_json),
-    }
-    meta["config_hash"] = digest(meta)
-
+    # Seed approved demand and create a genuine G5-stamped run on GRANDFATHER legacy lot #1,
+    # then switch policy to REVERIFY -> ResultService.decide_run must reject and mark STALE.
     with get_phase2_db(write=True) as conn:
         conn.execute(
             "INSERT INTO request_forms(id, recipient_id, purpose, status, revision, created_at, updated_at) "
@@ -554,23 +503,30 @@ def test_legacy_lot_policy_grandfather_vs_reverify_and_admin_search_http(active_
             "VALUES(1, 'HOLD', 2, 'hold:1', '2026-12', ?)",
             (T0,),
         )
-        conn.execute(
-            "INSERT INTO allocation_runs(id, algorithm, status, snapshot_json, config_json, metrics_json, triggered_by, created_by, created_at, updated_at) "
-            "VALUES(1, 'A', 'PROPOSED', ?, ?, ?, 'MANUAL', ?, ?, ?)",
-            (snap.model_dump_json(), canonical(meta), canonical(solved.proposal.metrics), admin_id, T1, T1),
-        )
-        conn.execute(
-            "INSERT INTO allocation_lines(run_id, lot_id, request_line_id, quantity) VALUES(1, 1, 1, 2)"
-        )
+
+    monkeypatch.setattr(v3_db, "get_db", get_phase2_db)
+    gf_policy = G5Policy(legacy_lot_policy="GRANDFATHER", adult_child_exclusive=True, wood_pencil_exclusive=True)
+    rv_policy = G5Policy(legacy_lot_policy="REVERIFY", adult_child_exclusive=True, wood_pencil_exclusive=True)
+    created = g5_alloc.create_run(
+        RunIn(algorithm="A"),
+        actor_id=admin_id,
+        phase2_policy_loader=lambda _c: gf_policy,
+    )
+    assert created.status == "PROPOSED"
+    assert len(created.proposal.lines) == 1 and created.proposal.lines[0].lot_id == 1
+
+    with get_phase2_db(write=True) as conn:
         conn.execute("UPDATE p2_meta SET legacy_lot_policy = 'REVERIFY' WHERE id = 1")
 
     res_svc = ResultService(
         db_factory=get_phase2_db,
+        phase2_policy_loader=lambda _c: rv_policy,
         clock=lambda: datetime(2026, 12, 2, 6, 0, 0, tzinfo=timezone.utc),
     )
     with pytest.raises(ResultError) as stale_exc:
-        res_svc.decide_run(1, DecisionIn(decision="APPROVED", reason="test reverify"), admin_id=admin_id)
+        res_svc.decide_run(created.id, DecisionIn(decision="APPROVED", reason="test reverify"), admin_id=admin_id)
     assert stale_exc.value.status_code == 409
-    assert stale_exc.value.code == "STALE_SUPPLY"
+    assert stale_exc.value.code == "PHASE2_STALE_CAPTURE"
     with get_phase2_db() as conn:
-        assert conn.execute("SELECT status FROM allocation_runs WHERE id = 1").fetchone()[0] == "STALE"
+        assert conn.execute("SELECT status FROM allocation_runs WHERE id = ?", (created.id,)).fetchone()[0] == "STALE"
+        assert conn.execute("SELECT count(*) FROM commitments").fetchone()[0] == 0
