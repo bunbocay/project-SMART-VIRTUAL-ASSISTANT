@@ -1,0 +1,25 @@
+........................................................................ [  8%]
+........................................................................ [ 16%]
+........................................................................ [ 24%]
+........................................................................ [ 32%]
+........................................................................ [ 40%]
+........................................................................ [ 48%]
+........................................................................ [ 56%]
+........................................................................ [ 64%]
+........................................................................ [ 72%]
+........................................................................ [ 80%]
+........................................................................ [ 88%]
+........................................................................ [ 96%]
+...............................                                          [100%]
+=============================== warnings summary ===============================
+tests_v3/test_g3_media_submit.py::test_too_many_pixels_refused
+  /opt/pyvenv/lib/python3.13/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (30000000 pixels) exceeds limit of 25000000 pixels, could be decompression bomb DOS attack.
+    warnings.warn(
+
+tests_v3/test_g3_r2_checklist.py::test_r05_pixel_overflow_rejected
+tests_v3/test_g3_r2_remaining.py::test_r2_03_g3_guard_agrees_with_g6[PNG over pixel limit]
+  /opt/pyvenv/lib/python3.13/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (25010001 pixels) exceeds limit of 25000000 pixels, could be decompression bomb DOS attack.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+895 passed, 3 warnings in 183.50s (0:03:03)

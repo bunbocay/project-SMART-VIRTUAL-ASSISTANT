@@ -112,7 +112,67 @@ def _scheduled_key(c,config,now):
         raise RunConflict('Scheduled config changed')
     return f'schedule:{local.date().isoformat()}:{slot}'
 
-def create_run(config:RunIn,*,actor_id:int|None,triggered_by='MANUAL',now=None):
+def _live_inputs(c, phase2_policy_loader=None):
+    """Single producer seam. Only a trusted server-side loader may opt into V4.
+
+    The integration owner must verify the signed policy before returning it.
+    No default, client-controlled policy, activation, or schema change here.
+    """
+    version=c.execute('PRAGMA user_version').fetchone()[0]
+    if version==3 and phase2_policy_loader is None:
+        ctx=context_from_connection(c)
+        return ctx,_checked_live_snapshot(c),None
+    from app.v3.phase2 import CONTRACT_VERSION,SCHEMA_VERSION
+    if version!=SCHEMA_VERSION or phase2_policy_loader is None:
+        raise PolicyNotActive('Phase 2 requires an approved server policy loader and ACTIVE V4')
+    from app.v3.phase2.g5 import G5Policy,G5Phase2Error,capture
+    meta=c.execute('SELECT state,contract_version FROM p2_meta WHERE id=1').fetchone()
+    if not meta or meta['state']!='ACTIVE' or meta['contract_version']!=CONTRACT_VERSION:
+        raise PolicyNotActive('Phase 2 requires ACTIVE V4 and matching contract')
+    policy=phase2_policy_loader(c)
+    if not isinstance(policy,G5Policy):
+        raise PolicyNotActive('No reviewed G5 policy supplied')
+    try:
+        captured=capture(c,policy)
+    except G5Phase2Error as exc:
+        raise RunConflict(str(exc)) from exc
+    return captured.context,captured.snapshot,captured
+
+
+def _checked_reuse(c,run_id,captured,*,scheduled_receipt=False):
+    """Do not silently reuse pre-cutover or different-policy proposals.
+
+    Collision resolution is intentionally left to the reviewed cutover policy.
+    Historical records/receipts are never modified here.
+    """
+    run=_get(c,run_id)
+    if captured is not None:
+        from app.v3.verification import AllocationVerifier,VerificationError
+        row=c.execute('SELECT snapshot_json,config_json,triggered_by FROM allocation_runs WHERE id=?',(run_id,)).fetchone()
+        config=json.loads(row['config_json'])
+        # A terminal stamped receipt is historical, not a new approvable proposal.
+        # Do not reinterpret it using the current eligibility or rewrite history.
+        if scheduled_receipt and run.status!='PROPOSED' and config.get('phase2_stamp'):
+            return run
+        snap=Snapshot.model_validate_json(row['snapshot_json'])
+        if config.get('phase2_stamp')!=captured.stamp or state_hash(snap,captured.context)!=captured.evidence['state_hash']:
+            raise RunConflict('Phase 2 run collision: stale or unstamped; reviewed cutover required')
+        try:
+            AllocationVerifier(min_expiry_days=captured.context.min_expiry_days).verify_strict(
+                snap,run.proposal,config,active_policy_version=POLICY_VERSION,
+                active_item_types=captured.context.active_item_ids,triggered_by=row['triggered_by'])
+        except VerificationError as exc:
+            raise RunConflict('Existing Phase 2 proposal failed verification') from exc
+    return run
+
+
+def read_allocation_snapshot(*,phase2_policy_loader=None):
+    """Future ACTIVE route hook; the integrator supplies the same trusted loader."""
+    with db.get_db() as c:
+        return _live_inputs(c,phase2_policy_loader)[1]
+
+
+def create_run(config:RunIn,*,actor_id:int|None,triggered_by='MANUAL',now=None,phase2_policy_loader=None):
     """Claim a DB lease shared by manual/schedule; recheck state before atomic insert.
     Same state+algorithm+alpha is idempotent. Alternative algorithms share batch_id.
     Scheduled slot is at most once even after restart. Only trusted scheduler can call scheduled.
@@ -120,25 +180,28 @@ def create_run(config:RunIn,*,actor_id:int|None,triggered_by='MANUAL',now=None):
     cfg=validate_config(config); owner=uuid.uuid4().hex
     if triggered_by not in ('MANUAL','SCHEDULED'): raise ValueError('Invalid trigger')
     if now is None: now=datetime.now(timezone.utc)
+    if now.tzinfo is None or now.utcoffset() is None: raise ValueError('Timezone-aware now required')
     with db.get_db(write=True) as c:
         if triggered_by=='MANUAL': _admin(c,actor_id)
         elif actor_id is not None: raise RunConflict('Scheduled run has no user actor')
-        ctx=context_from_connection(c); snap=_checked_live_snapshot(c); state=state_hash(snap,ctx)
+        ctx,snap,captured=_live_inputs(c,phase2_policy_loader); state=state_hash(snap,ctx)
         batch='g5:'+state
         key=(_scheduled_key(c,cfg,now) if triggered_by=='SCHEDULED' else 'manual:'+digest([batch,cfg.algorithm,cfg.alpha]))
         receipt_key='g5_receipt:'+key if triggered_by=='SCHEDULED' else None
         if receipt_key:
             receipt=setting(c,receipt_key)
-            if receipt is not None: return _get(c,receipt)
+            if receipt is not None: return _checked_reuse(c,receipt,captured,scheduled_receipt=True)
         existing=c.execute("SELECT id FROM allocation_runs WHERE json_extract(config_json,'$.trigger_key')=? ORDER BY id LIMIT 1",(key,)).fetchone()
-        if existing: return _get(c,existing[0])
+        if existing: return _checked_reuse(c,existing[0],captured)
         same=c.execute("SELECT id FROM allocation_runs WHERE json_extract(config_json,'$.batch_id')=? AND algorithm=? AND json_extract(config_json,'$.alpha') IS ? ORDER BY id LIMIT 1",(batch,cfg.algorithm,cfg.alpha)).fetchone()
         if same:
+            run=_checked_reuse(c,same[0],captured)
             if receipt_key: put_setting(c,receipt_key,same[0])
-            return _get(c,same[0])
+            return run
         # Share exact snapshot across alternatives on unchanged state, not a freshly timestamped copy.
-        prior=c.execute("SELECT snapshot_json FROM allocation_runs WHERE json_extract(config_json,'$.batch_id')=? ORDER BY id LIMIT 1",(batch,)).fetchone()
+        prior=c.execute("SELECT snapshot_json,id FROM allocation_runs WHERE json_extract(config_json,'$.batch_id')=? ORDER BY id LIMIT 1",(batch,)).fetchone()
         if prior:
+            if captured is not None: _checked_reuse(c,prior[1],captured)
             snap=Snapshot.model_validate_json(prior[0])
             if state_hash(snap,ctx)!=state: raise RunConflict('Batch snapshot mismatch')
         if c.execute("SELECT 1 FROM allocation_runs WHERE status='APPROVED' AND json_extract(config_json,'$.batch_id')=?",(batch,)).fetchone(): raise RunConflict('Batch already approved')
@@ -154,6 +217,15 @@ def create_run(config:RunIn,*,actor_id:int|None,triggered_by='MANUAL',now=None):
             'matching_rules':{'max_laptop_inches':'numeric_gte','water_resistance':'ordered_gte','text':'normalized_eq'},
             'catalog_context':json.loads(ctx.catalog_json)}
         meta['config_hash']=digest(meta)
+        if captured is not None:
+            from app.v3.phase2.g5 import verified_engine_result,G5Phase2Error
+            from app.v3.verification import VerificationError
+            try:
+                checked=verified_engine_result(snap,ctx,cfg,result,phase2_stamp=captured.stamp,
+                    schedule_key=key if triggered_by=='SCHEDULED' else None)
+            except (VerificationError,G5Phase2Error) as exc:
+                raise RunConflict('Phase 2 solver result failed independent verification') from exc
+            meta=checked['metadata']
         with db.get_db(write=True) as c:
             lease=setting(c,LOCK_KEY,{})
             if lease.get('owner')!=owner or parse_timestamp(lease['until'])<=datetime.now(timezone.utc): raise RunConflict('Run lease lost')
@@ -162,11 +234,13 @@ def create_run(config:RunIn,*,actor_id:int|None,triggered_by='MANUAL',now=None):
                 # Do not enforce wall minute again: solve may finish after the scheduled minute.
                 if setting(c,'scheduled_algorithm')!=cfg.algorithm or (cfg.algorithm=='C' and setting(c,'g5_scheduled_alpha')!=cfg.alpha) or setting(c,'schedule_local')!=key.split(':',2)[2]:
                     raise RunConflict('Schedule changed while solving')
-            current=context_from_connection(c)
-            if state_hash(_checked_live_snapshot(c),current)!=state: raise RunConflict('Snapshot changed; run again')
+            current,live,current_capture=_live_inputs(c,phase2_policy_loader)
+            if state_hash(live,current)!=state: raise RunConflict('Snapshot changed; run again')
+            if captured is not None and (current_capture is None or current_capture.stamp!=captured.stamp):
+                raise RunConflict('Phase 2 snapshot/provenance/policy changed; run again')
             if c.execute("SELECT 1 FROM allocation_runs WHERE status='APPROVED' AND json_extract(config_json,'$.batch_id')=?",(batch,)).fetchone(): raise RunConflict('Batch already approved')
             found=c.execute("SELECT id FROM allocation_runs WHERE json_extract(config_json,'$.trigger_key')=?",(key,)).fetchone()
-            if found: return _get(c,found[0])
+            if found: return _checked_reuse(c,found[0],captured)
             rid=c.execute('INSERT INTO allocation_runs(algorithm,snapshot_json,config_json,metrics_json,triggered_by,created_by) VALUES(?,?,?,?,?,?)',(cfg.algorithm,canonical(snap.model_dump()),canonical(meta),canonical(result.proposal.metrics),triggered_by,actor_id)).lastrowid
             c.executemany('INSERT INTO allocation_lines(run_id,lot_id,request_line_id,quantity) VALUES(?,?,?,?)',[(rid,x.lot_id,x.request_line_id,x.quantity) for x in result.proposal.lines])
             if receipt_key: put_setting(c,receipt_key,rid)
@@ -175,17 +249,26 @@ def create_run(config:RunIn,*,actor_id:int|None,triggered_by='MANUAL',now=None):
         _release(owner)
 
 
-def compare(alpha:float):
+def compare(alpha:float,*,phase2_policy_loader=None):
     """Read-only benchmark of live snapshot; no approvable rows written."""
     with db.get_db() as c:
-        ctx=context_from_connection(c); snap=_checked_live_snapshot(c)
+        ctx,snap,captured=_live_inputs(c,phase2_policy_loader)
     results=[]
     graph=build_candidate_graph(snap,ctx)
     for algo in 'ABC':
         cfg=validate_config(RunIn(algorithm=algo,alpha=alpha if algo=='C' else None))
         try:
             result=solve(snap,cfg,ctx)
-            results.append({'algorithm':algo,'proposal':result.proposal.model_dump(),'metadata':result.metadata,'analysis':describe(snap,result.proposal,graph.unmatched_line_ids)})
+            metadata=result.metadata
+            if captured is not None:
+                from app.v3.phase2.g5 import verified_engine_result,G5Phase2Error
+                from app.v3.verification import VerificationError
+                try:
+                    checked=verified_engine_result(snap,ctx,cfg,result,phase2_stamp=captured.stamp)
+                except (VerificationError,G5Phase2Error) as exc:
+                    raise AllocationError('Phase 2 solver result failed independent verification') from exc
+                metadata=checked['metadata']
+            results.append({'algorithm':algo,'proposal':result.proposal.model_dump(),'metadata':metadata,'analysis':describe(snap,result.proposal,graph.unmatched_line_ids)})
         except AllocationError as exc:
             results.append({'algorithm':algo,'error':str(exc)})
     return {'benchmark_only':True,'snapshot':snap.model_dump(),'snapshot_hash':digest(snap.model_dump()),'results':results,'unmatched_line_ids':graph.unmatched_line_ids,'rejected_same_type':[{'lot_id':l,'request_line_id':q,'reason':r.reason,'attribute':r.attribute} for l,q,r in graph.rejected_same_type]}
