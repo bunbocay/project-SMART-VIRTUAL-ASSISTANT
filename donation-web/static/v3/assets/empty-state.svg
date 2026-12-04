@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 150" role="img" aria-label="Chưa có dữ liệu">
+  <ellipse cx="110" cy="128" rx="76" ry="12" fill="#EFE4D4"/>
+  <circle cx="110" cy="72" r="52" fill="#F9EFE0"/>
+  <!-- Cute little sunbeams -->
+  <g stroke="#F3A64B" stroke-width="3" stroke-linecap="round">
+    <line x1="110" y1="12" x2="110" y2="22"/>
+    <line x1="78" y1="22" x2="85" y2="30"/>
+    <line x1="142" y1="22" x2="135" y2="30"/>
+  </g>
+  <!-- Cute smiling mascot peeking out of an open gift box -->
+  <g transform="translate(110, 62)">
+    <circle cx="-13" cy="-16" r="7" fill="#F4CFA5" stroke="#77512F" stroke-width="2.5"/>
+    <circle cx="13" cy="-16" r="7" fill="#F4CFA5" stroke="#77512F" stroke-width="2.5"/>
+    <circle cx="0" cy="-2" r="22" fill="#FFFDF8" stroke="#77512F" stroke-width="2.8"/>
+    <path d="M-9,-5 Q-6,-9 -3,-5" fill="none" stroke="#30251F" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M3,-5 Q6,-9 9,-5" fill="none" stroke="#30251F" stroke-width="2.4" stroke-linecap="round"/>
+    <circle cx="-11" cy="0" r="3" fill="#F29E96" opacity="0.8"/>
+    <circle cx="11" cy="0" r="3" fill="#F29E96" opacity="0.8"/>
+    <path d="M-4,2 Q0,6 4,2" fill="none" stroke="#9E302A" stroke-width="2.3" stroke-linecap="round"/>
+  </g>
+  <!-- Open cardboard/gift box -->
+  <rect x="64" y="74" width="92" height="50" rx="12" fill="#F6C46A" stroke="#77512F" stroke-width="3"/>
+  <rect x="103" y="74" width="14" height="50" fill="#9E302A"/>
+  <polygon points="64,74 48,60 88,64 102,74" fill="#FFD984" stroke="#77512F" stroke-width="2.8" stroke-linejoin="round"/>
+  <polygon points="156,74 172,60 132,64 118,74" fill="#FFD984" stroke="#77512F" stroke-width="2.8" stroke-linejoin="round"/>
+  <!-- Little sparkle -->
+  <path d="M168,38 L171,45 L178,48 L171,51 L168,58 L165,51 L158,48 L165,45 Z" fill="#F6C46A"/>
+</svg>

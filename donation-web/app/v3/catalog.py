@@ -37,6 +37,11 @@ BY_ID={x['id']:x for x in CATALOG}
 DEFAULT_SETTINGS={'monthly_tokens':20,'family_caps':{'BAG':1,'FOOTWEAR':1,'BLANKET':1,'JACKET':1},'schedule_local':'18:00','scheduled_algorithm':None,'policy_status':'DRAFT','min_expiry_days':None,'request_expiry_days':None}
 
 def lookup(query):
+    from app.v3.phase2.runtime import runtime_config
+    cfg=runtime_config()
+    if cfg is not None and cfg['aliases_enabled'] and query.strip():
+        from app.v3.phase2.alias_service import resolve
+        return [BY_ID[i] for i in resolve(query)['ids']]
     q=normalize_name(query)
     if not q: return CATALOG
     return [x for x in CATALOG if any(q in normalize_name(v) for v in [x['name'],*x['aliases']])]
@@ -227,6 +232,12 @@ def get_canonical_map() -> dict[str, dict]:
 
 def resolve_canonical(query: str) -> dict:
     """Resolve user query to canonical item(s) without arbitrary OTHER fallback."""
+    from app.v3.phase2.runtime import runtime_config
+    cfg=runtime_config()
+    if cfg is not None and cfg['aliases_enabled']:
+        from app.v3.phase2.alias_service import resolve
+        r=resolve(query); exact=r['status']=='EXACT'
+        return {'status':'EXACT' if exact else 'AMBIGUOUS' if r['ids'] else 'UNSUPPORTED','item_type_id':r['ids'][0] if exact else None,'candidates':[BY_ID[i] for i in r['ids']],'reason':r['status']}
     q = normalize_name(query)
     if not q:
         return {'status': 'AMBIGUOUS', 'item_type_id': None, 'candidates': [], 'reason': 'EMPTY_QUERY'}
@@ -270,6 +281,11 @@ def _similarity_score(q: str, term: str) -> float:
 
 def suggest_catalog(query: str, *, limit: int = 5, active_ids: set[str] | None = None) -> dict:
     """Intake autocomplete/lookup with ADR06 similarity threshold and explicit confirmation."""
+    from app.v3.phase2.runtime import runtime_config
+    cfg=runtime_config()
+    if cfg is not None and cfg['aliases_enabled']:
+        from app.v3.phase2.alias_service import lookup_payload
+        return lookup_payload(query,limit,active_ids if active_ids is not None else set(BY_ID))
     q = normalize_name(query)
     if not q:
         return {

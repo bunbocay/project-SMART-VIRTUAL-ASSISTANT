@@ -1,6 +1,6 @@
 import importlib
 import json
-from typing import Literal
+from typing import Callable, Literal
 from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -18,7 +18,7 @@ from app.v3.contracts import (
     UserOut,
 )
 from app.v3.request_service import request_service as g4_request_service
-from app.v3.result_service import CancelMode, ResultError, ResultService, reconcile_database
+from app.v3.result_service import CancelMode, ReconciliationReport, ResultError, ResultService, reconcile_database
 from app.v3.database import get_db
 from app.v3.contracts import Assessment
 from app.v3.ai_service import redact_text
@@ -223,7 +223,15 @@ def current_assessment(kind: Literal["donations", "requests"], form_id: int, use
     return {"revision": revision, "assessment": output, "provider": redact_text(row["provider"]), "model": redact_text(row["model"]), "created_at": row["created_at"]}
 
 
+def get_reconciliation_service() -> Callable[[], ReconciliationReport]:
+    """Phase 1 default; the Phase 2 composition root binds its own auditor."""
+    return reconcile_database
+
+
 @router.get("/admin/reconciliation")
-def reconciliation(user: UserOut = Depends(A)):
+def reconciliation(
+    user: UserOut = Depends(A),
+    audit: Callable[[], ReconciliationReport] = Depends(get_reconciliation_service),
+):
     """Admin-only, read-only integrity report. No repair or policy activation."""
-    return asdict(reconcile_database())
+    return asdict(audit())

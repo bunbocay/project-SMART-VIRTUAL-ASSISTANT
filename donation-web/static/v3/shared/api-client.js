@@ -1,9 +1,10 @@
 /**
- * Shared API Client cho F6U V3 (/api/v3).
- * Bao phủ toàn bộ 49 endpoint của G1–G6, timeout bao phủ trọn vẹn từ lúc gửi request đến lúc đọc xong body,
- * chống race-condition token và mapping lỗi chuẩn HTTP.
+ * Shared API Client cho Xiu Nhiều "Tráo" (/api/v3 và /api/v3/phase2).
+ * Bảo toàn toàn bộ endpoint Phase 1, Promise.race, validateResultOut và 3 mốc timeout 70000 / 35000 / 20000.
+ * Bổ sung đủ 14 endpoint Phase 2 theo API_CONTRACT.md, xử lý rõ lỗi ErrorDetail và trạng thái chưa mount (404/501/503).
  */
 const API_BASE = "/api/v3";
+const PHASE2_BASE = "/api/v3/phase2";
 const DEFAULT_TIMEOUT_MS = 20000;
 
 const clientConfig = {
@@ -20,10 +21,18 @@ export class ApiError extends Error {
     this.name = "ApiError";
     this.status = opts.status ?? 0;
     this.code = opts.code ?? "API_ERROR";
+    this.errorCode = opts.errorCode ?? null;
+    this.fieldPaths = opts.fieldPaths ?? [];
     this.detail = opts.detail ?? null;
     this.errors = opts.errors ?? [];
     this.retryAfterSec = opts.retryAfterSec ?? null;
   }
+}
+
+export function isPhase2UnavailableError(err) {
+  if (!err) return false;
+  const st = Number(err.status ?? 0);
+  return st === 404 || st === 501 || st === 503;
 }
 
 export function configureApiClient(options = {}) {
@@ -58,6 +67,8 @@ function buildUrl(path, query) {
 function extractFastApiError(payload, status, retryAfterSec = null) {
   const errors = [];
   let message = "";
+  let errorCode = null;
+  let fieldPaths = [];
 
   if (payload && typeof payload === "object") {
     const detail = payload.detail;
@@ -78,8 +89,16 @@ function extractFastApiError(payload, status, retryAfterSec = null) {
       if (errors.length > 0) {
         message = errors[0].loc ? `${errors[0].loc}: ${errors[0].msg}` : errors[0].msg;
       }
-    } else if (detail && typeof detail === "object" && typeof detail.message === "string") {
-      message = detail.message;
+    } else if (detail && typeof detail === "object") {
+      if (typeof detail.code === "string" && detail.code.trim()) {
+        errorCode = detail.code.trim();
+      }
+      if (Array.isArray(detail.field_paths)) {
+        fieldPaths = detail.field_paths.filter((x) => typeof x === "string");
+      }
+      if (typeof detail.message === "string" && detail.message.trim()) {
+        message = detail.message.trim();
+      }
     } else if (typeof payload.message === "string" && payload.message.trim()) {
       message = payload.message.trim();
     }
@@ -88,21 +107,21 @@ function extractFastApiError(payload, status, retryAfterSec = null) {
   if (!message) {
     if (status === 401) message = "Phiên đăng nhập không hợp lệ hoặc đã hết hạn.";
     else if (status === 403) message = "Bạn không có quyền thực hiện thao tác này.";
-    else if (status === 404) message = "Không tìm thấy dữ liệu yêu cầu.";
+    else if (status === 404) message = "Không tìm thấy dữ liệu hoặc chức năng chưa được kích hoạt trên máy chủ.";
     else if (status === 409) message = "Dữ liệu xung đột hoặc trạng thái đã thay đổi.";
     else if (status === 413) message = "Tệp tải lên vượt quá dung lượng cho phép.";
     else if (status === 422) message = "Dữ liệu nhập chưa đúng định dạng hoặc quy tắc nghiệp vụ.";
     else if (status === 429) {
       message = retryAfterSec
-        ? `Thao tác quá nhanh. Vui lòng thử lại sau ${retryAfterSec} giây.`
-        : "Thao tác quá nhanh. Vui lòng thử lại sau ít phút.";
-    } else if (status === 501) message = "Chức năng đang phát triển, chưa thể sử dụng.";
+        ? `Thao tác quá nhanh hoặc đã hết lượt hỗ trợ. Vui lòng thử lại sau ${retryAfterSec} giây.`
+        : "Thao tác quá nhanh hoặc đã đạt giới hạn lượt trong ngày.";
+    } else if (status === 501) message = "Chức năng đang phát triển, chưa được kích hoạt trên máy chủ.";
     else if (status === 503) message = "Dịch vụ tạm thời chưa sẵn sàng.";
     else if (status >= 500) message = "Lỗi máy chủ nội bộ. Vui lòng thử lại sau.";
     else message = `Yêu cầu thất bại (HTTP ${status}).`;
   }
 
-  return { message, errors };
+  return { message, errors, errorCode, fieldPaths };
 }
 
 export async function apiRequest(path, options = {}) {
@@ -225,10 +244,12 @@ export async function apiRequest(path, options = {}) {
         errorPayload = null;
       }
 
-      const { message, errors } = extractFastApiError(errorPayload, response.status, retryAfterSec);
+      const { message, errors, errorCode, fieldPaths } = extractFastApiError(errorPayload, response.status, retryAfterSec);
       throw new ApiError(message, {
         status: response.status,
         code: `HTTP_${response.status}`,
+        errorCode,
+        fieldPaths,
         detail: errorPayload?.detail ?? null,
         errors,
         retryAfterSec,
@@ -237,6 +258,9 @@ export async function apiRequest(path, options = {}) {
 
     if (responseType === "blob") {
       return await response.blob();
+    }
+    if (responseType === "text") {
+      return await response.text();
     }
 
     const rawText = await response.text();
@@ -294,7 +318,6 @@ export async function apiRequest(path, options = {}) {
     }
   }
 }
-
 
 export function validateResultOut(data, expectedCommitmentId = null) {
   const isPosInt = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
@@ -511,6 +534,133 @@ export const api = {
   },
   getReconciliation: (options = {}) =>
     apiRequest("/admin/reconciliation", { ...options, method: "GET", expectShape: "object" }),
+
+  // ==================== PHASE 2 APIs (14 endpoints theo API_CONTRACT.md) ====================
+  // 1. GET /api/v3/phase2/catalog/presentation
+  getPhase2Presentation: (options = {}) =>
+    apiRequest(`${PHASE2_BASE}/catalog/presentation`, {
+      ...options,
+      method: "GET",
+      auth: false,
+      expectShape: "object",
+    }),
+
+  // 2. GET /api/v3/phase2/admin/donations/search
+  searchAdminDonations: (query = {}, options = {}) =>
+    apiRequest(`${PHASE2_BASE}/admin/donations/search`, {
+      ...options,
+      method: "GET",
+      query,
+      expectShape: "object",
+    }),
+
+  // 3. GET /api/v3/phase2/admin/donations/{form_id}/intake
+  getAdminDonationIntake: (formId, options = {}) =>
+    apiRequest(`${PHASE2_BASE}/admin/donations/${encodeURIComponent(formId)}/intake`, {
+      ...options,
+      method: "GET",
+      expectShape: "object",
+    }),
+
+  // 4. POST /api/v3/phase2/admin/donations/{form_id}/lines/{line_id}/count
+  recordIntakeCount: (formId, lineId, payload, options = {}) =>
+    apiRequest(
+      `${PHASE2_BASE}/admin/donations/${encodeURIComponent(formId)}/lines/${encodeURIComponent(lineId)}/count`,
+      {
+        ...options,
+        method: "POST",
+        body: payload,
+        expectShape: "object",
+      },
+    ),
+
+  // 5. GET /api/v3/phase2/donations/{form_id}/intake
+  getOwnerDonationIntake: (formId, options = {}) =>
+    apiRequest(`${PHASE2_BASE}/donations/${encodeURIComponent(formId)}/intake`, {
+      ...options,
+      method: "GET",
+      expectShape: "object",
+    }),
+
+  // 6. GET /api/v3/phase2/notices
+  listNotices: (query = {}, options = {}) =>
+    apiRequest(`${PHASE2_BASE}/notices`, {
+      ...options,
+      method: "GET",
+      query,
+      expectShape: "object",
+    }),
+
+  // 7. POST /api/v3/phase2/notices/{notice_id}/read
+  markNoticeRead: (noticeId, options = {}) =>
+    apiRequest(`${PHASE2_BASE}/notices/${encodeURIComponent(noticeId)}/read`, {
+      ...options,
+      method: "POST",
+      expectShape: "object",
+    }),
+
+  // 8. GET /api/v3/phase2/me/reasons
+  listOwnerReasons: (query = {}, options = {}) =>
+    apiRequest(`${PHASE2_BASE}/me/reasons`, {
+      ...options,
+      method: "GET",
+      query,
+      expectShape: "object",
+    }),
+
+  // 9. GET /api/v3/phase2/admin/reasons
+  listAdminReasons: (query = {}, options = {}) =>
+    apiRequest(`${PHASE2_BASE}/admin/reasons`, {
+      ...options,
+      method: "GET",
+      query,
+      expectShape: "object",
+    }),
+
+  // 10. GET /api/v3/phase2/admin/reports
+  getAdminReports: (query = {}, options = {}) =>
+    apiRequest(`${PHASE2_BASE}/admin/reports`, {
+      ...options,
+      method: "GET",
+      query,
+      expectShape: "object",
+    }),
+
+  // 11. GET /api/v3/phase2/admin/reports/export
+  exportAdminReports: (query = {}, options = {}) =>
+    apiRequest(`${PHASE2_BASE}/admin/reports/export`, {
+      ...options,
+      method: "GET",
+      query,
+      responseType: options.responseType || "blob",
+    }),
+
+  // 12. POST /api/v3/phase2/ai/parse
+  aiParsePhase2: (payload, options = {}) =>
+    apiRequest(`${PHASE2_BASE}/ai/parse`, {
+      ...options,
+      method: "POST",
+      body: payload,
+      timeoutMs: 35000,
+      expectShape: "object",
+    }),
+
+  // 13. GET /api/v3/phase2/ai/allowance
+  getAiAllowance: (options = {}) =>
+    apiRequest(`${PHASE2_BASE}/ai/allowance`, {
+      ...options,
+      method: "GET",
+      expectShape: "object",
+    }),
+
+  // 14. GET /api/v3/phase2/admin/ai/usage
+  getAdminAiUsage: (query = {}, options = {}) =>
+    apiRequest(`${PHASE2_BASE}/admin/ai/usage`, {
+      ...options,
+      method: "GET",
+      query,
+      expectShape: "object",
+    }),
 };
 
 export default api;

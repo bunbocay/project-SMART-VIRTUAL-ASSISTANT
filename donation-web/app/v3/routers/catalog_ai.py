@@ -64,7 +64,20 @@ def parse(payload: AIDraftIn, user: UserOut = Depends(require_role('DONOR', 'REC
     if payload.mode != expected_mode:
         raise HTTPException(status_code=403, detail='Role does not match requested AI mode')
     _catalog_state()  # fail closed before external call; no DB lock during AI
-    result = parse_draft(payload)
+    from app.v3.phase2.runtime import runtime_config
+    if runtime_config() is not None:
+        from app.v3.phase2.ai_gateway import draft_for_user
+        from app.v3.phase2.contracts import AIDraftPhase2In
+        from app.v3.phase2.g2_router import validate_draft
+        from app.v3.phase2.runtime import configured_loader
+        from app.v3.phase2.ai_gateway import _hmac
+        from app.v3.phase2.ai_gateway import day
+        key='legacy:'+_hmac({'day':day(),'mode':payload.mode,'text':payload.text})
+        result,_,_=draft_for_user(AIDraftPhase2In(**payload.model_dump(),operation_key=key),user.id)
+        with get_db() as c:
+            result=validate_draft(c,result,configured_loader(c))
+    else:
+        result = parse_draft(payload)
     _, active, _ = _catalog_state()  # recheck active status after external call
     if any(line.get("item_type_id") not in active for line in result.draft.get("lines", [])):
         return AIDraftOut(mode=payload.mode, status="UNAVAILABLE", draft={}, missing_fields=[], message="Vật phẩm không còn hoạt động trong danh mục.")

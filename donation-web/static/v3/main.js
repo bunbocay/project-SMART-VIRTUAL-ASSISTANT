@@ -1,6 +1,6 @@
 /**
- * Entry point & Hash Router cho F6U V3 (G1).
- * Điều hướng tách biệt 3 role (DONOR, RECIPIENT, ADMIN) và các trang công khai (#/, #/catalog, #/login, #/register).
+ * Entry point & Hash Router cho Xiu Nhiều "Tráo" (G1).
+ * Điều hướng tách biệt 3 vai trò (DONOR, RECIPIENT, ADMIN) và các trang công khai (#/, #/catalog, #/login, #/register).
  */
 import { clear, el } from "./shared/dom.js";
 import {
@@ -14,6 +14,8 @@ import { renderAppShell, renderPublicShell } from "./shared/layout.js";
 import { renderLandingPage, renderLoginPage, renderRegisterPage } from "./auth/auth-pages.js";
 import { renderCatalogExplorer } from "./shared/catalog-ai-widgets.js";
 import { renderAdminView, renderDonorView, renderRecipientView } from "./shared/role-shells.js";
+import { loadServerPresentation } from "./shared/i18n-vi.js";
+import { syncPhase2Presentation } from "./shared/phase2-rules.js";
 
 let currentShellCleanup = null;
 let routeAbortController = null;
@@ -53,7 +55,7 @@ function parseStrictPositiveId(raw) {
 }
 
 function resolveDonorSubRoute(subRoute) {
-  if (subRoute === "dashboard" || subRoute === "donations" || subRoute === "donations/new" || subRoute === "results") {
+  if (subRoute === "dashboard" || subRoute === "donations" || subRoute === "donations/new" || subRoute === "results" || subRoute === "notices" || subRoute === "reasons") {
     return subRoute;
   }
   if (subRoute.startsWith("donations/edit/")) {
@@ -74,7 +76,9 @@ function resolveRecipientSubRoute(subRoute) {
     subRoute === "requests/new" ||
     subRoute === "catalog" ||
     subRoute === "tokens" ||
-    subRoute === "results"
+    subRoute === "results" ||
+    subRoute === "notices" ||
+    subRoute === "reasons"
   ) {
     return subRoute;
   }
@@ -94,6 +98,8 @@ function resolveAdminSubRoute(subRoute) {
     "queue",
     "allocation",
     "results",
+    "reasons",
+    "reports",
     "reconciliation",
   ]);
   return allowed.has(subRoute) ? subRoute : null;
@@ -141,8 +147,12 @@ function renderRoute() {
           el(
             "div",
             {},
-            el("h1", {}, "Danh mục vật phẩm chuẩn V3 (34 loại)"),
-            el("p", { className: "muted prose-limit", style: "margin:0" }, "Tra cứu tên chuẩn, từ đồng nghĩa và schema thuộc tính động (không phản ánh số lượng hàng đang có trong kho)."),
+            el("h1", {}, "Danh mục 34 loại vật phẩm chuẩn"),
+            el(
+              "p",
+              { className: "muted prose-limit", style: "margin:0" },
+              "Tra cứu tên vật phẩm, từ đồng nghĩa và các thuộc tính chi tiết (không phản ánh số lượng đang có sẵn trong kho).",
+            ),
           ),
         ),
         renderCatalogExplorer({ signal, allowModeSwitch: true }),
@@ -167,7 +177,7 @@ function renderRoute() {
 
   if (path === "#/forbidden") {
     contentNode = renderStatusCard({
-      title: "Không có quyền truy cập (403)",
+      title: "Không có quyền truy cập",
       message: "Tài khoản hiện tại không thuộc vai trò được phép mở trang này.",
       user,
     });
@@ -180,7 +190,7 @@ function renderRoute() {
     const validSub = resolveDonorSubRoute(rawSub);
     contentNode = validSub
       ? renderDonorView(validSub, { user, signal })
-      : renderStatusCard({ title: "Không tìm thấy trang (404)", message: "Đường dẫn hoặc mã phiếu không hợp lệ.", user });
+      : renderStatusCard({ title: "Không tìm thấy trang", message: "Đường dẫn hoặc mã phiếu không hợp lệ.", user });
   } else if (path === "#/recipient" || path.startsWith("#/recipient/")) {
     if (user.role !== "RECIPIENT") {
       navigate("#/forbidden");
@@ -190,7 +200,7 @@ function renderRoute() {
     const validSub = resolveRecipientSubRoute(rawSub);
     contentNode = validSub
       ? renderRecipientView(validSub, { user, signal })
-      : renderStatusCard({ title: "Không tìm thấy trang (404)", message: "Đường dẫn hoặc mã phiếu không hợp lệ.", user });
+      : renderStatusCard({ title: "Không tìm thấy trang", message: "Đường dẫn hoặc mã phiếu không hợp lệ.", user });
   } else if (path === "#/admin" || path.startsWith("#/admin/")) {
     if (user.role !== "ADMIN") {
       navigate("#/forbidden");
@@ -200,10 +210,10 @@ function renderRoute() {
     const validSub = resolveAdminSubRoute(rawSub);
     contentNode = validSub
       ? renderAdminView(validSub, { user, signal })
-      : renderStatusCard({ title: "Không tìm thấy trang (404)", message: "Đường dẫn quản trị không tồn tại.", user });
+      : renderStatusCard({ title: "Không tìm thấy trang", message: "Đường dẫn quản trị không tồn tại.", user });
   } else {
     contentNode = renderStatusCard({
-      title: "Không tìm thấy trang (404)",
+      title: "Không tìm thấy trang",
       message: "Đường dẫn bạn truy cập không tồn tại trong hệ thống.",
       user,
     });
@@ -235,6 +245,8 @@ function wireSkipLink() {
 
 async function bootstrap() {
   wireSkipLink();
+  loadServerPresentation();
+  syncPhase2Presentation();
   initAuthBridge(() => {
     navigate("#/login");
   });

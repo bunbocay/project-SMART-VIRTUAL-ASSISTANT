@@ -31,7 +31,8 @@ def main():
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
     while True:
         try:
-            run=tick()
+            from app.v3.phase2.runtime import runtime_loader
+            run=tick(phase2_policy_loader=runtime_loader())
             if run: logging.info('Scheduled run id=%s status=%s',run.id,run.status)
         except (RunConflict,PolicyNotActive,AllocationError,MatchingInputError,ValueError) as exc:
             logging.warning('Schedule skipped/failed: %s',type(exc).__name__)

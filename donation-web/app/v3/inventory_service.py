@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from app.v3.catalog import BY_ID, read_catalog_sync_status, read_intake_expiry_days
 from app.v3.contracts import DonationReviewIn, LotOut
 from app.v3.donation_service import audit, catalog_drift, utc_now
+from app.v3.phase2.intake_gate import verify_form_counts_for_approval, CountGateError
 from app.v3.service_errors import ServiceError
 from app.v3.verification import FUNCTIONAL_SAFETY_FIELDS
 
@@ -22,8 +23,26 @@ def _today_local() -> str:
     return datetime.now(LOCAL_TZ).date().isoformat()
 
 
-def _check_lot_against_line(lot, line, item, *, expiry_buffer=0) -> None:
+def _check_lot_against_line(
+    lot,
+    line,
+    item,
+    *,
+    expiry_buffer=0,
+    counted_quantity: int | None = None,
+) -> None:
     """Lot must be an exact slice of the approved donation line. No canonical type change."""
+    if counted_quantity is not None:
+        if line['approved_quantity'] > counted_quantity:
+            raise ServiceError(
+                422,
+                f"Approved quantity {line['approved_quantity']} on line {line['id']} exceeds counted quantity {counted_quantity}",
+            )
+        if lot.quantity > counted_quantity:
+            raise ServiceError(
+                422,
+                f"Lot quantity {lot.quantity} on line {line['id']} exceeds counted quantity {counted_quantity}",
+            )
     if lot.item_type_id != line['item_type_id'] or lot.subtype != line['subtype']:
         raise ServiceError(422, f"Lot type does not match donation line {line['id']}")
     if lot.attributes != json.loads(line['attributes_json']):
@@ -83,6 +102,19 @@ def create_approved_lots(conn, donation_id: int, payload: DonationReviewIn) -> l
         'SELECT * FROM donation_lines WHERE donation_id=?', (donation_id,)).fetchall()}
 
     try:
+        counted_by_line = verify_form_counts_for_approval(
+            conn,
+            form_id=donation_id,
+            revision=form['revision'],
+            lines_by_id=lines,
+            approval_now_utc=form['approved_at'] or utc_now(),
+        )
+    except CountGateError as exc:
+        raise ServiceError(exc.status_code, exc.message) from exc
+    if counted_by_line is not None and not payload.lots:
+        raise ServiceError(422, 'At least one approved lot is required for approval')
+
+    try:
         expiry_buffer = read_intake_expiry_days(conn)
     except (ValueError, TypeError) as exc:
         raise ServiceError(409, 'Invalid min_expiry_days configuration') from exc
@@ -102,7 +134,8 @@ def create_approved_lots(conn, donation_id: int, payload: DonationReviewIn) -> l
         drift = catalog_drift(conn, line['item_type_id'])
         if drift:
             raise ServiceError(409, f"Line {line['id']}: {drift}")
-        _check_lot_against_line(lot, line, item, expiry_buffer=expiry_buffer)
+        counted_qty = counted_by_line[line['id']] if counted_by_line is not None else None
+        _check_lot_against_line(lot, line, item, expiry_buffer=expiry_buffer, counted_quantity=counted_qty)
         totals[line['id']] = totals.get(line['id'], 0) + lot.quantity
 
     # Exact split: every approved line must be fully covered by its lots, no more, no less.
@@ -110,6 +143,8 @@ def create_approved_lots(conn, donation_id: int, payload: DonationReviewIn) -> l
         got = totals.get(line_id, 0)
         if got != line['approved_quantity']:
             raise ServiceError(422, f"Lots for line {line_id} sum to {got}, approved is {line['approved_quantity']}")
+        if counted_by_line is not None and got > counted_by_line[line_id]:
+            raise ServiceError(422, f"Lots for line {line_id} sum to {got}, counted is {counted_by_line[line_id]}")
 
     now = utc_now()
     ids = []
@@ -141,17 +176,31 @@ def _lot_out(row) -> LotOut:
     )
 
 
-def list_lots(conn) -> list[LotOut]:
+def _phase2_eligible(conn, policy_loader):
+    if conn.execute('PRAGMA user_version').fetchone()[0] != 4:
+        return None
+    from app.v3.phase2.eligibility import evaluate_phase2_universe
+    from app.v3.phase2.errors import Phase2Error
+    try:
+        return evaluate_phase2_universe(conn, policy_loader=policy_loader).lots
+    except Phase2Error as exc:
+        raise ServiceError(exc.status_code, exc.message) from exc
+
+
+def list_lots(conn, *, policy_loader=None) -> list[LotOut]:
     # Read from the view: it already hides lots whose source is not APPROVED or that are unsafe.
     rows = conn.execute('SELECT * FROM v_inventory_quantities ORDER BY id').fetchall()
-    return [_lot_out(r) for r in rows]
+    eligible = _phase2_eligible(conn, policy_loader)
+    return [_lot_out(r) if eligible is None else _lot_out(r).model_copy(update={'available_quantity': eligible[r['id']].eligible_free}) for r in rows]
 
 
-def get_lot(conn, lot_id: int) -> LotOut:
+def get_lot(conn, lot_id: int, *, policy_loader=None) -> LotOut:
     row = conn.execute('SELECT * FROM v_inventory_quantities WHERE id=?', (lot_id,)).fetchone()
     if row is None:
         raise ServiceError(404, 'Lot not found')
-    return _lot_out(row)
+    eligible = _phase2_eligible(conn, policy_loader)
+    result = _lot_out(row)
+    return result if eligible is None else result.model_copy(update={'available_quantity': eligible[lot_id].eligible_free})
 
 
 def _lot_row(conn, lot_id: int):
@@ -169,7 +218,7 @@ def _clean_reason(reason: str | None) -> str:
     return cleaned
 
 
-def withdraw_lot(conn, actor_id: int, lot_id: int, quantity: int, reason: str) -> LotOut:
+def withdraw_lot(conn, actor_id: int, lot_id: int, quantity: int, reason: str, *, policy_loader=None) -> LotOut:
     """Admin removes free stock. Never deletes history; trigger lot_withdrawal_guard caps it at free stock."""
     reason = _clean_reason(reason)
     row = _lot_row(conn, lot_id)
@@ -181,14 +230,14 @@ def withdraw_lot(conn, actor_id: int, lot_id: int, quantity: int, reason: str) -
     except sqlite3.IntegrityError as exc:
         raise ServiceError(409, f'Withdrawal rejected: {exc}') from exc
     audit(conn, actor_id, 'inventory_lot', lot_id, 'WITHDRAWN', {'quantity': quantity, 'reason': reason})
-    return get_lot(conn, lot_id)
+    return get_lot(conn, lot_id, policy_loader=policy_loader)
 
 
-def block_lot(conn, actor_id: int, lot_id: int, reason: str) -> LotOut:
+def block_lot(conn, actor_id: int, lot_id: int, reason: str, *, policy_loader=None) -> LotOut:
     reason = _clean_reason(reason)
     row = _lot_row(conn, lot_id)
     if row['status'] != 'AVAILABLE':
         raise ServiceError(409, f"Lot in status {row['status']} cannot be blocked")
     conn.execute("UPDATE inventory_lots SET status='BLOCKED', updated_at=? WHERE id=?", (utc_now(), lot_id))
     audit(conn, actor_id, 'inventory_lot', lot_id, 'BLOCKED', {'reason': reason})
-    return get_lot(conn, lot_id)
+    return get_lot(conn, lot_id, policy_loader=policy_loader)

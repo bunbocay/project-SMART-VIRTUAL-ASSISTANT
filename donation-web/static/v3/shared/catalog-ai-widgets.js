@@ -1,36 +1,68 @@
 /**
- * G2 Catalog Explorer, Dynamic Attribute Form Builder & AI Draft Helper.
- * Kết nối GET /api/v3/catalog, /catalog/version, /catalog/lookup, /catalog/{id}/fields, POST /api/v3/ai/parse.
- * Tuyệt đối không mặc định YES cho các trường an toàn và không tự submit/ghi DB từ AI.
+ * Tra cứu 34 loại vật phẩm chuẩn, Bộ tạo dòng vật phẩm động (D2-01..D2-04) & Trợ lý AI/Thủ công (D2-09).
+ * - Đọc nhãn & quy tắc từ GET /api/v3/phase2/catalog/presentation (fallback cấu trúc RC1 khi chưa mount).
+ * - Gợi ý alias G2: từ không dấu/mơ hồ chỉ gợi ý & hỏi xác nhận, không tự ép loại/phân loại; món chưa hỗ trợ báo rõ.
+ * - Quy tắc động D2-03 (balo Donor actual vs Recipient min) & D2-04 (ADULT/CHILD trên 6 loại quần áo, PENCIL/WOOD).
+ * - Đổi lựa chọn điều khiển gây thừa giá trị cũ -> hỏi xác nhận trước khi xóa & lược bỏ khỏi payload.
+ * - Chuyển qua lại giữa Trợ lý AI và Nhập thủ công luôn giữ nguyên bản nháp; xử lý 429/503 và hiển thị Lượt hỗ trợ AI tách biệt.
+ * - Giữ nguyên guard chống stale async (R03) và tuyệt đối không mặc định Có (YES) cho trường an toàn.
  */
-import { api, ApiError } from "./api-client.js";
-import { announce, clear, createAlert, el, formatNumberVN, parseStrictInt } from "./dom.js";
-import { CATEGORY_LABELS, UNIT_LABELS } from "./status.js";
+import { api, ApiError, isPhase2UnavailableError } from "./api-client.js";
+import { announce, clear, createAlert, createEmptyState, createModal, el, formatNumberVN, parseStrictInt } from "./dom.js";
+import {
+  formatApiErrorVi,
+  tAttrKey,
+  tCategory,
+  tEnumValue,
+  tItem,
+  tKind,
+  tOperator,
+  tSubtype,
+  tUnit,
+  translateFieldPath,
+} from "./i18n-vi.js";
+import {
+  findStaleFieldKeys,
+  formatAiAllowanceLabel,
+  generateOperationKey,
+  getActivePresentation,
+  getFieldVisibility,
+  resolveAliasHint,
+  stripForbiddenFields,
+  syncPhase2Presentation,
+  validateBackpackSizeCapacity,
+  validateConditionalLine,
+} from "./phase2-rules.js";
 
 export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
   const searchInput = el("input", {
     id: "catalog-search-input",
     type: "search",
     className: "input",
-    placeholder: "Tìm tên vật phẩm hoặc từ đồng nghĩa (ví dụ: vở ô ly, balo, cặp sách, giày, mì gói...)",
+    placeholder: "Tìm tên vật phẩm hoặc từ địa phương (ví dụ: cục gôm, cuốn tập, vở ô ly, mì tôm, balo học sinh...)",
   });
   const modeSelect = el(
     "select",
     { className: "select", "aria-label": "Chế độ xem thuộc tính" },
-    el("option", { value: "donation" }, "Chế độ Donor (Nguồn cung)"),
-    el("option", { value: "request" }, "Chế độ Recipient (Nhu cầu)"),
+    el("option", { value: "donation" }, "Góc nhìn Người quyên góp"),
+    el("option", { value: "request" }, "Góc nhìn Người nhận hỗ trợ"),
   );
 
   const policyBox = el("div", { className: "stack" });
+  const aliasHintBox = el("div", { className: "stack" });
   const resultsBox = el("div", { className: "stack" });
   const inspectorBox = el("div", { className: "stack" });
 
   let activeController = null;
 
-  async function inspectItemFields(item) {
+  async function inspectItemFields(item, triggerBtn = null) {
     clear(inspectorBox);
     inspectorBox.appendChild(
-      el("section", { className: "sub-card", role: "status" }, el("p", { className: "muted", style: "margin:0" }, `Đang tải schema thuộc tính cho ${item.name}...`)),
+      el(
+        "section",
+        { className: "sub-card", role: "status" },
+        el("p", { className: "muted", style: "margin:0" }, `Đang tải thuộc tính chi tiết của ${tItem(item.id)}...`),
+      ),
     );
     try {
       const mode = modeSelect.value;
@@ -41,21 +73,43 @@ export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
         el(
           "tr",
           {},
-          el("td", {}, el("strong", {}, f.key), f.submit_requires === "YES" ? el("div", { className: "small", style: "color:var(--brand);font-weight:600;" }, "Bắt buộc xác nhận YES khi gửi") : null),
-          el("td", {}, f.kind),
+          el(
+            "td",
+            {},
+            el("strong", {}, tAttrKey(f.key)),
+            f.submit_requires === "YES"
+              ? el("div", { className: "small", style: "color:var(--brand);font-weight:700;" }, "Cần xác nhận \"Có\" trước khi gửi")
+              : null,
+          ),
+          el("td", {}, tKind(f.kind)),
           el("td", {}, f.required ? "Bắt buộc" : "Tùy chọn"),
-          el("td", { className: "mono" }, f.operator || "eq"),
+          el("td", {}, tOperator(f.operator || "eq")),
           el(
             "td",
             {},
             Array.isArray(f.values)
-              ? f.values.join(", ")
+              ? f.values.map((v) => tEnumValue(v, f.key)).join(", ")
               : f.min !== undefined || f.max !== undefined
-                ? `${f.min ?? ""} .. ${f.max ?? ""}`
+                ? `Từ ${f.min ?? "0"} đến ${f.max ?? "không giới hạn"}`
                 : "Văn bản ngắn (1–150 ký tự)",
           ),
         ),
       );
+
+      const closeInspectorBtn = el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-secondary btn-sm",
+          onClick: () => {
+            clear(inspectorBox);
+            if (triggerBtn && triggerBtn.isConnected) triggerBtn.focus();
+          },
+        },
+        "× Đóng chi tiết",
+      );
+
+      const subtypesText = (spec.subtype?.options || []).map((s) => tSubtype(s, spec.item_type_id)).join(", ");
 
       inspectorBox.appendChild(
         el(
@@ -64,21 +118,13 @@ export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
           el(
             "div",
             { className: "inline-between" },
-            el("h3", { style: "margin:0" }, `Schema thuộc tính: ${spec.name} (${spec.item_type_id})`),
-            el(
-              "button",
-              {
-                type: "button",
-                className: "btn btn-secondary btn-sm",
-                onClick: () => clear(inspectorBox),
-              },
-              "Đóng chi tiết",
-            ),
+            el("h3", { style: "margin:0" }, `Chi tiết thuộc tính: ${tItem(spec.item_type_id)}`),
+            closeInspectorBtn,
           ),
           el(
             "p",
             { className: "small muted", style: "margin:0" },
-            `Nhóm tự suy: ${CATEGORY_LABELS[spec.category] || spec.category} · Đơn vị: ${UNIT_LABELS[spec.unit] || spec.unit} · Family quota: ${spec.family} · Subtype (${spec.subtype?.required ? "bắt buộc" : "tùy chọn"}): ${(spec.subtype?.options || []).join(", ")}`,
+            `Nhóm: ${tCategory(spec.category)} · Đơn vị tính: ${tUnit(spec.unit)} · Phân loại (${spec.subtype?.required ? "bắt buộc chọn" : "tùy chọn"}): ${subtypesText || "Thông dụng"}`,
           ),
           fieldRows.length
             ? el(
@@ -94,22 +140,23 @@ export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
                       "tr",
                       {},
                       el("th", {}, "Thuộc tính"),
-                      el("th", {}, "Kiểu"),
-                      el("th", {}, "Yêu cầu"),
-                      el("th", {}, "Toán tử khớp"),
-                      el("th", {}, "Giá trị hợp lệ"),
+                      el("th", {}, "Định dạng"),
+                      el("th", {}, "Mức yêu cầu"),
+                      el("th", {}, "Cách so khớp"),
+                      el("th", {}, "Giá trị cho phép"),
                     ),
                   ),
                   el("tbody", {}, fieldRows),
                 ),
               )
-            : el("p", { className: "muted", style: "margin:0" }, "Loại vật phẩm này không có thuộc tính bổ sung."),
+            : el("p", { className: "muted", style: "margin:0" }, "Loại vật phẩm này không yêu cầu thêm thuộc tính bổ sung."),
         ),
       );
+      closeInspectorBtn.focus();
     } catch (err) {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(inspectorBox);
-      inspectorBox.appendChild(createAlert("danger", "Không tải được schema thuộc tính", err?.message || "Lỗi không xác định."));
+      inspectorBox.appendChild(createAlert("danger", "Không tải được chi tiết thuộc tính", formatApiErrorVi(err)));
     }
   }
 
@@ -121,8 +168,15 @@ export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
       signal.addEventListener("abort", () => activeController.abort(), { once: true });
     }
 
+    clear(aliasHintBox);
+    const aliasHint = resolveAliasHint(queryText);
+    if (aliasHint) {
+      const tone = aliasHint.status === "UNSUPPORTED" || aliasHint.status === "NEGATIVE_CONTEXT" ? "warning" : "info";
+      aliasHintBox.appendChild(createAlert(tone, null, aliasHint.message));
+    }
+
     clear(resultsBox);
-    resultsBox.appendChild(el("p", { className: "muted", role: "status" }, "Đang tải danh mục vật phẩm chuẩn..."));
+    resultsBox.appendChild(el("p", { className: "muted", role: "status" }, "Đang tải danh mục vật phẩm..."));
 
     try {
       const data = await api.getCatalog(queryText, { signal: localSignal });
@@ -134,27 +188,18 @@ export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
         policyBox.appendChild(
           createAlert(
             "warning",
-            `Trạng thái chính sách danh mục: ${data.policy_status} (phiên bản ${data.catalog_version || "—"})`,
-            "Các mức token_cost hiển thị dưới đây là giá trị khởi tạo từ catalog, chỉ có hiệu lực vận hành khi chính sách chuyển sang ACTIVE.",
-          ),
-        );
-      } else if (data?.catalog_version) {
-        policyBox.appendChild(
-          el(
-            "p",
-            { className: "small muted", style: "margin:0" },
-            `Phiên bản danh mục: ${data.catalog_version} · Trạng thái chính sách: ${data.policy_status || "ACTIVE"}`,
+            "Chính sách hạn mức đang ở chế độ dự thảo",
+            "Điểm yêu cầu vật phẩm hiển thị dưới đây là mức tham chiếu ban đầu và chỉ áp dụng vận hành khi quản trị viên kích hoạt chính sách.",
           ),
         );
       }
 
       if (items.length === 0) {
         resultsBox.appendChild(
-          el(
-            "div",
-            { className: "empty-state" },
-            "Không tìm thấy loại vật phẩm phù hợp trong danh mục 34 loại chuẩn V3 (hệ thống không tự quy về OTHER).",
-          ),
+          createEmptyState({
+            title: "Không tìm thấy vật phẩm phù hợp",
+            description: "Thử tìm bằng tên quen thuộc hơn (ví dụ: vở ô ly, balo học sinh, áo khoác, mì gói). Hệ thống chỉ hỗ trợ 34 loại vật phẩm chuẩn.",
+          }),
         );
         return;
       }
@@ -163,16 +208,22 @@ export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
         "tbody",
         {},
         items.map((item) => {
-          const unit = UNIT_LABELS[item.unit] || item.unit || "—";
-          const cat = CATEGORY_LABELS[item.category] || item.category || "—";
-          const subtypes = Array.isArray(item.subtypes) && item.subtypes.length ? item.subtypes.join(", ") : "—";
-          const aliases = Array.isArray(item.aliases) && item.aliases.length ? `Từ đồng nghĩa: ${item.aliases.join(", ")}` : "";
+          const unit = tUnit(item.unit);
+          const cat = tCategory(item.category);
+          const subtypes =
+            Array.isArray(item.subtypes) && item.subtypes.length
+              ? item.subtypes.map((s) => tSubtype(s, item.id)).join(", ")
+              : "Thông dụng";
+          const aliases =
+            Array.isArray(item.aliases) && item.aliases.length
+              ? `Cách gọi khác: ${item.aliases.join(", ")}`
+              : "";
           const inspectBtn = el(
             "button",
             {
               type: "button",
               className: "btn btn-secondary btn-sm",
-              onClick: () => inspectItemFields(item),
+              onClick: (e) => inspectItemFields(item, e.currentTarget),
             },
             "Xem thuộc tính",
           );
@@ -182,14 +233,17 @@ export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
             el(
               "td",
               {},
-              el("strong", {}, item.name || item.id),
-              el("div", { className: "small mono muted" }, item.id),
+              el("strong", {}, tItem(item.id)),
               aliases ? el("div", { className: "small muted" }, aliases) : null,
             ),
             el("td", {}, cat),
             el("td", {}, unit),
             el("td", {}, subtypes),
-            el("td", { className: "tabular-nums" }, item.token_cost !== undefined ? `${formatNumberVN(item.token_cost)} token` : "—"),
+            el(
+              "td",
+              { className: "tabular-nums" },
+              item.token_cost !== undefined ? `${formatNumberVN(item.token_cost)} điểm / ${unit}` : "—",
+            ),
             el("td", {}, inspectBtn),
           );
         }),
@@ -202,19 +256,19 @@ export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
           el(
             "table",
             { className: "data-table" },
-            el("caption", {}, `Danh mục chuẩn (${formatNumberVN(items.length)} loại — không phản ánh tồn kho thực tế)`),
+            el("caption", {}, `Danh mục vật phẩm hỗ trợ (${formatNumberVN(items.length)} loại — không phản ánh tồn kho hiện tại)`),
             el(
               "thead",
               {},
               el(
                 "tr",
                 {},
-                el("th", { scope: "col" }, "Tên & Mã chuẩn"),
+                el("th", { scope: "col" }, "Tên vật phẩm"),
                 el("th", { scope: "col" }, "Nhóm"),
                 el("th", { scope: "col" }, "Đơn vị"),
-                el("th", { scope: "col" }, "Phân loại phụ"),
-                el("th", { scope: "col" }, "Mức token/đơn vị"),
-                el("th", { scope: "col" }, "Schema động"),
+                el("th", { scope: "col" }, "Phân loại"),
+                el("th", { scope: "col" }, "Điểm yêu cầu"),
+                el("th", { scope: "col" }, "Thuộc tính"),
               ),
             ),
             tbody,
@@ -224,7 +278,7 @@ export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
     } catch (err) {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(resultsBox);
-      resultsBox.appendChild(createAlert("danger", "Không tải được danh mục", err?.message || "Lỗi kết nối."));
+      resultsBox.appendChild(createAlert("danger", "Không tải được danh mục", formatApiErrorVi(err)));
     }
   }
 
@@ -238,20 +292,28 @@ export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
       },
     },
     el("div", { style: "flex: 1 1 280px;" }, el("label", { className: "sr-only", for: "catalog-search-input" }, "Tìm vật phẩm"), searchInput),
-    allowModeSwitch ? el("div", { style: "flex: 0 1 250px;" }, modeSelect) : null,
+    allowModeSwitch ? el("div", { style: "flex: 0 1 260px;" }, modeSelect) : null,
     el("button", { type: "submit", className: "btn btn-primary" }, "Tìm kiếm"),
   );
 
   loadCatalog("");
 
-  return el("section", { className: "card stack" }, policyBox, controlsRow, inspectorBox, resultsBox);
+  return el("section", { className: "card stack" }, policyBox, controlsRow, aliasHintBox, inspectorBox, resultsBox);
 }
 
 /**
- * G2 AI Draft Assistant (POST /api/v3/ai/parse).
- * Chỉ tạo bản nháp để người dùng kiểm tra; tuyệt đối không tự lưu hoặc tự submit.
+ * Trợ lý AI điền nháp (POST /api/v3/phase2/ai/parse có fallback /api/v3/ai/parse) + Chuyển đổi AI/Thủ công giữ nguyên bản nháp.
+ * Hiển thị tách bạch Lượt hỗ trợ AI từ GET /api/v3/phase2/ai/allowance (limit === null -> "Chưa thiết lập hạn mức AI").
  */
 export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
+  let activeTab = "ai";
+  let lastText = "";
+  let currentOpKey = null;
+
+  const allowanceBadge = el("span", { className: "badge badge-info" }, "Đang kiểm tra lượt hỗ trợ AI...");
+  const btnTabAi = el("button", { type: "button", className: "btn btn-primary btn-sm", "aria-pressed": "true" }, "Trợ lý AI điền nháp");
+  const btnTabManual = el("button", { type: "button", className: "btn btn-secondary btn-sm", "aria-pressed": "false" }, "Nhập thủ công (giữ bản nháp)");
+
   const textarea = el("textarea", {
     id: `ai-draft-text-${mode}`,
     className: "textarea",
@@ -259,38 +321,116 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
     maxlength: "4000",
     placeholder:
       mode === "donation"
-        ? "Ví dụ: Tôi muốn tặng 5 quyển vở ô ly A5 100 trang còn mới và 1 balo đi học cỡ vừa..."
-        : "Ví dụ: Cần 3 quyển vở A5 và 1 balo đi học cho năm học mới...",
+        ? "Ví dụ: Mình muốn gửi tặng 5 cuốn tập ô ly khổ A5 100 trang còn mới và 1 balo học sinh cỡ vừa..."
+        : "Ví dụ: Mình cần 3 quyển vở A5 và 1 balo học sinh dung tích tối thiểu 20 lít...",
   });
 
-  const parseBtn = el("button", { type: "button", className: "btn btn-earth" }, "Phân tích bản nháp bằng AI");
+  const parseBtn = el("button", { type: "button", className: "btn btn-earth" }, "Gợi ý điền nháp bằng AI");
   const feedbackBox = el("div", { className: "stack" });
 
+  const aiPanel = el(
+    "div",
+    { className: "stack" },
+    el(
+      "p",
+      { className: "small muted", style: "margin:0" },
+      "Nhập mô tả tự nhiên để trợ lý gợi ý các dòng vật phẩm. AI không tự lưu, không tự xác nhận an toàn và không trừ Điểm yêu cầu vật phẩm.",
+    ),
+    el("div", { className: "field" }, el("label", { className: "field-label", for: `ai-draft-text-${mode}` }, "Mô tả nhanh các món đồ"), textarea),
+    el("div", { className: "inline-row" }, parseBtn),
+    feedbackBox,
+  );
+
+  const manualHintPanel = el(
+    "div",
+    { className: "alert alert-info", hidden: true, role: "status" },
+    el("div", { className: "alert-title" }, "Đang ở chế độ nhập thủ công"),
+    el("p", { style: "margin:0" }, "Mọi dòng vật phẩm bạn đang nhập bên dưới đều được giữ nguyên và không tiêu tốn lượt hỗ trợ AI. Bạn có thể chuyển lại tab Trợ lý AI bất cứ lúc nào."),
+  );
+
+  function setMode(nextMode) {
+    activeTab = nextMode;
+    const isAi = nextMode === "ai";
+    aiPanel.hidden = !isAi;
+    manualHintPanel.hidden = isAi;
+    btnTabAi.className = isAi ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
+    btnTabAi.setAttribute("aria-pressed", String(isAi));
+    btnTabManual.className = !isAi ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
+    btnTabManual.setAttribute("aria-pressed", String(!isAi));
+  }
+
+  btnTabAi.addEventListener("click", () => setMode("ai"));
+  btnTabManual.addEventListener("click", () => setMode("manual"));
+
+  async function refreshAllowance() {
+    try {
+      const data = await api.getAiAllowance({ signal });
+      allowanceBadge.textContent = formatAiAllowanceLabel(data);
+      allowanceBadge.className = data?.remaining === 0 ? "badge badge-warning" : "badge badge-info";
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "ABORTED") return;
+      allowanceBadge.textContent = "Chưa thiết lập hạn mức AI";
+      allowanceBadge.className = "badge";
+    }
+  }
+
+  refreshAllowance();
+
   parseBtn.addEventListener("click", async () => {
+    if (parseBtn.disabled) return;
     const text = textarea.value.trim();
     clear(feedbackBox);
     if (!text) {
-      feedbackBox.appendChild(createAlert("warning", null, "Vui lòng nhập mô tả vật phẩm trước khi gọi trợ lý AI."));
+      feedbackBox.appendChild(createAlert("warning", null, "Hãy nhập vài dòng mô tả món đồ trước khi nhờ trợ lý AI gợi ý."));
       textarea.focus();
       return;
     }
 
-    parseBtn.disabled = true;
-    parseBtn.textContent = "Đang phân tích...";
-    try {
-      const res = await api.aiParse({ mode, text }, { signal });
-      clear(feedbackBox);
+    if (text !== lastText || !currentOpKey) {
+      lastText = text;
+      currentOpKey = generateOperationKey(`draft-${mode}`);
+    }
 
-      const status = res?.status || "UNAVAILABLE";
-      const missing = Array.isArray(res?.missing_fields) ? res.missing_fields : [];
-      const draftLines = Array.isArray(res?.draft?.lines) ? res.draft.lines : [];
+    parseBtn.disabled = true;
+    parseBtn.textContent = "Đang phân tích mô tả...";
+    try {
+      let draftOut = null;
+      let phase2Meta = null;
+
+      try {
+        const p2Res = await api.aiParsePhase2({ mode, text, operation_key: currentOpKey }, { signal });
+        draftOut = p2Res?.result || null;
+        phase2Meta = p2Res;
+        if (p2Res && p2Res.remaining_draft_calls !== undefined) {
+          if (p2Res.remaining_draft_calls === null) {
+            allowanceBadge.textContent = "Chưa thiết lập hạn mức AI";
+          } else {
+            allowanceBadge.textContent = `Còn ${p2Res.remaining_draft_calls} lượt hỗ trợ AI hôm nay`;
+          }
+        }
+      } catch (p2Err) {
+        if (p2Err instanceof ApiError && p2Err.code === "ABORTED") throw p2Err;
+        if (p2Err instanceof ApiError && (p2Err.status === 404 || p2Err.status === 501)) {
+          // Backend chưa mount /api/v3/phase2/ai/parse -> gọi endpoint Phase 1 ổn định
+          draftOut = await api.aiParse({ mode, text }, { signal });
+        } else {
+          throw p2Err;
+        }
+      }
+
+      clear(feedbackBox);
+      const status = draftOut?.status || "UNAVAILABLE";
+      const missing = Array.isArray(draftOut?.missing_fields) ? draftOut.missing_fields : [];
+      const draftLines = Array.isArray(draftOut?.draft?.lines) ? draftOut.draft.lines : [];
 
       if (status === "UNAVAILABLE") {
         feedbackBox.appendChild(
-          createAlert(
-            "warning",
-            "Trợ lý AI hiện chưa khả dụng (UNAVAILABLE)",
-            res?.message || "Dịch vụ AI chưa cấu hình hoặc tạm gián đoạn. Bạn vẫn có thể nhập tay đầy đủ các dòng bên dưới.",
+          el(
+            "div",
+            { className: "alert alert-warning stack", role: "status" },
+            el("div", { className: "alert-title" }, "Trợ lý AI tạm thời chưa khả dụng"),
+            el("p", { style: "margin:0" }, "Mọi dòng bạn đang nhập bên dưới vẫn được giữ nguyên. Bạn có thể chuyển sang nhập thủ công ngay."),
+            el("div", { className: "inline-row" }, el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: () => setMode("manual") }, "Chuyển sang nhập thủ công")),
           ),
         );
         return;
@@ -299,20 +439,28 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
       const tone = status === "READY" ? "success" : "warning";
       const title =
         status === "READY"
-          ? "AI đã chuẩn hóa bản nháp (chưa lưu vào hệ thống)"
-          : "AI cần bạn bổ sung hoặc xác nhận thêm thông tin";
+          ? "Đã tạo xong bản nháp gợi ý (chưa lưu vào hệ thống)"
+          : "Cần bạn kiểm tra và bổ sung thêm vài thông tin";
 
       const detailNodes = [
-        el("p", { style: "margin-bottom: 8px;" }, res?.message || "Vui lòng kiểm tra kỹ từng dòng và thuộc tính trước khi lưu."),
+        el(
+          "p",
+          { style: "margin-bottom: 8px;" },
+          draftOut?.message || "Hãy kiểm tra kỹ phân loại, số lượng và các mục xác nhận an toàn trước khi lưu.",
+        ),
       ];
+
+      if (phase2Meta?.source === "OFFLINE") {
+        detailNodes.push(el("p", { className: "small muted", style: "margin-bottom: 8px;" }, "Phân tích bằng bộ nhận diện cục bộ (không tiêu tốn lượt hỗ trợ AI)."));
+      }
 
       if (missing.length > 0) {
         detailNodes.push(
-          el("div", { className: "small", style: "font-weight: 600; margin-bottom: 4px;" }, "Trường còn thiếu / cần xác nhận:"),
+          el("div", { className: "small", style: "font-weight: 700; margin-bottom: 4px;" }, "Thông tin còn thiếu hoặc cần bạn xác nhận:"),
           el(
             "ul",
             { className: "small", style: "margin: 0 0 10px 0; padding-left: 20px;" },
-            missing.map((m) => el("li", { className: "mono" }, m)),
+            missing.map((m) => el("li", {}, translateFieldPath(m, { actionHint: "missing" }))),
           ),
         );
       }
@@ -324,11 +472,11 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
             type: "button",
             className: "btn btn-primary btn-sm",
             onClick: () => {
-              onApplyDraft(res.draft);
-              announce("Đã điền bản nháp AI vào form. Vui lòng kiểm tra từng dòng trước khi lưu.");
+              onApplyDraft(draftOut.draft);
+              announce("Đã điền bản nháp AI vào biểu mẫu. Vui lòng kiểm tra lại từng dòng trước khi lưu.");
             },
           },
-          `Điền ${draftLines.length} dòng từ bản nháp vào form`,
+          `Áp dụng ${draftLines.length} vật phẩm vào biểu mẫu`,
         );
         detailNodes.push(applyBtn);
       }
@@ -336,34 +484,64 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
       feedbackBox.appendChild(
         el("div", { className: `alert alert-${tone}`, role: "status" }, el("div", { className: "alert-title" }, title), detailNodes),
       );
+      currentOpKey = null;
     } catch (err) {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(feedbackBox);
-      feedbackBox.appendChild(createAlert("danger", "Không gọi được trợ lý AI", err?.message || "Vui lòng nhập tay bên dưới."));
+      const st = Number(err?.status ?? 0);
+      if (st === 429) {
+        feedbackBox.appendChild(
+          el(
+            "div",
+            { className: "alert alert-warning stack", role: "status" },
+            el("div", { className: "alert-title" }, "Bạn đã dùng hết lượt hỗ trợ AI hôm nay (429)"),
+            el("p", { style: "margin:0" }, "Bản nháp hiện tại của bạn vẫn được giữ nguyên. Hết lượt AI không ảnh hưởng tới Điểm yêu cầu vật phẩm — bạn có thể tiếp tục nhập thủ công bình thường."),
+            el("div", { className: "inline-row" }, el("button", { type: "button", className: "btn btn-primary btn-sm", onClick: () => setMode("manual") }, "Chuyển sang nhập thủ công (giữ bản nháp)")),
+          ),
+        );
+      } else if (st === 503) {
+        feedbackBox.appendChild(
+          el(
+            "div",
+            { className: "alert alert-warning stack", role: "status" },
+            el("div", { className: "alert-title" }, "Dịch vụ AI hiện tạm chưa sẵn sàng (503)"),
+            el("p", { style: "margin:0" }, "Mọi dòng vật phẩm bạn đang nhập bên dưới vẫn được giữ nguyên. Hãy tiếp tục nhập thủ công."),
+            el("div", { className: "inline-row" }, el("button", { type: "button", className: "btn btn-primary btn-sm", onClick: () => setMode("manual") }, "Chuyển sang nhập thủ công")),
+          ),
+        );
+      } else if (st === 409) {
+        feedbackBox.appendChild(
+          createAlert("info", "Thao tác này đã được xử lý trước đó (409)", "Bản nháp hiện tại của bạn vẫn được giữ nguyên, không bị trừ thêm lượt AI."),
+        );
+        currentOpKey = null;
+      } else {
+        feedbackBox.appendChild(
+          createAlert("danger", "Không gọi được trợ lý AI", formatApiErrorVi(err, "Bạn vẫn có thể nhập thủ công ở biểu mẫu bên dưới.")),
+        );
+      }
     } finally {
       parseBtn.disabled = false;
-      parseBtn.textContent = "Phân tích bản nháp bằng AI";
+      parseBtn.textContent = "Gợi ý điền nháp bằng AI";
     }
   });
 
   return el(
     "section",
     { className: "sub-card stack" },
-    el("h3", { style: "margin:0" }, "Trợ lý AI hỗ trợ điền nháp nhanh (tùy chọn)"),
     el(
-      "p",
-      { className: "small muted", style: "margin:0" },
-      "AI chỉ giúp tách các món và thuộc tính từ mô tả tự nhiên để điền vào form; không tự lưu, không tự xác nhận an toàn và không thay thế kiểm duyệt.",
+      "div",
+      { className: "inline-between" },
+      el("div", { className: "mode-toggle-bar", role: "group", "aria-label": "Chọn cách nhập liệu" }, btnTabAi, btnTabManual),
+      allowanceBadge,
     ),
-    el("div", { className: "field" }, el("label", { className: "field-label", for: `ai-draft-text-${mode}` }, "Mô tả tự nhiên"), textarea),
-    el("div", { className: "inline-row" }, parseBtn),
-    feedbackBox,
+    aiPanel,
+    manualHintPanel,
   );
 }
 
 /**
- * Thẻ nhập liệu động cho 1 dòng vật phẩm (Donor hoặc Recipient).
- * Tự động tải schema từ GET /api/v3/catalog/{id}/fields?mode=...
+ * Thẻ nhập liệu động cho 1 dòng vật phẩm (Donor hoặc Recipient) với D2-01..D2-04.
+ * Giữ nguyên guard chống stale async (R03).
  */
 export function createLineEditorCard({
   mode,
@@ -382,49 +560,56 @@ export function createLineEditorCard({
   let loadSeq = 0;
   let lookupSeq = 0;
   let specLoadError = null;
+  let lastSubtypeValue = "";
+
+  const fieldWrappers = new Map(); // attrKey -> { wrapper, input, hintNode }
+  const lastControlValues = new Map();
+
+  syncPhase2Presentation({ signal });
 
   const lookupInput = el("input", {
     type: "search",
     className: "input input-sm",
-    placeholder: "Tìm nhanh theo tên/alias (VD: vở, balo, giày...)",
-    "aria-label": `Tìm nhanh loại vật phẩm dòng ${lineNumber}`,
+    placeholder: "Tìm nhanh (VD: cục gôm, vở ô ly, balo học sinh, bì, áo gió...)",
+    "aria-label": `Tìm nhanh loại vật phẩm số ${lineNumber}`,
   });
 
   const typeSelect = el(
     "select",
-    { className: "select", required: true, "aria-label": `Loại vật phẩm chuẩn dòng ${lineNumber}` },
-    el("option", { value: "" }, "-- Chọn loại vật phẩm chuẩn --"),
+    { className: "select", required: true, "aria-label": `Loại vật phẩm số ${lineNumber}` },
+    el("option", { value: "" }, "-- Chọn loại vật phẩm --"),
     catalogItems.map((item) =>
       el(
         "option",
         { value: item.id },
-        `${item.name} (${item.id} · ${UNIT_LABELS[item.unit] || item.unit}${!isSupply && item.token_cost ? ` · ~${item.token_cost} token` : ""})`,
+        `${tItem(item.id)} (${tUnit(item.unit)}${!isSupply && item.token_cost ? ` · ~${item.token_cost} điểm` : ""})`,
       ),
     ),
   );
 
-  const lookupHint = el("div", { className: "field-hint" });
+  const lookupHint = el("div", { className: "alias-suggestions" });
   const specBanner = el("div", { className: "small muted" });
+  const dynamicRuleAlert = el("div", { className: "stack" });
 
   const subtypeSelect = el(
     "select",
-    { className: "select", "aria-label": `Phân loại phụ dòng ${lineNumber}` },
-    el("option", { value: "" }, isSupply ? "-- Chọn phân loại phụ --" : "(Bất kỳ phân loại phụ hợp lệ)"),
+    { className: "select", "aria-label": `Phân loại vật phẩm số ${lineNumber}` },
+    el("option", { value: "" }, isSupply ? "-- Chọn phân loại --" : "(Không yêu cầu phân loại cụ thể)"),
   );
 
   const condSelect = el(
     "select",
-    { className: "select", required: true, "aria-label": `Tình trạng dòng ${lineNumber}` },
+    { className: "select", required: true, "aria-label": `Tình trạng vật phẩm số ${lineNumber}` },
     el("option", { value: "" }, "-- Chọn tình trạng --"),
     isSupply
       ? [
-          el("option", { value: "GOOD" }, "GOOD — Tốt"),
-          el("option", { value: "USABLE" }, "USABLE — Còn sử dụng được"),
-          el("option", { value: "UNUSABLE" }, "UNUSABLE — Không sử dụng được (không nhập kho)"),
+          el("option", { value: "GOOD" }, "Tốt — Còn mới hoặc gần như mới"),
+          el("option", { value: "USABLE" }, "Còn sử dụng được — Đã qua sử dụng nhưng dùng tốt"),
+          el("option", { value: "UNUSABLE" }, "Không sử dụng được (sẽ không được nhập kho)"),
         ]
       : [
-          el("option", { value: "USABLE" }, "USABLE — Còn sử dụng được trở lên"),
-          el("option", { value: "GOOD" }, "GOOD — Chỉ nhận đồ tốt"),
+          el("option", { value: "USABLE" }, "Còn sử dụng được trở lên"),
+          el("option", { value: "GOOD" }, "Chỉ nhận đồ ở tình trạng tốt"),
         ],
   );
 
@@ -436,18 +621,18 @@ export function createLineEditorCard({
     step: "1",
     required: true,
     value: initialLine?.quantity ? String(initialLine.quantity) : "1",
-    "aria-label": `Số lượng dòng ${lineNumber}`,
+    "aria-label": `Số lượng vật phẩm số ${lineNumber}`,
   });
 
   const expiryInput = el("input", {
     type: "date",
     className: "input",
-    "aria-label": `Hạn sử dụng dòng ${lineNumber}`,
+    "aria-label": `Hạn sử dụng vật phẩm số ${lineNumber}`,
   });
   const expiryField = el(
     "div",
     { className: "field", hidden: true },
-    el("label", { className: "field-label" }, "Hạn sử dụng (YYYY-MM-DD)"),
+    el("label", { className: "field-label" }, "Hạn sử dụng"),
     expiryInput,
   );
 
@@ -455,9 +640,240 @@ export function createLineEditorCard({
   const attrsSection = el(
     "div",
     { className: "field", hidden: true },
-    el("div", { className: "field-label" }, isSupply ? "Thuộc tính chi tiết & xác nhận an toàn" : "Yêu cầu thuộc tính (tùy chọn)"),
+    el("div", { className: "field-label" }, isSupply ? "Thuộc tính chi tiết & xác nhận an toàn" : "Yêu cầu thuộc tính (không bắt buộc)"),
+    dynamicRuleAlert,
     attrsGrid,
   );
+
+  function collectRawAttrs() {
+    const out = {};
+    for (const [key, entry] of fieldWrappers.entries()) {
+      const raw = entry.input.value.trim();
+      if (raw !== "") {
+        out[key] = entry.input.dataset.attrKind === "int" && /^-?\d+$/.test(raw) ? Number(raw) : raw;
+      }
+    }
+    return out;
+  }
+
+  function applyDynamicVisibility({ clearForbidden = false } = {}) {
+    const itemTypeId = typeSelect.value;
+    if (!itemTypeId) return;
+    const rawAttrs = collectRawAttrs();
+    const pres = getActivePresentation();
+    const { hiddenKeys, messages } = getFieldVisibility({
+      itemTypeId,
+      mode,
+      subtype: subtypeSelect.value,
+      attributes: rawAttrs,
+      rules: pres.conditional_rules,
+    });
+
+    for (const [key, entry] of fieldWrappers.entries()) {
+      const shouldHide = hiddenKeys.has(key);
+      const stale = shouldHide && entry.input.value.trim() !== "" && !clearForbidden;
+      entry.wrapper.hidden = shouldHide && !stale;
+      entry.input.disabled = shouldHide && !stale;
+      if (shouldHide && clearForbidden) {
+        entry.input.value = "";
+      }
+    }
+
+    // D2-03 Backpack hint & live check
+    clear(dynamicRuleAlert);
+    const staleKeys = [...hiddenKeys].filter(k => fieldWrappers.get(k)?.input.value.trim());
+    if (staleKeys.length) {
+      dynamicRuleAlert.appendChild(createAlert("warning", "Giá trị cũ không còn phù hợp", staleKeys.map(tAttrKey).join(", ") + ". Hãy xác nhận trước khi lưu."));
+      dynamicRuleAlert.appendChild(el("button", {type:"button",className:"btn btn-secondary btn-sm",onClick:()=>{applyDynamicVisibility({clearForbidden:true}); if (typeof onChange === "function") onChange();}}, "Xóa giá trị cũ"));
+    }
+    if (itemTypeId === "BACKPACK") {
+      const ranges = pres.backpack_capacity_size_ranges;
+      const bpCheck = validateBackpackSizeCapacity({
+        mode,
+        size: rawAttrs.size,
+        capacityL: rawAttrs.capacity_l,
+        ranges,
+      });
+      if (!bpCheck.ok && bpCheck.message) {
+        dynamicRuleAlert.appendChild(createAlert("danger", "Kiểm tra kích thước & dung tích balo", bpCheck.message));
+      } else if (bpCheck.suggestedSize && !rawAttrs.size) {
+        dynamicRuleAlert.appendChild(
+          el(
+            "p",
+            { className: "small muted", style: "margin:0" },
+            `Gợi ý theo dung tích ${rawAttrs.capacity_l} lít: cỡ ${tEnumValue(bpCheck.suggestedSize, "size")} (bạn có thể chọn nếu muốn, hệ thống không tự ép).`,
+          ),
+        );
+      } else if (ranges) {
+        const rangeText = `Quy ước balo: Nhỏ ${ranges.SMALL.min_l}–${ranges.SMALL.max_l} L · Vừa ${ranges.MEDIUM.min_l}–${ranges.MEDIUM.max_l} L · Lớn ${ranges.LARGE.min_l}–${ranges.LARGE.max_l} L.`;
+        dynamicRuleAlert.appendChild(
+          el(
+            "p",
+            { className: "small muted", style: "margin:0" },
+            isSupply
+              ? `${rangeText} Nhập dung tích thực tế khớp với cỡ đã chọn.`
+              : `${rangeText} Dung tích là mức tối thiểu mong muốn (cỡ chọn phải chứa được mức tối thiểu).`,
+          ),
+        );
+      }
+    } else if (messages.size > 0) {
+      const uniqueMsgs = [...new Set(messages.values())];
+      dynamicRuleAlert.appendChild(el("p", { className: "small muted", style: "margin:0" }, uniqueMsgs.join(" ")));
+    }
+  }
+
+  function handleControllingFieldChange({ controlName, getCurrentVal, setVal, prevVal, onCommitPrev }) {
+    const itemTypeId = typeSelect.value;
+    if (!itemTypeId) {
+      onCommitPrev(getCurrentVal());
+      return;
+    }
+    const pres = getActivePresentation();
+    const staleKeys = findStaleFieldKeys({
+      itemTypeId,
+      mode,
+      subtype: subtypeSelect.value,
+      attributes: collectRawAttrs(),
+      rules: pres.conditional_rules,
+    });
+
+    if (staleKeys.length === 0) {
+      onCommitPrev(getCurrentVal());
+      applyDynamicVisibility({ clearForbidden: true });
+      if (typeof onChange === "function") onChange();
+      return;
+    }
+
+    const staleLabels = staleKeys.map((k) => tAttrKey(k)).join(", ");
+    createModal({
+      title: "Xác nhận xóa giá trị không còn áp dụng",
+      confirmLabel: "Đồng ý đổi & xóa trường cũ",
+      confirmClass: "btn-primary",
+      confirmUnsaved: false,
+      signal,
+      bodyNode: el(
+        "p",
+        { style: "margin:0" },
+        `Khi thay đổi ${controlName}, các trường sau không còn áp dụng theo quy tắc dữ liệu: ${staleLabels}. Hệ thống sẽ xóa giá trị cũ của các trường này và không gửi lên máy chủ.`,
+      ),
+      onConfirm: ({ close }) => {
+        onCommitPrev(getCurrentVal());
+        applyDynamicVisibility({ clearForbidden: true });
+        if (typeof onChange === "function") onChange();
+        close();
+      },
+      onClose: () => {
+        // Nếu người dùng bấm Hủy/Đóng mà chưa confirm -> khôi phục giá trị điều khiển cũ
+        const stillStale = findStaleFieldKeys({
+          itemTypeId,
+          mode,
+          subtype: subtypeSelect.value,
+          attributes: collectRawAttrs(),
+          rules: pres.conditional_rules,
+        });
+        if (stillStale.length > 0) {
+          setVal(prevVal);
+          applyDynamicVisibility({ clearForbidden: false });
+        }
+      },
+    });
+  }
+
+  function renderAliasHintBox(hint, fallbackLookupRes = null) {
+    clear(lookupHint);
+    if (hint) {
+      const msgEl = el(
+        "div",
+        {
+          className: hint.status === "UNSUPPORTED" || hint.status === "NEGATIVE_CONTEXT" ? "small field-error" : "field-hint",
+        },
+        hint.message,
+      );
+      lookupHint.appendChild(msgEl);
+      if (Array.isArray(hint.candidates) && hint.candidates.length > 0) {
+        const chips = el(
+          "div",
+          { className: "alias-chip-row" },
+          hint.candidates.map((cand) =>
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                onClick: async () => {
+                  typeSelect.value = cand.id;
+                  await loadSpec(cand.id, cand.suggestedSubtype ? { subtype: cand.suggestedSubtype } : null);
+                  clear(lookupHint);
+                  lookupHint.appendChild(
+                    el(
+                      "div",
+                      { className: "field-hint" },
+                      cand.suggestedSubtype
+                        ? `Đã chọn ${tItem(cand.id)} và gợi ý phân loại ${tSubtype(cand.suggestedSubtype, cand.id)} — vui lòng kiểm tra lại.`
+                        : `Đã chọn: ${tItem(cand.id)}.`,
+                    ),
+                  );
+                },
+              },
+              cand.suggestedSubtype ? `${cand.label} (${tSubtype(cand.suggestedSubtype, cand.id)})` : cand.label,
+            ),
+          ),
+        );
+        lookupHint.appendChild(chips);
+      }
+      return;
+    }
+
+    if (fallbackLookupRes) {
+      if (fallbackLookupRes.status === "EXACT" && fallbackLookupRes.confirmed_item_type_id) {
+        const id = fallbackLookupRes.confirmed_item_type_id;
+        lookupHint.appendChild(
+          el(
+            "div",
+            { className: "alias-chip-row" },
+            el("span", { className: "field-hint" }, `Gợi ý khớp chuẩn:`),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                onClick: async () => {
+                  typeSelect.value = id;
+                  await loadSpec(id, null);
+                },
+              },
+              tItem(id),
+            ),
+          ),
+        );
+      } else if (Array.isArray(fallbackLookupRes.candidates) && fallbackLookupRes.candidates.length > 0) {
+        lookupHint.appendChild(el("div", { className: "field-hint" }, "Gợi ý phù hợp (bấm để chọn):"));
+        lookupHint.appendChild(
+          el(
+            "div",
+            { className: "alias-chip-row" },
+            fallbackLookupRes.candidates.map((c) => {
+              const cid = c.id || c.item_type_id;
+              return el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-secondary btn-sm",
+                  onClick: async () => {
+                    typeSelect.value = cid;
+                    await loadSpec(cid, null);
+                  },
+                },
+                tItem(cid),
+              );
+            }),
+          ),
+        );
+      } else {
+        lookupHint.appendChild(el("div", { className: "field-hint" }, "Chưa có trong danh mục 34 loại vật phẩm được hỗ trợ."));
+      }
+    }
+  }
 
   let lookupTimer = null;
   let lookupController = null;
@@ -477,24 +893,26 @@ export function createLineEditorCard({
     const mySeq = lookupSeq;
     const q = lookupInput.value.trim();
     if (!q) {
-      lookupHint.textContent = "";
+      clear(lookupHint);
       return;
     }
+
+    // Kiểm tra ngay quy tắc alias/clarify/unsupported theo overlay G2
+    const localHint = resolveAliasHint(q);
+    if (localHint) {
+      renderAliasHintBox(localHint, null);
+      if (localHint.status === "NEGATIVE_CONTEXT" || localHint.status === "UNSUPPORTED") {
+        return;
+      }
+    }
+
     lookupTimer = setTimeout(async () => {
       lookupController = new AbortController();
       try {
         const res = await api.lookupCatalog(q, 5, { signal: lookupController.signal });
         if (mySeq !== lookupSeq || !card.isConnected || lookupInput.value.trim() !== q) return;
-        if (res?.status === "EXACT" && res.confirmed_item_type_id) {
-          lookupHint.textContent = `Khớp chuẩn: ${res.confirmed_item_type_id}`;
-          if (typeSelect.value !== res.confirmed_item_type_id) {
-            typeSelect.value = res.confirmed_item_type_id;
-            await loadSpec(res.confirmed_item_type_id, null);
-          }
-        } else if (Array.isArray(res?.candidates) && res.candidates.length > 0) {
-          lookupHint.textContent = `Gợi ý: ${res.candidates.map((c) => `${c.name} (${c.id})`).join(" · ")}`;
-        } else {
-          lookupHint.textContent = "Không tìm thấy trong danh mục 34 loại chuẩn.";
+        if (!localHint) {
+          renderAliasHintBox(null, res);
         }
       } catch {
         // Bỏ qua lỗi tìm nhanh hoặc abort
@@ -506,7 +924,10 @@ export function createLineEditorCard({
     const seq = ++loadSeq;
     currentSpec = null;
     specLoadError = null;
+    fieldWrappers.clear();
+    lastControlValues.clear();
     clear(attrsGrid);
+    clear(dynamicRuleAlert);
     attrsSection.hidden = true;
     expiryField.hidden = true;
     expiryInput.required = false;
@@ -514,31 +935,35 @@ export function createLineEditorCard({
 
     clear(subtypeSelect);
     subtypeSelect.appendChild(
-      el("option", { value: "" }, isSupply ? "-- Chọn phân loại phụ --" : "(Bất kỳ phân loại phụ hợp lệ)"),
+      el("option", { value: "" }, isSupply ? "-- Chọn phân loại --" : "(Không yêu cầu phân loại cụ thể)"),
     );
+    lastSubtypeValue = "";
 
     if (!itemTypeId) {
       if (typeof onChange === "function") onChange();
       return;
     }
 
-    specBanner.textContent = "Đang tải schema thuộc tính...";
+    specBanner.textContent = "Đang tải thuộc tính chi tiết...";
     try {
       const spec = await api.getCatalogFields(itemTypeId, mode, { signal });
       if (seq !== loadSeq || !card.isConnected || typeSelect.value !== itemTypeId) return;
+      await syncPhase2Presentation({signal});
+      if (seq !== loadSeq || !card.isConnected || typeSelect.value !== itemTypeId) return;
       currentSpec = spec;
 
-      specBanner.textContent = `Nhóm: ${CATEGORY_LABELS[spec.category] || spec.category} · Đơn vị: ${UNIT_LABELS[spec.unit] || spec.unit}`;
+      specBanner.textContent = `Nhóm: ${tCategory(spec.category)} · Đơn vị tính: ${tUnit(spec.unit)}`;
 
       subtypeSelect.required = Boolean(spec.subtype?.required);
       for (const sub of spec.subtype?.options || []) {
-        subtypeSelect.appendChild(el("option", { value: sub }, sub));
+        subtypeSelect.appendChild(el("option", { value: sub }, tSubtype(sub, itemTypeId)));
       }
       if (presetLine && presetLine.subtype) {
         subtypeSelect.value = presetLine.subtype;
       } else if (isSupply && Array.isArray(spec.subtype?.options) && spec.subtype.options.length === 1) {
         subtypeSelect.value = spec.subtype.options[0];
       }
+      lastSubtypeValue = subtypeSelect.value;
 
       if (presetLine) {
         const condVal = isSupply ? presetLine.condition : presetLine.min_condition;
@@ -551,7 +976,7 @@ export function createLineEditorCard({
         expiryField.hidden = false;
         expiryInput.required = Boolean(spec.expiry_date.required);
         expiryField.querySelector(".field-label").textContent = spec.expiry_date.required
-          ? "Hạn sử dụng * (bắt buộc với thực phẩm/đồ uống)"
+          ? "Hạn sử dụng * (bắt buộc với thực phẩm và đồ uống)"
           : "Hạn sử dụng (nếu có)";
         expiryInput.value = presetLine?.expiry_date || "";
       } else {
@@ -565,7 +990,11 @@ export function createLineEditorCard({
         attrsSection.hidden = false;
         for (const f of fields) {
           const isSafetyYes = f.submit_requires === "YES" || (!isSupply && safetySet.has(f.key));
-          const labelText = `${f.key}${f.required ? " *" : ""}${f.submit_requires === "YES" ? " (xác nhận an toàn)" : ""}`;
+          const friendlyAttr =
+            !isSupply && itemTypeId === "BACKPACK" && f.key === "capacity_l"
+              ? "Dung tích tối thiểu (lít)"
+              : tAttrKey(f.key);
+          const labelText = `${friendlyAttr}${f.required ? " *" : ""}${f.submit_requires === "YES" ? " (xác nhận an toàn)" : ""}`;
           let inputNode;
 
           if (f.kind === "enum") {
@@ -579,10 +1008,10 @@ export function createLineEditorCard({
                 f.required
                   ? "-- Chọn giá trị thực tế --"
                   : isSupply
-                    ? "-- Không rõ (bỏ qua) --"
+                    ? "-- Chưa rõ (bỏ qua) --"
                     : "-- Không yêu cầu --",
               ),
-              values.map((v) => el("option", { value: v }, v)),
+              values.map((v) => el("option", { value: v }, tEnumValue(v, f.key))),
             );
           } else if (f.kind === "int") {
             inputNode = el("input", {
@@ -592,7 +1021,12 @@ export function createLineEditorCard({
               max: f.max !== undefined ? String(f.max) : null,
               step: "1",
               required: Boolean(f.required),
-              placeholder: f.min !== undefined && f.max !== undefined ? `${f.min}..${f.max}` : "Số nguyên",
+              placeholder:
+                !isSupply && f.key === "capacity_l"
+                  ? "Dung tích tối thiểu (1–100 lít)"
+                  : f.min !== undefined && f.max !== undefined
+                    ? `Từ ${f.min} đến ${f.max}`
+                    : "Nhập số nguyên",
             });
           } else {
             inputNode = el("input", {
@@ -600,7 +1034,7 @@ export function createLineEditorCard({
               className: "input",
               maxlength: "150",
               required: Boolean(f.required),
-              placeholder: isSupply ? "Nhập thông tin..." : "Tùy chọn",
+              placeholder: isSupply ? "Nhập mô tả ngắn..." : "Tùy chọn",
             });
           }
 
@@ -612,33 +1046,69 @@ export function createLineEditorCard({
           if (presetAttrs[f.key] !== undefined && presetAttrs[f.key] !== null) {
             inputNode.value = String(presetAttrs[f.key]);
           }
+          lastControlValues.set(f.key, inputNode.value);
 
+          const isControllingAttr = f.key === "age_group" || f.key === "laptop_compartment";
           inputNode.addEventListener("change", () => {
-            if (typeof onChange === "function") onChange();
+            if (isControllingAttr) {
+              const prev = lastControlValues.get(f.key) ?? "";
+              handleControllingFieldChange({
+                controlName: tAttrKey(f.key),
+                getCurrentVal: () => inputNode.value,
+                setVal: (v) => {
+                  inputNode.value = v;
+                },
+                prevVal: prev,
+                onCommitPrev: (v) => lastControlValues.set(f.key, v),
+              });
+            } else {
+              applyDynamicVisibility({ clearForbidden: false });
+              if (typeof onChange === "function") onChange();
+            }
           });
+          if (f.key === "capacity_l") {
+            inputNode.addEventListener("input", () => applyDynamicVisibility({ clearForbidden: false }));
+          }
 
-          attrsGrid.appendChild(
-            el(
-              "div",
-              { className: "field" },
-              el("label", { className: "field-label small" }, labelText),
-              isSafetyYes && isSupply
-                ? el("div", { className: "field-hint" }, "Chỉ chọn YES khi món đồ thực sự đạt điều kiện này.")
-                : null,
-              inputNode,
-            ),
+          const wrapper = el(
+            "div",
+            { className: "field", dataset: { fieldKey: f.key } },
+            el("label", { className: "field-label small" }, labelText),
+            isSafetyYes && isSupply
+              ? el("div", { className: "field-hint" }, "Chỉ chọn \"Có\" khi món đồ thực sự đảm bảo điều kiện này.")
+              : null,
+            inputNode,
           );
+          fieldWrappers.set(f.key, { wrapper, input: inputNode });
+          attrsGrid.appendChild(wrapper);
         }
+
+        applyDynamicVisibility({ clearForbidden: false });
       }
 
       if (typeof onChange === "function") onChange();
     } catch (err) {
       if (seq !== loadSeq || !card.isConnected || typeSelect.value !== itemTypeId) return;
       if (err instanceof ApiError && err.code === "ABORTED") return;
-      specLoadError = err?.message || "Không tải được schema thuộc tính";
+      specLoadError = formatApiErrorVi(err, "Không tải được thuộc tính vật phẩm");
       specBanner.textContent = `Lỗi tải thuộc tính: ${specLoadError}`;
     }
   }
+
+  subtypeSelect.addEventListener("change", () => {
+    const prev = lastSubtypeValue;
+    handleControllingFieldChange({
+      controlName: "phân loại vật phẩm",
+      getCurrentVal: () => subtypeSelect.value,
+      setVal: (v) => {
+        subtypeSelect.value = v;
+      },
+      prevVal: prev,
+      onCommitPrev: (v) => {
+        lastSubtypeValue = v;
+      },
+    });
+  });
 
   typeSelect.addEventListener("change", () => {
     cancelPendingLookup();
@@ -655,10 +1125,10 @@ export function createLineEditorCard({
       className: "btn btn-secondary btn-sm",
       onClick: () => onRemove(card),
     },
-    "Xóa dòng",
+    "Xóa vật phẩm này",
   );
 
-  const titleEl = el("strong", {}, `Dòng #${lineNumber}`);
+  const titleEl = el("strong", {}, `Vật phẩm số ${lineNumber}`);
 
   const card = el(
     "fieldset",
@@ -667,14 +1137,14 @@ export function createLineEditorCard({
     el(
       "div",
       { className: "grid-2" },
-      el("div", { className: "field" }, el("label", { className: "field-label" }, "Tìm nhanh vật phẩm"), lookupInput, lookupHint),
-      el("div", { className: "field" }, el("label", { className: "field-label" }, "Loại vật phẩm chuẩn *"), typeSelect, specBanner),
+      el("div", { className: "field" }, el("label", { className: "field-label" }, "Tìm nhanh theo tên / từ địa phương"), lookupInput, lookupHint),
+      el("div", { className: "field" }, el("label", { className: "field-label" }, "Loại vật phẩm *"), typeSelect, specBanner),
     ),
     el(
       "div",
       { className: "grid-3" },
-      el("div", { className: "field" }, el("label", { className: "field-label" }, isSupply ? "Phân loại phụ *" : "Phân loại phụ"), subtypeSelect),
-      el("div", { className: "field" }, el("label", { className: "field-label" }, isSupply ? "Tình trạng hiện tại *" : "Tình trạng tối thiểu *"), condSelect),
+      el("div", { className: "field" }, el("label", { className: "field-label" }, isSupply ? "Phân loại *" : "Phân loại (tùy chọn)"), subtypeSelect),
+      el("div", { className: "field" }, el("label", { className: "field-label" }, isSupply ? "Tình trạng món đồ *" : "Tình trạng tối thiểu *"), condSelect),
       el("div", { className: "field" }, el("label", { className: "field-label" }, "Số lượng *"), qtyInput),
     ),
     expiryField,
@@ -682,53 +1152,78 @@ export function createLineEditorCard({
   );
 
   card.setLineNumber = (num) => {
-    titleEl.textContent = `Dòng #${num}`;
+    titleEl.textContent = `Vật phẩm số ${num}`;
   };
 
   card.getLineData = () => {
     const itemTypeId = typeSelect.value;
     if (!itemTypeId) {
-      throw new Error("Vui lòng chọn loại vật phẩm chuẩn cho tất cả các dòng.");
+      throw new Error("Vui lòng chọn loại vật phẩm cho tất cả các dòng.");
     }
+    const itemName = tItem(itemTypeId);
     if (specLoadError) {
-      throw new Error(`Không thể lưu ${itemTypeId} do lỗi tải schema thuộc tính: ${specLoadError}`);
+      throw new Error(`Không thể lưu ${itemName} do lỗi tải thuộc tính: ${specLoadError}`);
     }
     if (!currentSpec || currentSpec.item_type_id !== itemTypeId) {
-      throw new Error(`Schema thuộc tính của ${itemTypeId} đang tải, vui lòng đợi giây lát rồi thử lại.`);
+      throw new Error(`Đang tải thuộc tính của ${itemName}, vui lòng đợi giây lát rồi thử lại.`);
     }
-    const quantity = parseStrictInt(qtyInput.value, { min: 1, max: 100000, fieldName: `Số lượng của ${itemTypeId}` });
+    const quantity = parseStrictInt(qtyInput.value, { min: 1, max: 100000, fieldName: `Số lượng của ${itemName}` });
     const cond = condSelect.value;
     if (!cond) {
-      throw new Error(`Vui lòng chọn tình trạng cho ${itemTypeId}.`);
+      throw new Error(`Vui lòng chọn tình trạng cho ${itemName}.`);
     }
 
+    const pres = getActivePresentation();
+    const rawPreview = collectRawAttrs();
+    const { hiddenKeys } = getFieldVisibility({
+      itemTypeId,
+      mode,
+      subtype: subtypeSelect.value,
+      attributes: rawPreview,
+      rules: pres.conditional_rules,
+    });
+
+    if ([...hiddenKeys].some(key => rawPreview[key] !== undefined)) throw new Error("Xác nhận xóa giá trị cũ không còn áp dụng trước khi lưu.");
     const attrs = {};
-    for (const inp of attrsGrid.querySelectorAll("[data-attr-key]")) {
-      const key = inp.dataset.attrKey;
-      const kind = inp.dataset.attrKind;
-      const raw = inp.value.trim();
+    for (const [key, entry] of fieldWrappers.entries()) {
+      if (hiddenKeys.has(key) || entry.input.disabled) continue;
+      const kind = entry.input.dataset.attrKind;
+      const raw = entry.input.value.trim();
       if (!raw) continue;
       if (kind === "int") {
-        const minV = inp.min !== "" ? Number(inp.min) : 0;
-        const maxV = inp.max !== "" ? Number(inp.max) : 100000;
-        attrs[key] = parseStrictInt(raw, { min: minV, max: maxV, fieldName: `Thuộc tính ${key} của ${itemTypeId}` });
+        const minV = entry.input.min !== "" ? Number(entry.input.min) : 0;
+        const maxV = entry.input.max !== "" ? Number(entry.input.max) : 100000;
+        attrs[key] = parseStrictInt(raw, { min: minV, max: maxV, fieldName: `${tAttrKey(key)} của ${itemName}` });
       } else {
         attrs[key] = raw;
       }
     }
 
+    const cleanAttrs = stripForbiddenFields(attrs, hiddenKeys);
+    const check = validateConditionalLine({
+      itemTypeId,
+      mode,
+      subtype: subtypeSelect.value,
+      attributes: cleanAttrs,
+      rules: pres.conditional_rules,
+      ranges: pres.backpack_capacity_size_ranges,
+    });
+    if (!check.ok) {
+      throw new Error(`${itemName}: ${check.errors[0]}`);
+    }
+
     if (isSupply) {
       const subtype = subtypeSelect.value;
       if (!subtype) {
-        throw new Error(`Vui lòng chọn phân loại phụ (subtype) cho ${itemTypeId}.`);
+        throw new Error(`Vui lòng chọn phân loại cho ${itemName}.`);
       }
       if (currentSpec?.expiry_date?.required && !expiryInput.value) {
-        throw new Error(`Vui lòng nhập hạn sử dụng cho ${itemTypeId}.`);
+        throw new Error(`Vui lòng nhập hạn sử dụng cho ${itemName}.`);
       }
       return {
         item_type_id: itemTypeId,
         subtype,
-        attributes: attrs,
+        attributes: cleanAttrs,
         quantity,
         condition: cond,
         expiry_date: expiryInput.value || null,
@@ -738,7 +1233,7 @@ export function createLineEditorCard({
     return {
       item_type_id: itemTypeId,
       subtype: subtypeSelect.value || null,
-      requirements: attrs,
+      requirements: cleanAttrs,
       quantity,
       min_condition: cond,
     };

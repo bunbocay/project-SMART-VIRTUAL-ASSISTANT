@@ -1084,8 +1084,9 @@ def test_g6_p1_non_phase2_validation_handler_and_real_g4_g5_g6_service_chain(tmp
                 conn,
                 uid,
                 RequestIn(purpose="Hỗ trợ học tập và sinh hoạt", lines=req_lines),
+                phase2_policy_loader=P_GF_LOADER,
             )
-            pending = g4_req_mod.prepare_submit(conn, uid, draft.id)
+            pending = g4_req_mod.prepare_submit(conn, uid, draft.id, phase2_policy_loader=P_GF_LOADER)
             assessment, prov, mdl = g4_req_mod.run_ai_outside_lock(pending, _PassAI())
             sub = g4_req_mod.finalize_ai_assessment(
                 conn,
@@ -1094,6 +1095,7 @@ def test_g6_p1_non_phase2_validation_handler_and_real_g4_g5_g6_service_chain(tmp
                 assessment,
                 provider=prov,
                 model=mdl,
+                phase2_policy_loader=P_GF_LOADER,
             )
             assert sub.status == "APPROVED"
 

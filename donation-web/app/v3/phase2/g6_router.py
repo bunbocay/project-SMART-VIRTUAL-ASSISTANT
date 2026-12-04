@@ -48,8 +48,9 @@ from app.v3.phase2.reports_service import (
 
 def _build_phase2_auth_deps(
     phase2_policy_loader: Callable[[sqlite3.Connection], Any] | None,
+    *, db_factory=None,
 ):
-    db_factory = make_phase2_db_factory(phase2_policy_loader)
+    db_factory = db_factory or make_phase2_db_factory(phase2_policy_loader)
 
     def _current_user(
         credentials: HTTPAuthorizationCredentials | None = Depends(bearer),

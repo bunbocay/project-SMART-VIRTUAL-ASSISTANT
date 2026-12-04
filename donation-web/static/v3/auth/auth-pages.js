@@ -1,86 +1,186 @@
 /**
- * Public Landing + Login thật + Register thật (kết nối /api/v3/auth/* & /api/v3/health).
- * Đúng contract RegisterIn / LoginIn; không cho public register ADMIN; không trim mật khẩu.
+ * Trang chủ Xiu Nhiều "Tráo" + Đăng nhập thật + Đăng ký thật (/api/v3/auth/* & /api/v3/health).
+ * Giữ nguyên contract RegisterIn / LoginIn; chỉ tài khoản cá nhân; không cho đăng ký ADMIN; không trim mật khẩu.
  */
 import { api, ApiError } from "../shared/api-client.js";
 import { announce, clear, createAlert, el } from "../shared/dom.js";
 import { consumeNotice, roleHomeHash, setNotice, setSession } from "../shared/auth-state.js";
+import { BRAND_NAME, BRAND_SUBLINE, BRAND_TAGLINE, formatApiErrorVi } from "../shared/i18n-vi.js";
 
 const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,80}$/;
 
 export function renderLandingPage({ user, signal }) {
   const ctaPrimary = user
-    ? el("a", { className: "btn btn-primary", href: roleHomeHash(user.role) }, "Mở bảng điều khiển của bạn")
-    : el("a", { className: "btn btn-primary", href: "#/register?role=DONOR" }, "Đăng ký quyên góp");
+    ? el("a", { className: "btn btn-hero-light", href: roleHomeHash(user.role) }, "Mở bảng điều khiển của bạn")
+    : el("a", { className: "btn btn-hero-light", href: "#/register?role=DONOR" }, "Đăng ký quyên góp");
 
   const ctaSecondary = user
-    ? el("a", { className: "btn btn-outline-brand", href: "#/catalog" }, "Tra cứu danh mục chuẩn")
-    : el("a", { className: "btn btn-outline-brand", href: "#/register?role=RECIPIENT" }, "Đăng ký nhận hỗ trợ");
+    ? el("a", { className: "btn btn-hero-ghost", href: "#/catalog" }, "Xem danh mục vật phẩm")
+    : el("a", { className: "btn btn-hero-ghost", href: "#/register?role=RECIPIENT" }, "Đăng ký nhận hỗ trợ");
 
-  const healthNote = el("p", { className: "small muted", style: "margin-top: 14px; margin-bottom: 0;", role: "status" }, "Đang kiểm tra trạng thái dịch vụ V3...");
+  const healthNote = el("p", { className: "hero-health", role: "status" }, "Đang kiểm tra kết nối hệ thống...");
   api
     .health({ signal })
-    .then((h) => {
-      healthNote.textContent = `Dịch vụ V3 sẵn sàng (schema v${h?.schema_version ?? 3} · giai đoạn ${h?.stage ?? "integration"}).`;
+    .then(() => {
+      healthNote.textContent = "Hệ thống trực tuyến đang sẵn sàng tiếp nhận quyên góp và nhu cầu hỗ trợ.";
     })
     .catch((err) => {
       if (err instanceof ApiError && err.code === "ABORTED") return;
-      healthNote.textContent = "Chưa kết nối được tới máy chủ API (/api/v3/health).";
+      healthNote.textContent = "Tạm thời chưa kết nối được tới máy chủ. Vui lòng thử tải lại sau ít giây.";
     });
+
+  const steps = [
+    [
+      "Bước 1",
+      "/static/v3/assets/step-1.svg",
+      "Gửi món lành hoặc đăng ký nhu cầu",
+      "Người quyên góp khai báo từng món kèm ảnh thật; người cần hỗ trợ chọn món đúng nhu cầu trong 34 loại vật phẩm chuẩn.",
+    ],
+    [
+      "Bước 2",
+      "/static/v3/assets/step-2.svg",
+      "Kiểm đếm & xét duyệt minh bạch",
+      "Trợ lý AI hỗ trợ nhập nháp nhanh, còn Quản trị viên kiểm tra và xét duyệt trước khi đưa vật phẩm vào kho phân bổ.",
+    ],
+    [
+      "Bước 3",
+      "/static/v3/assets/step-3.svg",
+      "Ghép nối công bằng theo ràng buộc",
+      "Hệ thống đối chiếu kích cỡ, tình trạng và hạn mức điểm yêu cầu để đề xuất phương án chia sẻ hợp lý, rõ ràng.",
+    ],
+    [
+      "Bước 4",
+      "/static/v3/assets/step-4.svg",
+      "Trao tay & xác nhận trực tuyến",
+      "Người cho báo sẵn sàng, người nhận xác nhận đã nhận từng phần hoặc đủ lượng — bảo mật thông tin cá nhân hai bên.",
+    ],
+  ];
+
+  const categories = [
+    ["Đồ dùng học tập", "Balo, cặp xách, vở, sách, bút, hộp bút"],
+    ["Quần áo & giày dép", "Áo thun, áo sơ mi, áo khoác, quần, giày dép"],
+    ["Thực phẩm đóng gói", "Mì gói, gạo, bánh, đồ hộp còn hạn rõ ràng"],
+    ["Đồ uống đóng chai", "Nước suối, sữa tiệt trùng, nước trái cây"],
+    ["Đồ sinh hoạt thiết yếu", "Chăn, gối, chiếu, khăn, bàn chải, xà phòng"],
+  ];
 
   return el(
     "div",
     { className: "stack" },
     el(
       "section",
-      { className: "hero" },
+      { className: "hero-banner", "aria-label": `Giới thiệu ${BRAND_NAME}` },
       el(
         "div",
-        {},
+        { className: "hero-content" },
+        el("span", { className: "hero-eyebrow" }, BRAND_SUBLINE),
         el(
           "h1",
-          { className: "hero-title" },
-          "Kết nối món đồ còn tốt với ",
-          el("span", { className: "hero-accent" }, "người cần hỗ trợ"),
+          { className: "hero-title hero-slogan-art", "aria-label": BRAND_TAGLINE },
+          el(
+            "span",
+            { className: "hero-slogan-row" },
+            "Vẻ ngoài hơi ngầu, ",
+            el("span", { className: "hero-slogan-sun" }, "lòng giàu tia nắng"),
+          ),
+          el(
+            "span",
+            { className: "hero-slogan-row hero-slogan-row-playful" },
+            el("span", { className: "hero-slogan-dash" }, "— "),
+            "Xiu nhiều ",
+            el("span", { className: "hero-slogan-trao" }, "'tráo'"),
+            " nhẹ, ",
+            el("span", { className: "hero-slogan-joy" }, "chia sẻ thêm vui!"),
+          ),
         ),
         el(
           "p",
-          { className: "prose-limit muted" },
-          "F6U hỗ trợ ghi nhận vật phẩm quyên góp, tiếp nhận nhu cầu cá nhân và đề xuất phương án phân bổ minh bạch theo quy trình xét duyệt.",
+          { className: "hero-desc" },
+          "Chuyền tay những món lành bạn không dùng nữa đến đúng người đang cần — xét duyệt rõ ràng, ghép nối công bằng và hoàn toàn miễn phí.",
         ),
         el("div", { className: "hero-actions" }, ctaPrimary, ctaSecondary),
         healthNote,
       ),
+    ),
+    el(
+      "section",
+      { className: "section-block", "aria-labelledby": "landing-steps-heading" },
       el(
         "div",
-        { className: "hero-panel" },
-        el("h2", {}, "Nguyên tắc minh bạch"),
+        { className: "section-head" },
         el(
-          "ul",
-          { style: "margin:0; padding-left: 20px;" },
-          el("li", {}, "Tài khoản cá nhân tách biệt: Người quyên góp, Người nhận hỗ trợ và Quản trị viên."),
-          el("li", {}, "Vật phẩm quyên góp có ảnh minh chứng và được Quản trị viên xét duyệt trước khi đưa vào kho phân bổ."),
-          el("li", {}, "Hệ thống chỉ hỗ trợ điều phối trực tuyến, không tự xác minh việc giao nhận vật lý ngoài đời."),
+          "div",
+          {},
+          el("h2", { id: "landing-steps-heading", style: "margin-bottom: 4px;" }, "Hoạt động như thế nào?"),
+          el("p", { className: "section-subtitle" }, "Bốn bước gọn nhẹ giúp mỗi món đồ đến đúng tay người cần mà vẫn giữ trọn sự minh bạch."),
+        ),
+      ),
+      el(
+        "div",
+        { className: "steps-grid" },
+        steps.map(([badge, imgSrc, title, desc]) =>
+          el(
+            "article",
+            { className: "step-card" },
+            el("img", { src: imgSrc, alt: title, className: "step-illus", width: "180", height: "124" }),
+            el("span", { className: "step-badge" }, badge),
+            el("h3", { style: "margin:0" }, title),
+            el("p", { className: "muted small", style: "margin:0" }, desc),
+          ),
         ),
       ),
     ),
     el(
       "section",
-      { style: "margin-top: 32px;" },
-      el("h2", {}, "Quy trình hoạt động"),
+      { className: "section-block", "aria-labelledby": "landing-categories-heading" },
       el(
         "div",
-        { className: "steps-grid" },
+        { className: "section-head" },
+        el(
+          "div",
+          {},
+          el("h2", { id: "landing-categories-heading", style: "margin-bottom: 4px;" }, "34 loại vật phẩm thiết thực"),
+          el("p", { className: "section-subtitle" }, "Từ đồ dùng học tập đến nhu yếu phẩm hằng ngày — tra cứu nhanh để chuẩn bị phiếu thật dễ."),
+        ),
+        el("a", { className: "btn btn-outline-brand", href: "#/catalog" }, "Xem toàn bộ danh mục"),
+      ),
+      el(
+        "div",
+        { className: "category-strip" },
+        categories.map(([name, detail]) =>
+          el(
+            "a",
+            { className: "category-pill-card", href: "#/catalog" },
+            el("strong", {}, name),
+            el("span", { className: "small muted" }, detail),
+          ),
+        ),
+      ),
+    ),
+    el(
+      "section",
+      { className: "section-block", "aria-labelledby": "landing-values-heading" },
+      el("h2", { id: "landing-values-heading" }, "Cam kết minh bạch của chúng mình"),
+      el(
+        "div",
+        { className: "values-grid" },
         [
-          ["01", "Gửi thông tin", "Người quyên góp khai từng món kèm ảnh; người cần hỗ trợ gửi yêu cầu theo danh mục 34 loại chuẩn."],
-          ["02", "Kiểm tra & xét duyệt", "Hệ thống kiểm tra điều kiện đầu vào, hỗ trợ AI điền nháp và chuyển Quản trị viên xét duyệt."],
-          ["03", "Đề xuất phân bổ", "Quản trị viên so sánh và chọn phương án A/B/C; chỉ giữ kho khi phê duyệt đề xuất."],
-          ["04", "Theo dõi giao nhận", "Các bên cập nhật sẵn sàng và xác nhận đã nhận trực tuyến theo từng món cụ thể."],
-        ].map(([num, title, desc]) =>
+          [
+            "Mô hình cá nhân, không trung gian thương mại",
+            "Tách biệt rõ tài khoản Người quyên góp, Người nhận hỗ trợ và Quản trị viên; không thu phí, không mua bán hay giao dịch tiền mặt.",
+          ],
+          [
+            "Kiểm duyệt thật trước khi phân bổ",
+            "Vật phẩm quyên góp có ảnh minh chứng rõ ràng và được Quản trị viên xét duyệt trước khi xuất hiện trong nguồn cung phân bổ.",
+          ],
+          [
+            "Tôn trọng quyền riêng tư hai phía",
+            "Không yêu cầu giấy tờ tùy thân khi đăng ký, không tiết lộ thông tin liên hệ cá nhân giữa người cho và người nhận.",
+          ],
+        ].map(([title, desc]) =>
           el(
             "article",
-            { className: "card" },
-            el("div", { className: "step-num", "aria-hidden": "true" }, num),
+            { className: "value-card" },
             el("h3", {}, title),
             el("p", { className: "muted", style: "margin:0" }, desc),
           ),
@@ -214,7 +314,7 @@ export function renderLoginPage({ navigate }) {
       const msg =
         err instanceof ApiError && err.status === 401
           ? "Tên đăng nhập hoặc mật khẩu không đúng."
-          : err?.message || "Không thể đăng nhập. Vui lòng thử lại.";
+          : formatApiErrorVi(err, "Không thể đăng nhập. Vui lòng thử lại.");
       summarySlot.appendChild(createAlert("danger", "Đăng nhập chưa thành công", msg));
       announce(msg);
     } finally {
@@ -229,15 +329,16 @@ export function renderLoginPage({ navigate }) {
     el(
       "aside",
       { className: "auth-aside" },
-      el("h2", {}, "Chia sẻ đúng nhu cầu"),
+      el("img", { src: "/static/v3/assets/logo-xiu-nhieu-trao.svg", alt: BRAND_NAME, className: "auth-aside-logo" }),
+      el("h2", { style: "margin:0" }, "Chào mừng bạn quay lại!"),
       el(
         "p",
-        { className: "muted" },
-        "Đăng nhập bằng tài khoản cá nhân để gửi phiếu quyên góp, theo dõi yêu cầu hỗ trợ hoặc xét duyệt điều phối.",
+        { className: "muted", style: "margin:0" },
+        "Đăng nhập bằng tài khoản cá nhân để gửi đồ quyên góp, theo dõi yêu cầu hỗ trợ hoặc điều phối phân bổ.",
       ),
       el(
         "p",
-        { className: "small muted", style: "margin-bottom:0" },
+        { className: "small muted", style: "margin:0" },
         "Tài khoản Quản trị viên được cấp riêng trên hệ thống, không đăng ký công khai.",
       ),
     ),
@@ -321,7 +422,7 @@ export function renderRegisterPage({ queryRole, navigate }) {
     el(
       "fieldset",
       { style: "border:0; padding:0; margin:0;" },
-      el("legend", { className: "field-label", style: "margin-bottom: 8px;" }, "Vai trò sử dụng (cá nhân)"),
+      el("legend", { className: "field-label", style: "margin-bottom: 8px;" }, "Vai trò sử dụng (tài khoản cá nhân)"),
       el(
         "div",
         { className: "radio-grid" },
@@ -333,7 +434,7 @@ export function renderRegisterPage({ queryRole, navigate }) {
             "span",
             {},
             el("strong", {}, "Người quyên góp"),
-            el("div", { className: "small muted" }, "Gửi thông tin vật phẩm còn dùng tốt và ảnh minh chứng."),
+            el("div", { className: "small muted" }, "Gửi tặng những món đồ còn dùng tốt kèm ảnh minh chứng."),
           ),
         ),
         el(
@@ -344,7 +445,7 @@ export function renderRegisterPage({ queryRole, navigate }) {
             "span",
             {},
             el("strong", {}, "Người nhận hỗ trợ"),
-            el("div", { className: "small muted" }, "Xem danh mục vật phẩm và gửi yêu cầu theo nhu cầu cá nhân."),
+            el("div", { className: "small muted" }, "Chọn các vật phẩm cần thiết theo nhu cầu cá nhân."),
           ),
         ),
       ),
@@ -424,7 +525,7 @@ export function renderRegisterPage({ queryRole, navigate }) {
       announce("Tạo tài khoản thành công.");
       navigate("#/login");
     } catch (err) {
-      let msg = err?.message || "Không thể đăng ký tài khoản.";
+      let msg = formatApiErrorVi(err, "Không thể đăng ký tài khoản.");
       if (err instanceof ApiError && err.status === 409) {
         msg = "Tên đăng nhập này đã được sử dụng. Vui lòng chọn tên khác.";
         usernameErr.textContent = msg;
@@ -444,23 +545,24 @@ export function renderRegisterPage({ queryRole, navigate }) {
     el(
       "aside",
       { className: "auth-aside" },
-      el("h2", {}, "Một vai trò rõ ràng"),
+      el("img", { src: "/static/v3/assets/logo-xiu-nhieu-trao.svg", alt: BRAND_NAME, className: "auth-aside-logo" }),
+      el("h2", { style: "margin:0" }, "Một vai trò rõ ràng, chia sẻ nhẹ nhàng"),
       el(
         "p",
-        { className: "muted" },
-        "Mỗi tài khoản cá nhân gắn cố định với vai trò Người quyên góp hoặc Người nhận hỗ trợ, không tự chuyển đổi vai trò sau khi tạo.",
+        { className: "muted", style: "margin:0" },
+        "Mỗi tài khoản cá nhân gắn cố định với vai trò Người quyên góp hoặc Người nhận hỗ trợ để bảo đảm công bằng và minh bạch.",
       ),
       el(
         "p",
-        { className: "small muted", style: "margin-bottom:0" },
-        "Hệ thống không yêu cầu số điện thoại, CCCD hay địa chỉ nhà khi đăng ký.",
+        { className: "small muted", style: "margin:0" },
+        "Không yêu cầu số điện thoại, CCCD hay địa chỉ nhà khi đăng ký.",
       ),
     ),
     el(
       "section",
       { className: "card" },
       el("h1", {}, "Đăng ký tài khoản"),
-      el("p", { className: "muted" }, "Chọn vai trò phù hợp và điền thông tin cơ bản."),
+      el("p", { className: "muted" }, "Chọn vai trò phù hợp và điền vài thông tin cơ bản."),
       summarySlot,
       form,
       el(

@@ -17,6 +17,13 @@ def word(text, phrase):
 
 
 def find_items(text):
+    from app.v3.phase2.runtime import runtime_config
+    cfg=runtime_config()
+    if cfg is not None and cfg['aliases_enabled']:
+        from app.v3.phase2.alias_service import resolve
+        from app.v3.catalog import BY_ID
+        r=resolve(text)
+        return [(0,len(text),BY_ID[r['ids'][0]])] if r['status']=='EXACT' else []
     original = unicodedata.normalize("NFC", text.lower())
     text = normalize(original)
     hits = []

@@ -1,6 +1,7 @@
 /**
  * Safe DOM helpers — chỉ sử dụng createElement và textContent để chống XSS.
- * Bao gồm parseStrictInt (R02), Modal có focus trap, khóa đóng khi đang gửi & dọn khi đổi route (R05/R07),
+ * Bao gồm parseStrictInt (R02), Modal có nút Đóng luôn phản hồi khi idle, xác nhận khi đang nhập dở,
+ * focus trap, khóa đóng khi đang gửi & tự mở lại sau lỗi/timeout, dọn khi đổi route (R05/R07),
  * và bộ lưu intent giao nhận bền vững fail-safe (R05).
  */
 
@@ -66,6 +67,23 @@ export function createAlert(type, title, message) {
   );
 }
 
+export function createEmptyState({
+  title = "Chưa có dữ liệu",
+  description = "",
+  actionNode = null,
+  imageSrc = "/static/v3/assets/empty-state.svg",
+  imageAlt = "",
+} = {}) {
+  return el(
+    "div",
+    { className: "empty-state empty-state-illustrated" },
+    imageSrc ? el("img", { src: imageSrc, alt: imageAlt, className: "empty-state-img", width: "164", height: "112" }) : null,
+    el("h3", { className: "empty-state-title" }, title),
+    description ? el("p", { className: "muted prose-limit empty-state-desc" }, description) : null,
+    actionNode ? el("div", { className: "empty-state-actions" }, actionNode) : null,
+  );
+}
+
 export function announce(message) {
   const live = document.getElementById("live-announcer");
   if (!live) return;
@@ -97,79 +115,232 @@ export function formatNumberVN(value, maxDecimals = 2) {
 }
 
 /**
- * R05 & R07: Modal có focus trap (Tab/Shift+Tab), khóa Escape & backdrop khi mutation đang pending,
- * bảo toàn trạng thái disabled gốc của từng input, hỗ trợ khóa cứng modal sang chế độ replay khi gặp lỗi mơ hồ,
- * và tự dọn sạch dialog nếu route bị abort trong lúc đang pending.
+ * G1-01 + R05 & R07:
+ * Modal chuẩn truy cập:
+ * - Có nút "× Đóng" ở góc trên bên phải và nút "Hủy"/"Đóng" ở chân hộp thoại.
+ * - Hỗ trợ phím Esc, bấm nền tối backdrop, focus trap (Tab/Shift+Tab) và trả focus về nút mở khi đóng.
+ * - Tự nhận diện dữ liệu đang nhập dở (dirty) hoặc nhận callback hasUnsavedChanges để hỏi xác nhận
+ *   trực tiếp ngay trong hộp thoại trước khi đóng.
+ * - Giữ nguyên cơ chế khóa khi đang gửi (isPending) để chống bấm đúp, bảo toàn origDisabled (WeakMap),
+ *   hỗ trợ lockModalForReplay, và luôn giải phóng khóa trong khối finally khi lỗi hoặc timeout để không bao giờ kẹt nút Đóng.
  */
-export function createModal({ title, bodyNode, confirmLabel = "Xác nhận", confirmClass = "btn-primary", onConfirm, signal = null }) {
-  const prevFocus = document.activeElement;
-  const closeBtn = el("button", { type: "button", className: "btn btn-secondary" }, "Hủy");
-  const confirmBtn = el("button", { type: "button", className: `btn ${confirmClass}` }, confirmLabel);
+export function createModal({
+  title,
+  bodyNode,
+  confirmLabel = "Xác nhận",
+  confirmClass = "btn-primary",
+  closeLabel = null,
+  showConfirm = true,
+  confirmUnsaved = true,
+  hasUnsavedChanges = null,
+  onConfirm = null,
+  onClose = null,
+  signal = null,
+  size = "default",
+}) {
+  const prevFocus = typeof document !== "undefined" ? document.activeElement : null;
+  const resolvedCloseLabel = closeLabel || (showConfirm ? "Hủy" : "Đóng");
+
+  const headerCloseBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-secondary btn-sm modal-close-icon",
+      "aria-label": "Đóng hộp thoại",
+    },
+    "× Đóng",
+  );
+  const closeBtn = el("button", { type: "button", className: "btn btn-secondary" }, resolvedCloseLabel);
+  const confirmBtn = showConfirm
+    ? el("button", { type: "button", className: `btn ${confirmClass}` }, confirmLabel)
+    : null;
+
   const errorBox = el("div", { className: "stack" });
+  const unsavedBox = el("div", { className: "stack", hidden: true });
+
   let isPending = false;
   let abortedWhilePending = false;
+  let isClosed = false;
+  let isDirty = false;
+  let awaitingDiscardConfirm = false;
   const origDisabled = new WeakMap();
 
+  const onBodyEdited = (event) => {
+    if (!confirmUnsaved || isPending) return;
+    const t = event.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) {
+      isDirty = true;
+    }
+  };
+
+  if (bodyNode && typeof bodyNode.addEventListener === "function") {
+    bodyNode.addEventListener("input", onBodyEdited);
+    bodyNode.addEventListener("change", onBodyEdited);
+  }
+
+  const footerActions = el(
+    "div",
+    { className: "modal-footer inline-row" },
+    closeBtn,
+    confirmBtn,
+  );
+
+  const dialogClasses = size === "lg" ? "modal-dialog modal-dialog-lg" : "modal-dialog";
   const dialog = el(
     "div",
-    { className: "modal-dialog", role: "dialog", "aria-modal": "true", "aria-label": title },
-    el("h2", {}, title),
+    { className: dialogClasses, role: "dialog", "aria-modal": "true", "aria-label": title },
+    el(
+      "div",
+      { className: "modal-header" },
+      el("h2", { className: "modal-title" }, title),
+      headerCloseBtn,
+    ),
     errorBox,
-    bodyNode,
-    el("div", { className: "inline-row", style: "margin-top: 20px; justify-content: flex-end;" }, closeBtn, confirmBtn),
+    unsavedBox,
+    el("div", { className: "modal-body" }, bodyNode),
+    footerActions,
   );
 
   const backdrop = el("div", { className: "modal-backdrop" }, dialog);
 
   function setControlsDisabled(disabled) {
-    confirmBtn.disabled = disabled;
+    if (confirmBtn) {
+      confirmBtn.disabled = disabled;
+      confirmBtn.setAttribute("aria-busy", String(disabled));
+    }
     closeBtn.disabled = disabled;
-    for (const ctrl of bodyNode.querySelectorAll("input, select, textarea, button")) {
-      if (disabled) {
-        if (!origDisabled.has(ctrl)) {
-          origDisabled.set(ctrl, Boolean(ctrl.disabled));
+    headerCloseBtn.disabled = disabled;
+    if (bodyNode && typeof bodyNode.querySelectorAll === "function") {
+      for (const ctrl of bodyNode.querySelectorAll("input, select, textarea, button")) {
+        if (disabled) {
+          if (!origDisabled.has(ctrl)) {
+            origDisabled.set(ctrl, Boolean(ctrl.disabled));
+          }
+          ctrl.disabled = true;
+        } else {
+          const wasDisabled = origDisabled.get(ctrl) ?? false;
+          ctrl.disabled = wasDisabled;
         }
-        ctrl.disabled = true;
-      } else {
-        const wasDisabled = origDisabled.get(ctrl) ?? false;
-        ctrl.disabled = wasDisabled;
       }
     }
   }
 
   function lockModalForReplay(newConfirmLabel) {
-    if (newConfirmLabel) {
+    if (confirmBtn && newConfirmLabel) {
       confirmBtn.textContent = newConfirmLabel;
     }
-    for (const ctrl of bodyNode.querySelectorAll("input, select, textarea")) {
-      origDisabled.set(ctrl, true);
-      ctrl.disabled = true;
+    if (bodyNode && typeof bodyNode.querySelectorAll === "function") {
+      for (const ctrl of bodyNode.querySelectorAll("input, select, textarea")) {
+        origDisabled.set(ctrl, true);
+        ctrl.disabled = true;
+      }
     }
   }
 
+  function hideDiscardConfirm() {
+    awaitingDiscardConfirm = false;
+    clear(unsavedBox);
+    unsavedBox.hidden = true;
+  }
+
+  function hasUnsavedData() {
+    if (!confirmUnsaved) return false;
+    if (typeof hasUnsavedChanges === "function") {
+      try {
+        return Boolean(hasUnsavedChanges());
+      } catch {
+        return isDirty;
+      }
+    }
+    return isDirty;
+  }
+
   function forceCleanup({ restoreFocus = true } = {}) {
+    if (isClosed) return;
+    isClosed = true;
     window.removeEventListener("keydown", onKeyDown);
+    if (bodyNode && typeof bodyNode.removeEventListener === "function") {
+      bodyNode.removeEventListener("input", onBodyEdited);
+      bodyNode.removeEventListener("change", onBodyEdited);
+    }
     if (backdrop.isConnected) {
       backdrop.remove();
     }
     if (restoreFocus && prevFocus && prevFocus.isConnected && typeof prevFocus.focus === "function") {
       prevFocus.focus();
     }
+    if (typeof onClose === "function") {
+      try {
+        onClose();
+      } catch {
+        // ignore callback cleanup errors
+      }
+    }
+  }
+
+  function requestClose({ force = false } = {}) {
+    if (isPending || isClosed) return;
+    if (!force && hasUnsavedData()) {
+      if (awaitingDiscardConfirm) {
+        forceCleanup({ restoreFocus: true });
+        return;
+      }
+      awaitingDiscardConfirm = true;
+      clear(unsavedBox);
+      unsavedBox.hidden = false;
+      const keepEditingBtn = el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-secondary btn-sm",
+          onClick: () => {
+            hideDiscardConfirm();
+            const firstInput = bodyNode && bodyNode.querySelector && bodyNode.querySelector("input:not([disabled]), textarea:not([disabled]), select:not([disabled])");
+            if (firstInput) firstInput.focus();
+          },
+        },
+        "Tiếp tục nhập",
+      );
+      const discardBtn = el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-danger btn-sm",
+          onClick: () => forceCleanup({ restoreFocus: true }),
+        },
+        "Đóng và bỏ thay đổi",
+      );
+      unsavedBox.appendChild(
+        el(
+          "div",
+          { className: "alert alert-warning", role: "alert" },
+          el("div", { className: "alert-title" }, "Bạn đang nhập dở thông tin"),
+          el("p", { style: "margin: 0 0 10px 0;" }, "Nếu đóng hộp thoại ngay bây giờ, các nội dung bạn vừa nhập sẽ không được lưu."),
+          el("div", { className: "inline-row" }, keepEditingBtn, discardBtn),
+        ),
+      );
+      keepEditingBtn.focus();
+      return;
+    }
+    forceCleanup({ restoreFocus: true });
   }
 
   function close() {
-    if (isPending) return;
-    forceCleanup({ restoreFocus: true });
+    requestClose({ force: false });
   }
 
   function onKeyDown(e) {
     if (e.key === "Escape") {
       e.preventDefault();
-      if (!isPending) close();
+      if (!isPending) requestClose({ force: false });
       return;
     }
     if (e.key === "Tab") {
-      const focusables = [...dialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+      const focusables = [
+        ...dialog.querySelectorAll(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ].filter((node) => !node.closest("[hidden]"));
       if (!focusables.length) return;
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
@@ -183,57 +354,98 @@ export function createModal({ title, bodyNode, confirmLabel = "Xác nhận", con
     }
   }
 
-  closeBtn.addEventListener("click", close);
+  headerCloseBtn.addEventListener("click", () => requestClose({ force: false }));
+  closeBtn.addEventListener("click", () => requestClose({ force: false }));
   backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop && !isPending) close();
-  });
-
-  confirmBtn.addEventListener("click", async () => {
-    if (isPending) return;
-    clear(errorBox);
-    isPending = true;
-    setControlsDisabled(true);
-    try {
-      await onConfirm({
-        close: () => {
-          isPending = false;
-          forceCleanup({ restoreFocus: !abortedWhilePending });
-        },
-        setError: (msg) => {
-          if (!abortedWhilePending && backdrop.isConnected) {
-            errorBox.appendChild(createAlert("danger", null, msg));
-          }
-        },
-        lockModalForReplay,
-      });
-    } catch (err) {
-      if (!abortedWhilePending && backdrop.isConnected) {
-        errorBox.appendChild(createAlert("danger", null, err?.message || "Thao tác thất bại."));
-      }
-    } finally {
-      isPending = false;
-      if (abortedWhilePending) {
-        forceCleanup({ restoreFocus: false });
-      } else if (backdrop.isConnected) {
-        setControlsDisabled(false);
-      }
+    if (e.target === backdrop && !isPending) {
+      requestClose({ force: false });
     }
   });
 
-  if (signal) {
-    signal.addEventListener("abort", () => {
-      if (isPending) {
-        abortedWhilePending = true;
-      } else {
-        forceCleanup({ restoreFocus: false });
+  if (confirmBtn && typeof onConfirm === "function") {
+    confirmBtn.addEventListener("click", async () => {
+      if (isPending || isClosed) return;
+      hideDiscardConfirm();
+      clear(errorBox);
+      isPending = true;
+      setControlsDisabled(true);
+      try {
+        await onConfirm({
+          close: () => {
+            isPending = false;
+            isDirty = false;
+            forceCleanup({ restoreFocus: !abortedWhilePending });
+          },
+          setError: (msg) => {
+            if (!abortedWhilePending && backdrop.isConnected) {
+              clear(errorBox);
+              errorBox.appendChild(createAlert("danger", null, msg));
+            }
+          },
+          lockModalForReplay,
+        });
+      } catch (err) {
+        if (!abortedWhilePending && backdrop.isConnected) {
+          clear(errorBox);
+          errorBox.appendChild(createAlert("danger", null, err?.message || "Thao tác chưa thành công. Bạn có thể thử lại hoặc bấm Đóng."));
+        }
+      } finally {
+        isPending = false;
+        if (abortedWhilePending) {
+          forceCleanup({ restoreFocus: false });
+        } else if (backdrop.isConnected) {
+          setControlsDisabled(false);
+        }
       }
-    }, { once: true });
+    });
+  }
+
+  if (signal) {
+    if (signal.aborted) {
+      return { close: () => {}, forceClose: () => {} };
+    }
+    signal.addEventListener(
+      "abort",
+      () => {
+        if (isPending) {
+          abortedWhilePending = true;
+        } else {
+          forceCleanup({ restoreFocus: false });
+        }
+      },
+      { once: true },
+    );
   }
 
   window.addEventListener("keydown", onKeyDown);
   document.body.appendChild(backdrop);
-  confirmBtn.focus();
-  return { close };
+  if (confirmBtn) {
+    confirmBtn.focus();
+  } else {
+    headerCloseBtn.focus();
+  }
+  return {
+    close,
+    forceClose: () => {
+      isPending = false;
+      forceCleanup({ restoreFocus: true });
+    },
+  };
+}
+
+/**
+ * Hộp thoại xem chi tiết chỉ đọc (có sẵn nút × Đóng, nút Đóng phía dưới, Esc, backdrop và focus return).
+ */
+export function createDetailModal({ title, bodyNode, closeLabel = "Đóng", signal = null, size = "lg" }) {
+  return createModal({
+    title,
+    bodyNode,
+    closeLabel,
+    showConfirm: false,
+    confirmUnsaved: false,
+    signal,
+    size,
+  });
 }
 
 /* ==================== R05: Persistent Handover Intent Store (Strict Durable Guard) ==================== */
@@ -321,7 +533,6 @@ export function prepareDurableHandoverIntent(scopeKey, newPayload) {
   const map = readDurableIntentMap({ throwOnReadError: true });
   const existing = map[scopeKey];
   if (isValidIntentRecord(existing)) {
-    // Replay: vẫn xác minh storage đang ghi/đọc bình thường trước khi gửi mạng, giữ nguyên key & payload gốc.
     existing.uncertain = true;
     map[scopeKey] = existing;
     writeDurableIntentMap(map);

@@ -41,6 +41,13 @@ def initialize():
 
 @contextmanager
 def get_db(*,write=False):
+    from app.v3.phase2.runtime import runtime_loader
+    loader = runtime_loader()
+    if loader is not None:
+        from app.v3.phase2.db_phase2 import get_phase2_db
+        with get_phase2_db(write=write, policy_loader=loader) as c:
+            yield c
+        return
     initialize()
     c=connect()
     try:

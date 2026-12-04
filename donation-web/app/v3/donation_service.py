@@ -26,18 +26,34 @@ FOOD_CATEGORIES = ('PACKAGED_FOOD', 'BEVERAGE')
 FUNCTIONAL_FLAGS = tuple(sorted(FUNCTIONAL_SAFETY_FIELDS))
 
 
+def _runtime_policy(conn):
+    from app.v3.phase2.runtime import runtime_loader
+    loader = runtime_loader()
+    if loader is None:
+        return None
+    from app.v3.phase2.db_phase2 import verify_phase2_active
+    return verify_phase2_active(conn, policy_loader=loader)['g5_policy']
+
+
 def _check_catalog_active(conn, lines) -> None:
+    policy = _runtime_policy(conn)
     # R1-01: the Python seed can differ from the DB; the DB flag decides.
     for line in lines:
         row = conn.execute('SELECT active FROM item_types WHERE id=?', (line.item_type_id,)).fetchone()
         if row is None or row['active'] != 1:
             raise ServiceError(422, f'Item type {line.item_type_id} is not active')
+        if policy is not None:
+            from app.v3.phase2.g5 import attribute_violations
+            violations = attribute_violations(line.item_type_id, line.subtype, line.attributes, supply=True, policy=policy)
+            if violations:
+                raise ServiceError(422, 'Vi phạm quy tắc Phase 2: ' + ', '.join(violations))
 
 
 def _hard_violations(conn, form_id: int) -> list[str]:
     """Hard rules re-read from the stored rows at submit: the catalog may have changed since the draft was saved."""
     today = datetime.now(VN_TZ).date()
     problems: list[str] = []
+    policy = _runtime_policy(conn)
     try:
         expiry_buffer = read_intake_expiry_days(conn)
     except (ValueError, TypeError):
@@ -62,6 +78,10 @@ def _hard_violations(conn, form_id: int) -> list[str]:
         attrs = json.loads(r['attributes_json'])
         try:
             validate_attributes(r['item_type_id'], r['subtype'], attrs, supply=True)
+            if policy is not None:
+                from app.v3.phase2.g5 import attribute_violations
+                violations = attribute_violations(r['item_type_id'], r['subtype'], attrs, supply=True, policy=policy)
+                if violations: raise ValueError(', '.join(violations))
         except ValueError as exc:
             problems.append(f'line {n}: {exc}')
             continue

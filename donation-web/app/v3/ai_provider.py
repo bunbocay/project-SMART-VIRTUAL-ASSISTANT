@@ -10,10 +10,17 @@ class UnavailableAI:
     provider = 'none'
     model = ''
 
+    def assess_request(self, form):
+        return Assessment(status='UNAVAILABLE', summary='AI provider not configured', flags=[])
+
     def assess_donation(self, form, image_paths):
         return Assessment(status='UNAVAILABLE', summary='AI provider not configured', flags=[])
 
 
 def get_donation_ai():
     from app.v3.ai_service import V3AIService  # local import: avoids an import cycle at module load
+    from app.v3.phase2.runtime import runtime_config
+    if runtime_config() is not None:
+        from app.v3.phase2.ai_gateway import Phase2AIService
+        return Phase2AIService()
     return V3AIService()

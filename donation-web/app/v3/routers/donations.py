@@ -13,6 +13,7 @@ from app.v3.ai_provider import get_donation_ai
 from app.v3.auth import require_role
 from app.v3.contracts import Assessment, DonationIn, DonationOut, ImageOut, LotOut, UserOut
 from app.v3.database import get_db
+from app.v3.phase2.runtime import runtime_loader
 from app.v3.g3_models import BlockIn, WithdrawIn
 from app.v3.service_errors import ServiceError, StaleSubmit
 
@@ -151,14 +152,14 @@ def submit(form_id: int, user: UserOut = Depends(D), ai=Depends(get_donation_ai)
 @router.get('/inventory', response_model=list[LotOut])
 def inventory(user: UserOut = Depends(A)):
     with get_db() as c:
-        return isvc.list_lots(c)
+        return isvc.list_lots(c, policy_loader=runtime_loader())
 
 
 @router.get('/inventory/{lot_id}', response_model=LotOut)
 def lot(lot_id: int, user: UserOut = Depends(A)):
     try:
         with get_db() as c:
-            return isvc.get_lot(c, lot_id)
+            return isvc.get_lot(c, lot_id, policy_loader=runtime_loader())
     except ServiceError as e:
         raise _fail(e)
 
@@ -167,7 +168,7 @@ def lot(lot_id: int, user: UserOut = Depends(A)):
 def withdraw(lot_id: int, payload: WithdrawIn, user: UserOut = Depends(A)):
     try:
         with get_db(write=True) as c:
-            return isvc.withdraw_lot(c, user.id, lot_id, payload.quantity, payload.reason)
+            return isvc.withdraw_lot(c, user.id, lot_id, payload.quantity, payload.reason, policy_loader=runtime_loader())
     except ServiceError as e:
         raise _fail(e)
 
@@ -176,6 +177,6 @@ def withdraw(lot_id: int, payload: WithdrawIn, user: UserOut = Depends(A)):
 def block(lot_id: int, payload: BlockIn, user: UserOut = Depends(A)):
     try:
         with get_db(write=True) as c:
-            return isvc.block_lot(c, user.id, lot_id, payload.reason)
+            return isvc.block_lot(c, user.id, lot_id, payload.reason, policy_loader=runtime_loader())
     except ServiceError as e:
         raise _fail(e)
