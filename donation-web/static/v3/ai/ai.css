@@ -25,15 +25,15 @@ textarea {
   resize: vertical;
   min-height: 96px;
 }
-button {
+button:not(.btn) {
   cursor: pointer;
-  background: #17627a;
+  background: var(--brand);
   color: #fff;
-  border-color: #17627a;
+  border-color: var(--brand);
   font-weight: 600;
 }
-button:hover {
-  background: #114d60;
+button:not(.btn):hover {
+  background: var(--brand-hover);
 }
 button:disabled {
   opacity: 0.65;

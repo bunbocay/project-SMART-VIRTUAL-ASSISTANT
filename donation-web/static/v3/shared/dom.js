@@ -185,7 +185,7 @@ export function createModal({
     confirmBtn,
   );
 
-  const dialogClasses = size === "lg" ? "modal-dialog modal-dialog-lg" : "modal-dialog";
+  const dialogClasses = size === "xl" ? "modal-dialog modal-dialog-xl" : size === "lg" ? "modal-dialog modal-dialog-lg" : "modal-dialog";
   const dialog = el(
     "div",
     { className: dialogClasses, role: "dialog", "aria-modal": "true", "aria-label": title },
@@ -436,13 +436,14 @@ export function createModal({
 /**
  * Hộp thoại xem chi tiết chỉ đọc (có sẵn nút × Đóng, nút Đóng phía dưới, Esc, backdrop và focus return).
  */
-export function createDetailModal({ title, bodyNode, closeLabel = "Đóng", signal = null, size = "lg" }) {
+export function createDetailModal({ title, bodyNode, closeLabel = "Đóng", signal = null, size = "lg", onClose = null }) {
   return createModal({
     title,
     bodyNode,
     closeLabel,
     showConfirm: false,
     confirmUnsaved: false,
+    onClose,
     signal,
     size,
   });

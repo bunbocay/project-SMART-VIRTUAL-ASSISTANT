@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ 3/4 Hộp bánh quy đóng gói">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <ellipse cx="136" cy="212" rx="88" ry="9" fill="#EFE7DA" opacity="0.72"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <!-- 3/4 Left side face -->
+        <polygon points="56,82 90,62 90,184 56,166" fill="#F5EFE6" stroke="#231B16" stroke-width="2.1"/>
+        <!-- Top face with sealed tuck seam -->
+        <polygon points="56,82 90,62 208,62 176,82" fill="#FFF7E6" stroke="#231B16" stroke-width="2"/>
+        <line x1="74" y1="72" x2="192" y2="72" stroke="#6E5E52" stroke-width="1.2" stroke-dasharray="4 2"/>
+        <!-- Front face -->
+        <rect x="90" y="82" width="118" height="102" rx="4" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+        <!-- Detailed overlapping scalloped biscuits graphic -->
+        <rect x="108" y="100" width="56" height="44" rx="8" fill="#FFF7E6" stroke="#77512F" stroke-width="1.8"/>
+        <rect x="134" y="114" width="56" height="44" rx="8" fill="#FDE6B3" stroke="#77512F" stroke-width="1.9"/>
+        <circle cx="148" cy="128" r="2" fill="#77512F"/><circle cx="162" cy="128" r="2" fill="#77512F"/><circle cx="176" cy="128" r="2" fill="#77512F"/>
+        <circle cx="148" cy="144" r="2" fill="#77512F"/><circle cx="162" cy="144" r="2" fill="#77512F"/><circle cx="176" cy="144" r="2" fill="#77512F"/>
+        <polyline points="194,72 207.5,56 224.0,56" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="194" cy="72" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="45.0" width="114.0" height="22" rx="11" fill="#EBF7F0" stroke="#B3DEC6" stroke-width="1.15"/><text x="281.0" y="59.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#1F6B46">Nguyên hộp/gói *</text><polyline points="202,128 211.9,120 224.0,120" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="202" cy="128" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="109.0" width="96.0" height="22" rx="11" fill="#FFF7E6" stroke="#E5C17B" stroke-width="1.15"/><text x="272.0" y="123.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#231B16">100 / 200 g *</text><polyline points="202,174 211.9,184 224.0,184" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="202" cy="174" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="173.0" width="96.0" height="22" rx="11" fill="#FBECEB" stroke="#E8BCB8" stroke-width="1.15"/><text x="272.0" y="187.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#9E302A">Hạn sử dụng *</text>
+  </g>
+</svg>

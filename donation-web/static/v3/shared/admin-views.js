@@ -25,6 +25,8 @@ import {
   formatApiErrorVi,
   formatAttributesVi,
   tAlgorithm,
+  tAssessmentFlag,
+  tAssessmentSummary,
   tCondition,
   tItem,
   tItemWithSubtype,
@@ -44,6 +46,31 @@ import {
   renderLotFiveStateBadges,
   renderPhase2ErrorCard,
 } from "./phase2-views.js";
+import {
+  parseValidAlpha,
+  renderAlgorithmExplainerTab,
+  renderAllocationStatusBanner,
+  renderCompareVisualWorkspace,
+  renderRunDetailTabs,
+} from "./allocation-viz.js";
+import { renderInventoryFiveStateChart } from "./analytics-charts.js";
+
+function renderAssessmentText(box, assessment) {
+  const summary = tAssessmentSummary(assessment.summary);
+  const flags = Array.isArray(assessment.flags) ? assessment.flags : [];
+  const localized = flags.map(tAssessmentFlag).filter(Boolean);
+  const unknown = flags.filter((flag) => !tAssessmentFlag(flag));
+  box.appendChild(el("div", { className: "inline-row" },
+    renderStatusBadge("ai_assessment", assessment.status),
+    el("span", {}, summary || "Có nội dung đánh giá gốc cần xem xét.")));
+  if (localized.length) box.appendChild(el("div", { className: "small", style: "color:var(--warning);font-weight:700;" }, `Lưu ý: ${localized.join("; ")}`));
+  if (!summary || unknown.length) {
+    const disclosure = el("details", { className: "small" }, el("summary", {}, "Xem nội dung đánh giá gốc chưa có bản dịch"));
+    if (!summary) disclosure.appendChild(el("p", {}, String(assessment.summary || "")));
+    for (const flag of unknown) disclosure.appendChild(el("div", {}, String(flag)));
+    box.appendChild(disclosure);
+  }
+}
 
 function pageHeader(title, subtitle, actions = []) {
   return el(
@@ -61,61 +88,168 @@ function decisionLabelVi(decision) {
   return decision;
 }
 
-/* ==================== 1. ADMIN DASHBOARD ==================== */
+/* ==================== 1. ADMIN DASHBOARD (4 vùng độc lập — không giả số 0 khi lỗi) ==================== */
+function createIndependentKpiRegion({ label, fetchFn, formatSuccess, signal }) {
+  const card = el("article", { className: "card kpi-card kpi-region-card" });
+
+  async function load() {
+    clear(card);
+    card.appendChild(el("div", { className: "kpi-label" }, label));
+    card.appendChild(el("p", { className: "small muted", role: "status", style: "margin:0" }, "Đang tải dữ liệu..."));
+    try {
+      const data = await fetchFn({ signal });
+      const { value, note } = formatSuccess(data);
+      clear(card);
+      card.appendChild(el("div", { className: "kpi-label" }, label));
+      card.appendChild(el("div", { className: "kpi-value tabular-nums" }, formatNumberVN(value)));
+      card.appendChild(el("div", { className: "kpi-note" }, note));
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "ABORTED") return;
+      clear(card);
+      card.appendChild(el("div", { className: "kpi-label" }, label));
+      card.appendChild(el("div", { className: "small field-error", role: "alert" }, formatApiErrorVi(err, "Không tải được chỉ số này.")));
+      card.appendChild(el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: load }, "Thử lại"));
+    }
+  }
+
+  load();
+  return card;
+}
+
 function renderAdminDashboard({ signal }) {
-  const kpiHost = el("div", { className: "grid-4" });
-  const reconHost = el("section", { className: "card stack" }, el("h2", {}, "Trạng thái đối soát dữ liệu"), el("p", { className: "muted", role: "status" }, "Đang kiểm tra..."));
+  const kpiSupply = el("article", { className: "card kpi-card kpi-region-card" });
+  const kpiDemand = el("article", { className: "card kpi-card kpi-region-card" });
 
-  Promise.all([
-    api.getSnapshot({ signal }),
-    api.listAdminDonationReviews({ signal }),
-    api.listAdminRequestReviews({ signal }),
-    api.getReconciliation({ signal }),
-  ])
-    .then(([snap, donorReviews, reqReviews, recon]) => {
-      const items = Array.isArray(snap?.items) ? snap.items : [];
-      const requests = Array.isArray(snap?.requests) ? snap.requests : [];
-      const dCount = Array.isArray(donorReviews) ? donorReviews.length : 0;
-      const rCount = Array.isArray(reqReviews) ? reqReviews.length : 0;
+  let snapSeq = 0;
+  async function loadSnapshotPair() {
+    const seq = ++snapSeq;
+    for (const [card, lbl] of [
+      [kpiSupply, "Lô nguồn cung khả dụng"],
+      [kpiDemand, "Dòng nhu cầu trong hàng chờ"],
+    ]) {
+      clear(card);
+      card.appendChild(el("div", { className: "kpi-label" }, lbl));
+      card.appendChild(el("p", { className: "small muted", role: "status", style: "margin:0" }, "Đang tải dữ liệu..."));
+    }
+    try {
+      const snap = await api.getSnapshot({ signal });
+      if (seq !== snapSeq) return;
+      const asOfNote = `Chụp lúc ${formatDateTimeVN(snap?.as_of)}`;
+      const itemsCount = Array.isArray(snap?.items) ? snap.items.length : 0;
+      const reqsCount = Array.isArray(snap?.requests) ? snap.requests.length : 0;
 
-      clear(kpiHost);
-      [
-        ["Lô nguồn cung khả dụng", items.length, `Chụp lúc ${formatDateTimeVN(snap?.as_of)}`],
-        ["Dòng nhu cầu trong hàng chờ", requests.length, "Các nhu cầu đã duyệt còn thiếu"],
-        ["Phiếu quyên góp chờ duyệt", dCount, "Cần kiểm tra trước khi tạo lô kho"],
-        ["Yêu cầu ngoại lệ chờ xem", rCount, "Các yêu cầu cần quản trị viên xét duyệt"],
-      ].forEach(([label, val, note]) => {
-        kpiHost.appendChild(
-          el(
-            "article",
-            { className: "card kpi-card" },
-            el("div", { className: "kpi-label" }, label),
-            el("div", { className: "kpi-value tabular-nums" }, formatNumberVN(val)),
-            el("div", { className: "kpi-note" }, note),
-          ),
-        );
-      });
+      clear(kpiSupply);
+      kpiSupply.appendChild(el("div", { className: "kpi-label" }, "Lô nguồn cung khả dụng"));
+      kpiSupply.appendChild(el("div", { className: "kpi-value tabular-nums" }, formatNumberVN(itemsCount)));
+      kpiSupply.appendChild(el("div", { className: "kpi-note" }, asOfNote));
 
+      clear(kpiDemand);
+      kpiDemand.appendChild(el("div", { className: "kpi-label" }, "Dòng nhu cầu trong hàng chờ"));
+      kpiDemand.appendChild(el("div", { className: "kpi-value tabular-nums" }, formatNumberVN(reqsCount)));
+      kpiDemand.appendChild(el("div", { className: "kpi-note meta-lines" }, el("span", {}, asOfNote), el("span", {}, "Các nhu cầu đã duyệt còn thiếu")));
+    } catch (err) {
+      if (seq !== snapSeq || (err instanceof ApiError && err.code === "ABORTED")) return;
+      const errMsg = formatApiErrorVi(err, "Không tải được ảnh chụp kho & hàng chờ.");
+      for (const [card, lbl] of [
+        [kpiSupply, "Lô nguồn cung khả dụng"],
+        [kpiDemand, "Dòng nhu cầu trong hàng chờ"],
+      ]) {
+        clear(card);
+        card.appendChild(el("div", { className: "kpi-label" }, lbl));
+        card.appendChild(el("div", { className: "small field-error", role: "alert" }, errMsg));
+        card.appendChild(el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: loadSnapshotPair }, "Thử lại"));
+      }
+    }
+  }
+  loadSnapshotPair();
+
+  const kpiDonorRev = createIndependentKpiRegion({
+    label: "Phiếu quyên góp chờ duyệt",
+    fetchFn: (opts) => api.listAdminDonationReviews(opts),
+    formatSuccess: (list) => ({
+      value: Array.isArray(list) ? list.length : 0,
+      note: "Cần kiểm đếm & duyệt trước khi tạo lô kho",
+    }),
+    signal,
+  });
+
+  const kpiReqRev = createIndependentKpiRegion({
+    label: "Yêu cầu ngoại lệ chờ xem",
+    fetchFn: (opts) => api.listAdminRequestReviews(opts),
+    formatSuccess: (list) => ({
+      value: Array.isArray(list) ? list.length : 0,
+      note: "Các yêu cầu cần quản trị viên xét duyệt",
+    }),
+    signal,
+  });
+
+  const kpiHost = el("div", { className: "grid-4" }, kpiSupply, kpiDemand, kpiDonorRev, kpiReqRev);
+  const reconHost = el("section", { className: "card stack" });
+
+  async function loadRecon() {
+    clear(reconHost);
+    reconHost.appendChild(
+      el(
+        "div",
+        { className: "inline-between" },
+        el("h2", { style: "margin:0" }, "Trạng thái đối soát dữ liệu"),
+        el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: loadRecon }, "Kiểm tra lại"),
+      ),
+    );
+    reconHost.appendChild(el("p", { className: "muted", role: "status", style: "margin:0" }, "Đang kiểm tra toàn vẹn dữ liệu..."));
+    try {
+      const recon = await api.getReconciliation({ signal });
       clear(reconHost);
-      reconHost.appendChild(el("h2", {}, "Trạng thái đối soát dữ liệu"));
+      reconHost.appendChild(
+        el(
+          "div",
+          { className: "inline-between" },
+          el("h2", { style: "margin:0" }, "Trạng thái đối soát dữ liệu"),
+          el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: loadRecon }, "Kiểm tra lại"),
+        ),
+      );
       const issues = Array.isArray(recon?.issues) ? recon.issues : [];
       reconHost.appendChild(
         createAlert(
           recon?.ok ? "success" : "warning",
           recon?.ok
-            ? `Hệ thống toàn vẹn (Cơ sở dữ liệu phiên bản ${recon?.schema_version ?? 3} · 0 sai lệch)`
-            : `Phát hiện ${issues.length} cảnh báo đối soát (Phiên bản ${recon?.schema_version ?? 3})`,
+            ? `Hệ thống toàn vẹn (Cơ sở dữ liệu phiên bản ${recon?.schema_version ?? 4} · 0 sai lệch)`
+            : `Phát hiện ${issues.length} cảnh báo đối soát (Phiên bản ${recon?.schema_version ?? 4})`,
           recon?.ok
             ? "Số dư lô kho, nhu cầu, cam kết trao nhận và sổ cái điểm yêu cầu vật phẩm đang khớp hoàn toàn."
-            : issues.join(" | "),
+            : "Vui lòng rà soát chi tiết cảnh báo thật từ máy chủ bên dưới.",
         ),
       );
-    })
-    .catch((err) => {
+      if (issues.length > 0) {
+        reconHost.appendChild(
+          el(
+            "details",
+            { className: "catalog-table-details", open: true },
+            el("summary", {}, `Chi tiết ${issues.length} cảnh báo đối soát`),
+            el(
+              "ul",
+              { className: "small", style: "margin: 8px 0 0; padding-left: 20px;" },
+              issues.map((iss) => el("li", {}, iss)),
+            ),
+          ),
+        );
+      }
+    } catch (err) {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(reconHost);
-      reconHost.appendChild(createAlert("danger", "Không tải được tổng quan vận hành", formatApiErrorVi(err)));
-    });
+      reconHost.appendChild(
+        el(
+          "div",
+          { className: "inline-between" },
+          el("h2", { style: "margin:0" }, "Trạng thái đối soát dữ liệu"),
+          el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: loadRecon }, "Thử lại"),
+        ),
+      );
+      reconHost.appendChild(createAlert("danger", "Không tải được trạng thái đối soát", formatApiErrorVi(err)));
+    }
+  }
+
+  loadRecon();
 
   return el(
     "div",
@@ -142,7 +276,7 @@ function createAdminDonationSearchSection({ signal, onSelectFormId }) {
   const qInput = el("input", {
     type: "search",
     className: "input input-sm",
-    placeholder: "Mã phiếu (VD: 10), tên hiển thị hoặc username...",
+    placeholder: "Nhập mã phiếu hoặc tên người quyên góp...",
     "aria-label": "Tìm phiếu quyên góp theo mã hoặc người quyên góp",
   });
   const donorIdInput = el("input", {
@@ -266,7 +400,7 @@ function createAdminDonationSearchSection({ signal, onSelectFormId }) {
     } catch (err) {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       clear(resultHost);
-      resultHost.appendChild(renderPhase2ErrorCard(err, { featureName: "tìm kiếm phiếu quyên góp (G3-02)", onRetry: runSearch }));
+      resultHost.appendChild(renderPhase2ErrorCard(err, { featureName: "tìm kiếm phiếu quyên góp", onRetry: runSearch }));
     }
   }
 
@@ -287,8 +421,8 @@ function createAdminDonationSearchSection({ signal, onSelectFormId }) {
       el("div", { className: "field" }, el("label", { className: "field-label small" }, "ID người quyên góp"), donorIdInput),
       el("div", { className: "field" }, el("label", { className: "field-label small" }, "Loại vật phẩm"), itemSelect),
       el("div", { className: "field" }, el("label", { className: "field-label small" }, "Trạng thái"), statusSelect),
-      el("div", { className: "field" }, el("label", { className: "field-label small" }, "Từ ngày (UTC)"), fromInput),
-      el("div", { className: "field" }, el("label", { className: "field-label small" }, "Đến ngày (UTC)"), toInput),
+      el("div", { className: "field" }, el("label", { className: "field-label small" }, "Từ ngày"), fromInput),
+      el("div", { className: "field" }, el("label", { className: "field-label small" }, "Đến ngày"), toInput),
     ),
     el("div", { className: "inline-row" }, searchBtn, resetBtn),
   );
@@ -307,7 +441,7 @@ function createAdminDonationSearchSection({ signal, onSelectFormId }) {
   return el(
     "section",
     { className: "card stack" },
-    el("h2", { style: "margin:0" }, "Tìm kiếm & lọc phiếu quyên góp (G3-02)"),
+    el("h2", { style: "margin:0" }, "Tìm kiếm & lọc phiếu quyên góp"),
     el("p", { className: "small muted", style: "margin:0" }, "Tra cứu nhanh phiếu cũ theo mã số, tên hiển thị, loại vật phẩm, trạng thái hoặc thời gian tạo."),
     formEl,
     resultHost,
@@ -315,16 +449,27 @@ function createAdminDonationSearchSection({ signal, onSelectFormId }) {
 }
 
 /* ==================== G3-03: ADMIN INTAKE COUNT PANEL BEFORE APPROVAL ==================== */
-function createAdminIntakeCountPanel({ form, isReviewable, signal, onIntakeLoaded = null }) {
+function createAdminIntakeCountPanel({
+  form,
+  isReviewable,
+  signal,
+  onIntakeLoading = null,
+  onIntakeLoaded = null,
+  onIntakeError = null,
+}) {
   const host = el("div", { className: "sub-card stack" });
   const feedbackBox = el("div", { className: "stack" });
+  let intakeSeq = 0;
 
   async function loadIntake() {
+    const seq = ++intakeSeq;
+    if (typeof onIntakeLoading === "function") onIntakeLoading();
     clear(host);
-    host.appendChild(el("strong", {}, "Kiểm đếm thực tế theo từng dòng trước khi duyệt (G3-03)"));
+    host.appendChild(el("strong", {}, "Kiểm đếm thực tế theo từng dòng trước khi duyệt"));
     host.appendChild(el("p", { className: "small muted", role: "status", style: "margin:0" }, "Đang tải dữ liệu kiểm đếm..."));
     try {
       const intake = await api.getAdminDonationIntake(form.id, { signal });
+      if (seq !== intakeSeq) return;
       if (typeof onIntakeLoaded === "function") onIntakeLoaded(intake);
       clear(host);
       host.appendChild(
@@ -363,7 +508,7 @@ function createAdminIntakeCountPanel({ form, isReviewable, signal, onIntakeLoade
                 "div",
                 { className: "small" },
                 el("div", {}, el("span", { className: "badge badge-success" }, `Đã ghi nhận: ${formatOwnerIntakeCount(countedVal)}`)),
-                el("div", { className: "muted", style: "margin-top:4px;" }, `Tiếp nhận: ${formatDateTimeVN(il.count.received_at)} · Ghi sổ: ${formatDateTimeVN(il.count.recorded_at)}`),
+                el("div", { className: "muted meta-lines", style: "margin-top:4px;" }, el("span", {}, `Tiếp nhận: ${formatDateTimeVN(il.count.received_at)}`), el("span", {}, `Ghi sổ: ${formatDateTimeVN(il.count.recorded_at)}`)),
                 il.count.note ? el("div", { className: "muted" }, `Ghi chú nội bộ: ${il.count.note}`) : null,
                 el("div", { className: "muted" }, "Bản ghi kiểm đếm bất biến (nếu đếm nhầm trước duyệt, chọn Yêu cầu bổ sung để tạo phiên bản mới)."),
               ),
@@ -389,7 +534,7 @@ function createAdminIntakeCountPanel({ form, isReviewable, signal, onIntakeLoade
               type: "text",
               className: "input input-sm",
               maxlength: "500",
-              placeholder: "Ghi chú kiểm đếm nội bộ (ẩn với Donor)...",
+              placeholder: "Ghi chú kiểm đếm nội bộ...",
               style: "flex: 1 1 180px;",
               "aria-label": `Ghi chú kiểm đếm dòng ${il.donation_line_id}`,
             });
@@ -407,7 +552,7 @@ function createAdminIntakeCountPanel({ form, isReviewable, signal, onIntakeLoade
                   fieldName: "Số lượng thực kiểm",
                 });
               } catch (valErr) {
-                feedbackBox.appendChild(createAlert("danger", "Số lượng kiểm đếm chưa hợp lệ (422)", valErr.message));
+                feedbackBox.appendChild(createAlert("danger", "Số lượng kiểm đếm chưa hợp lệ", valErr.message));
                 return;
               }
               const receivedAtUtc = toUtcIsoZ(receivedInput.value);
@@ -449,11 +594,11 @@ function createAdminIntakeCountPanel({ form, isReviewable, signal, onIntakeLoade
                 const st = Number(err?.status ?? 0);
                 if (st === 409) {
                   feedbackBox.appendChild(
-                    createAlert("warning", "Xung đột kiểm đếm hoặc lệch phiên bản (409)", formatApiErrorVi(err)),
+                    createAlert("warning", "Xung đột kiểm đếm hoặc lệch phiên bản", formatApiErrorVi(err)),
                   );
                 } else if (st === 422) {
                   feedbackBox.appendChild(
-                    createAlert("danger", "Dữ liệu kiểm đếm không hợp lệ (422)", formatApiErrorVi(err)),
+                    createAlert("danger", "Dữ liệu kiểm đếm không hợp lệ", formatApiErrorVi(err)),
                   );
                 } else {
                   feedbackBox.appendChild(renderPhase2ErrorCard(err, { featureName: "ghi nhận kiểm đếm" }));
@@ -469,7 +614,7 @@ function createAdminIntakeCountPanel({ form, isReviewable, signal, onIntakeLoade
                 "div",
                 { className: "intake-inline-form" },
                 el("div", { className: "field" }, el("label", { className: "small" }, `Thực kiểm (0..${il.declared_quantity})`), qtyInput),
-                el("div", { className: "field" }, el("label", { className: "small" }, "Nhận lúc (chuyển UTC Z)"), receivedInput),
+                el("div", { className: "field" }, el("label", { className: "small" }, "Thời điểm tiếp nhận"), receivedInput),
                 el("div", { className: "field", style: "flex:1 1 180px;" }, el("label", { className: "small" }, "Ghi chú nội bộ"), noteInput),
                 submitCountBtn,
               ),
@@ -509,9 +654,10 @@ function createAdminIntakeCountPanel({ form, isReviewable, signal, onIntakeLoade
         ),
       );
     } catch (err) {
-      if (err instanceof ApiError && err.code === "ABORTED") return;
+      if (seq !== intakeSeq || (err instanceof ApiError && err.code === "ABORTED")) return;
+      if (typeof onIntakeError === "function") onIntakeError(err);
       clear(host);
-      host.appendChild(el("strong", {}, "Kiểm đếm thực tế theo từng dòng (G3-03)"));
+      host.appendChild(el("strong", {}, "Kiểm đếm thực tế theo từng dòng"));
       host.appendChild(renderPhase2ErrorCard(err, { featureName: "kiểm đếm đầu vào", onRetry: loadIntake }));
     }
   }
@@ -520,7 +666,84 @@ function createAdminIntakeCountPanel({ form, isReviewable, signal, onIntakeLoade
   return host;
 }
 
-/* ==================== 2. ADMIN DONOR REVIEWS (G6 + G3) ==================== */
+/* ==================== 2. ADMIN DONOR REVIEWS (G6 + G3 · P1-05 Fail-Closed Count Gate) ==================== */
+function detectRuntimeMode(healthRes) {
+  if (!healthRes || typeof healthRes !== "object") return "unknown";
+  const ver = Number(healthRes.schema_version);
+  if (ver >= 4 || healthRes.stage === "phase2-candidate") return "v4";
+  if (ver === 3) return "v3";
+  return "unknown";
+}
+
+function validateIntakeSnapshotForForm(form, intake) {
+  if (!intake || typeof intake !== "object") {
+    return { ok: false, reason: "Không đọc được dữ liệu kiểm đếm từ máy chủ.", countedByLine: new Map(), missingCount: 0 };
+  }
+  if (Number(intake.donation_id) !== Number(form.id) || Number(intake.revision) !== Number(form.revision)) {
+    return {
+      ok: false,
+      reason: `Phiên bản kiểm đếm (${intake.revision ?? "?"}) không khớp phiên bản phiếu hiện tại (${form.revision}). Vui lòng tải lại.`,
+      countedByLine: new Map(),
+      missingCount: 0,
+    };
+  }
+  const formLines = Array.isArray(form.lines) ? form.lines : [];
+  const intakeLines = Array.isArray(intake.lines) ? intake.lines : [];
+  if (formLines.length === 0 || intakeLines.length === 0) {
+    return { ok: false, reason: "Dữ liệu kiểm đếm của phiếu đang rỗng.", countedByLine: new Map(), missingCount: formLines.length };
+  }
+
+  const expectedById = new Map(formLines.map((l) => [Number(l.id), l]));
+  const seenIds = new Set();
+  const countedByLine = new Map();
+  let missingCount = 0;
+
+  for (const il of intakeLines) {
+    const lid = Number(il?.donation_line_id);
+    if (!expectedById.has(lid)) {
+      return { ok: false, reason: `Dữ liệu kiểm đếm chứa dòng không khớp (#${il?.donation_line_id}).`, countedByLine: new Map(), missingCount: 0 };
+    }
+    if (seenIds.has(lid)) {
+      return { ok: false, reason: `Dữ liệu kiểm đếm bị trùng dòng #${lid}.`, countedByLine: new Map(), missingCount: 0 };
+    }
+    seenIds.add(lid);
+
+    if (il.count === null || il.count === undefined) {
+      missingCount += 1;
+      continue;
+    }
+    if (typeof il.count !== "object") {
+      return { ok: false, reason: `Bản ghi kiểm đếm dòng #${lid} không hợp lệ.`, countedByLine: new Map(), missingCount: 0 };
+    }
+    const cQty = il.count.counted_quantity;
+    const srcLine = expectedById.get(lid);
+    if (typeof cQty !== "number" || !Number.isInteger(cQty) || cQty < 0 || cQty > Number(srcLine.quantity)) {
+      return { ok: false, reason: `Số lượng kiểm đếm dòng #${lid} nằm ngoài giới hạn 0..${srcLine.quantity}.`, countedByLine: new Map(), missingCount: 0 };
+    }
+    countedByLine.set(lid, cQty);
+  }
+
+  if (seenIds.size !== expectedById.size) {
+    return {
+      ok: false,
+      reason: `Thiếu bản ghi kiểm đếm cho ${expectedById.size - seenIds.size} dòng vật phẩm của phiếu hiện tại.`,
+      countedByLine,
+      missingCount: expectedById.size - seenIds.size + missingCount,
+    };
+  }
+
+  if (missingCount > 0) {
+    return {
+      ok: false,
+      reason: `Chưa thể phê duyệt: Còn ${missingCount} dòng vật phẩm chưa được lưu kiểm đếm thực tế. Vui lòng hoàn tất kiểm đếm ở bảng trên trước khi bấm Duyệt.`,
+      countedByLine,
+      missingCount,
+    };
+  }
+
+  return { ok: true, reason: "", countedByLine, missingCount: 0 };
+}
+
 function renderAdminDonationsReview({ signal }) {
   const bannerBox = el("div", { className: "stack" });
   const listHost = el("div", { className: "stack" }, el("p", { className: "muted", role: "status" }, "Đang tải danh sách phiếu chờ duyệt..."));
@@ -538,7 +761,14 @@ function renderAdminDonationsReview({ signal }) {
     listHost.appendChild(el("p", { className: "muted", role: "status" }, "Đang tải danh sách phiếu chờ duyệt..."));
 
     try {
-      const forms = await api.listAdminDonationReviews({ signal });
+      const [forms, healthRes] = await Promise.all([
+        api.listAdminDonationReviews({ signal }),
+        api.health({ signal }).catch(() => null),
+      ]);
+      const runtimeMode = detectRuntimeMode(healthRes);
+      const isV3Legacy = runtimeMode === "v3";
+      const isUnknownRuntime = runtimeMode === "unknown";
+
       clear(listHost);
       const list = Array.isArray(forms) ? forms : [];
       if (list.length === 0) {
@@ -570,49 +800,63 @@ function renderAdminDonationsReview({ signal }) {
               return;
             }
             clear(assessmentBox);
-            assessmentBox.appendChild(
-              el(
-                "div",
-                { className: "inline-row" },
-                renderStatusBadge("ai_assessment", a.status),
-                el("span", {}, a.summary),
-              ),
-            );
-            if (Array.isArray(a.flags) && a.flags.length > 0) {
-              assessmentBox.appendChild(
-                el("div", { className: "small", style: "margin-top: 4px; color: var(--warning); font-weight: 700;" }, `Lưu ý cần kiểm tra: ${a.flags.join(", ")}`),
-              );
-            }
+            renderAssessmentText(assessmentBox, a);
           })
           .catch((err) => {
             if (err instanceof ApiError && err.code === "ABORTED") return;
             assessmentBox.textContent = `Không tải được đánh giá tự động: ${formatApiErrorVi(err)}`;
           });
 
+        const countGateState = {
+          status: isV3Legacy ? "v3_bypass" : isUnknownRuntime ? "unknown" : "loading",
+          reason: isUnknownRuntime
+            ? "Chưa xác định được phiên bản máy chủ (V3/V4); tạm khóa nút Phê duyệt để đảm bảo an toàn kiểm đếm."
+            : "Đang tải dữ liệu kiểm đếm thực tế trước khi mở khóa Phê duyệt...",
+          countedByLine: new Map(),
+        };
+
         const lineLotGroups = new Map();
         const lineRows = (form.lines || []).map((line) => {
           const lotsContainer = el("div", { className: "stack" });
+          const limitHint = el("div", { className: "small muted" }, "");
           const rowsList = [];
-          lineLotGroups.set(line.id, { line, rowsList });
+          const groupState = {
+            line,
+            rowsList,
+            limitHint,
+            maxAllowed: line.quantity,
+            countedKnown: false,
+            slicesEdited: false,
+            addBtn: null,
+          };
+          lineLotGroups.set(line.id, groupState);
 
-          function addLotSlice(defaultQty) {
+          function addLotSlice(defaultQty, { fromUser = false } = {}) {
+            if (fromUser) groupState.slicesEdited = true;
             const qtyInput = el("input", {
               type: "number",
               className: "input input-sm",
               min: "0",
-              max: String(line.quantity),
+              max: String(groupState.maxAllowed),
               value: String(defaultQty),
               style: "width: 100px;",
               "aria-label": `Số lượng lô vật phẩm số ${line.line_order}`,
-              disabled: !isReviewable || line.condition === "UNUSABLE",
+              disabled: !isReviewable || line.condition === "UNUSABLE" || (groupState.countedKnown && groupState.maxAllowed === 0),
             });
+            const entry = { qtyInput, userEdited: false };
+            qtyInput.addEventListener("input", () => {
+              entry.userEdited = true;
+            });
+            qtyInput.addEventListener("change", () => {
+              entry.userEdited = true;
+            });
+
             const row = el(
               "div",
               { className: "inline-row" },
               qtyInput,
               el("span", { className: "small muted" }, `${tCondition(line.condition)} (giữ nguyên tình trạng gốc)`),
             );
-            const entry = { qtyInput };
             if (isReviewable && rowsList.length > 0) {
               const delBtn = el(
                 "button",
@@ -620,6 +864,7 @@ function renderAdminDonationsReview({ signal }) {
                   type: "button",
                   className: "btn btn-secondary btn-sm",
                   onClick: () => {
+                    groupState.slicesEdited = true;
                     const idx = rowsList.indexOf(entry);
                     if (idx >= 0) rowsList.splice(idx, 1);
                     row.remove();
@@ -635,20 +880,21 @@ function renderAdminDonationsReview({ signal }) {
 
           addLotSlice(line.condition === "UNUSABLE" ? 0 : line.quantity);
           if (isReviewable && line.condition !== "UNUSABLE") {
-            lotsContainer.appendChild(
-              el(
-                "button",
-                {
-                  type: "button",
-                  className: "btn btn-secondary btn-sm",
-                  onClick: () => addLotSlice(0),
-                },
-                "+ Tách thêm lô",
-              ),
+            const addBtn = el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                onClick: () => addLotSlice(0, { fromUser: true }),
+              },
+              "+ Tách thêm lô",
             );
+            groupState.addBtn = addBtn;
+            lotsContainer.appendChild(addBtn);
           }
+          lotsContainer.appendChild(limitHint);
 
-          const imgCell = el("td", {}, el("div", { className: "small muted" }, `${(line.image_ids || []).length} ảnh · Phiên bản ${form.revision}`));
+          const imgCell = el("td", {}, el("div", { className: "small muted meta-lines" }, el("span", {}, `${(line.image_ids || []).length} ảnh`), el("span", {}, `Phiên bản ${form.revision}`)));
           for (const imgId of line.image_ids || []) {
             const previewSlot = el("div", { style: "margin-top: 6px;" });
             const viewBtn = el(
@@ -687,8 +933,8 @@ function renderAdminDonationsReview({ signal }) {
             {},
             el("td", {}, `Mục ${line.line_order}`),
             el("td", {}, el("strong", {}, tItemWithSubtype(line.item_type_id, line.subtype))),
-            el("td", { className: "small" }, `${attrsText}${line.expiry_date ? ` · Hạn dùng: ${line.expiry_date}` : ""}`),
-            el("td", {}, `${formatNumberVN(line.quantity)} · ${tCondition(line.condition)}`),
+            el("td", { className: "small" }, el("div", { className: "meta-lines" }, el("span", {}, attrsText), line.expiry_date ? el("span", {}, `Hạn dùng: ${line.expiry_date}`) : null)),
+            el("td", {}, el("div", { className: "meta-lines" }, el("strong", { className: "tabular-nums" }, formatNumberVN(line.quantity)), el("span", { className: "small muted" }, tCondition(line.condition)))),
             el("td", {}, lotsContainer),
             imgCell,
           );
@@ -701,6 +947,81 @@ function renderAdminDonationsReview({ signal }) {
           style: "flex: 1 1 320px;",
         });
 
+        const approveBtn = el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-primary",
+            disabled: !isV3Legacy,
+            onClick: () => handleDecision("APPROVED"),
+          },
+          "Duyệt & Tạo lô kho",
+        );
+        const countGateHint = el("div", { className: "small", role: "status" });
+
+        function syncApproveGateUI() {
+          if (!isReviewable) return;
+          clear(countGateHint);
+          if (countGateState.status === "v3_bypass") {
+            approveBtn.disabled = false;
+            return;
+          }
+          if (countGateState.status === "ready") {
+            approveBtn.disabled = false;
+            countGateHint.appendChild(
+              el("p", { className: "small", style: "margin:0; color: var(--success); font-weight: 700;" }, "Đã kiểm đếm đủ tất cả các dòng — giới hạn phân lô đã khóa theo số lượng thực kiểm."),
+            );
+            return;
+          }
+          approveBtn.disabled = true;
+          const tone = countGateState.status === "error" ? "danger" : countGateState.status === "loading" ? "info" : "warning";
+          countGateHint.appendChild(createAlert(tone, null, countGateState.reason));
+        }
+
+        function applyCountLimitsToSlices(countedByLine) {
+          let totalUsableCounted = 0;
+          for (const [lid, grp] of lineLotGroups.entries()) {
+            const counted = countedByLine.get(Number(lid));
+            if (counted === undefined) continue;
+            grp.countedKnown = true;
+            grp.maxAllowed = counted;
+            const isUnusable = grp.line.condition === "UNUSABLE";
+            if (!isUnusable) totalUsableCounted += counted;
+
+            let anyUserEdited = grp.slicesEdited || grp.rowsList.some((r) => r.userEdited);
+            let currentSum = 0;
+            for (const entry of grp.rowsList) {
+              entry.qtyInput.max = String(counted);
+              entry.qtyInput.disabled = !isReviewable || isUnusable || counted === 0;
+              const parsed = Number(entry.qtyInput.value);
+              if (Number.isFinite(parsed)) currentSum += parsed;
+            }
+            if (grp.addBtn) {
+              grp.addBtn.disabled = !isReviewable || isUnusable || counted === 0;
+            }
+
+            if (!anyUserEdited && grp.rowsList.length === 1) {
+              grp.rowsList[0].qtyInput.value = String(isUnusable ? 0 : counted);
+            }
+
+            if (counted === 0) {
+              grp.limitHint.textContent = "Đã kiểm đếm = 0 (không thể tạo lô dương cho dòng này).";
+              grp.limitHint.className = "small";
+              grp.limitHint.style.color = "var(--warning)";
+              if (!anyUserEdited && grp.rowsList.length === 1) {
+                grp.rowsList[0].qtyInput.value = "0";
+              }
+            } else if (anyUserEdited && currentSum > counted) {
+              grp.limitHint.textContent = `Số lượng bạn vừa nhập (${currentSum}) đang vượt số lượng thực kiểm (${counted}). Hãy điều chỉnh lại.`;
+              grp.limitHint.className = "small field-error";
+            } else {
+              grp.limitHint.textContent = `Tối đa theo thực kiểm: ${formatNumberVN(counted)} (khai báo: ${formatNumberVN(grp.line.quantity)}).`;
+              grp.limitHint.className = "small muted";
+            }
+          }
+          return totalUsableCounted;
+        }
+
         async function handleDecision(decision) {
           clear(bannerBox);
           const trimmed = reasonInput.value.trim();
@@ -709,21 +1030,29 @@ function renderAdminDonationsReview({ signal }) {
             reasonInput.focus();
             return;
           }
-          if (decision === "APPROVED" && aiStatus === "UNAVAILABLE" && !trimmed) {
-            bannerBox.appendChild(createAlert("danger", "Thiếu lý do kiểm định thủ công", "Đánh giá tự động hiện chưa khả dụng: Quản trị viên bắt buộc nhập lý do kiểm định thủ công trước khi phê duyệt."));
-            reasonInput.focus();
-            return;
+          if (decision === "APPROVED") {
+            if (!isV3Legacy && countGateState.status !== "ready") {
+              bannerBox.appendChild(createAlert("danger", "Chưa đủ điều kiện phê duyệt", countGateState.reason));
+              return;
+            }
+            if (aiStatus === "UNAVAILABLE" && !trimmed) {
+              bannerBox.appendChild(createAlert("danger", "Thiếu lý do kiểm định thủ công", "Đánh giá tự động hiện chưa khả dụng: Quản trị viên bắt buộc nhập lý do kiểm định thủ công trước khi phê duyệt."));
+              reasonInput.focus();
+              return;
+            }
           }
 
           const lots = [];
           if (decision === "APPROVED") {
-            for (const { line, rowsList } of lineLotGroups.values()) {
+            for (const { line, rowsList, maxAllowed, countedKnown } of lineLotGroups.values()) {
+              const cap = !isV3Legacy && countedKnown ? maxAllowed : line.quantity;
+              const capLabel = !isV3Legacy && countedKnown ? "số lượng thực kiểm" : "số lượng khai báo";
               let sum = 0;
               for (const { qtyInput } of rowsList) {
                 let q = 0;
                 if (qtyInput.value.trim() !== "") {
                   try {
-                    q = parseStrictInt(qtyInput.value, { min: 0, max: line.quantity, fieldName: `Số lượng lô mục ${line.line_order}` });
+                    q = parseStrictInt(qtyInput.value, { min: 0, max: cap, fieldName: `Số lượng lô mục ${line.line_order}` });
                   } catch (valErr) {
                     bannerBox.appendChild(createAlert("danger", null, valErr.message));
                     return;
@@ -742,9 +1071,9 @@ function renderAdminDonationsReview({ signal }) {
                   });
                 }
               }
-              if (sum > line.quantity) {
+              if (sum > cap) {
                 bannerBox.appendChild(
-                  createAlert("danger", null, `Mục ${line.line_order}: tổng số lượng các lô (${sum}) vượt quá số lượng khai báo (${line.quantity}).`),
+                  createAlert("danger", null, `Mục ${line.line_order}: tổng số lượng các lô (${sum}) vượt quá ${capLabel} (${cap}).`),
                 );
                 return;
               }
@@ -769,17 +1098,22 @@ function renderAdminDonationsReview({ signal }) {
                 ? `Hệ thống sẽ phê duyệt phiếu #${form.id} (phiên bản ${form.revision}) và tạo ${lots.length} lô nguồn cung sẵn sàng phân bổ.`
                 : `Hệ thống sẽ chuyển phiếu #${form.id} sang trạng thái "${getStatusLabel("donor_form", decision)}" và không tạo lô nguồn cung.`,
             ),
-            onConfirm: async ({ close }) => {
-              await api.reviewDonation(
-                form.id,
-                {
-                  decision,
-                  revision: form.revision,
-                  reason: reasonInput.value,
-                  lots,
-                },
-                { signal },
-              );
+            onConfirm: async ({ close, setError }) => {
+              try {
+                await api.reviewDonation(
+                  form.id,
+                  {
+                    decision,
+                    revision: form.revision,
+                    reason: reasonInput.value,
+                    lots,
+                  },
+                  { signal },
+                );
+              } catch (err) {
+                setError(formatApiErrorVi(err, "Chưa thể cập nhật phiếu quyên góp."));
+                return;
+              }
               close();
               clear(bannerBox);
               bannerBox.appendChild(createAlert("success", null, `Đã cập nhật phiếu quyên góp #${form.id} → ${getStatusLabel("donor_form", decision)}.`));
@@ -791,21 +1125,63 @@ function renderAdminDonationsReview({ signal }) {
         const actionBar = isReviewable
           ? el(
               "div",
-              { className: "inline-row" },
-              reasonInput,
-              el("button", { type: "button", className: "btn btn-primary", onClick: () => handleDecision("APPROVED") }, "Duyệt & Tạo lô kho"),
-              el("button", { type: "button", className: "btn btn-secondary", onClick: () => handleDecision("NEEDS_REVIEW") }, "Yêu cầu bổ sung"),
-              el("button", { type: "button", className: "btn btn-danger", onClick: () => handleDecision("REJECTED") }, "Từ chối"),
+              { className: "stack" },
+              countGateHint,
+              el(
+                "div",
+                { className: "inline-row" },
+                reasonInput,
+                approveBtn,
+                el("button", { type: "button", className: "btn btn-secondary", onClick: () => handleDecision("NEEDS_REVIEW") }, "Yêu cầu bổ sung"),
+                el("button", { type: "button", className: "btn btn-danger", onClick: () => handleDecision("REJECTED") }, "Từ chối"),
+              ),
             )
           : el("p", { className: "small muted", style: "margin:0" }, `Phiếu hiện ở trạng thái ${getStatusLabel("donor_form", form.status)} — chờ người quyên góp chỉnh sửa và gửi lại phiên bản mới.`);
 
-        const intakePanel = createAdminIntakeCountPanel({ form, isReviewable, signal });
+        syncApproveGateUI();
+
+        const intakePanel = !isV3Legacy
+          ? createAdminIntakeCountPanel({
+              form,
+              isReviewable,
+              signal,
+              onIntakeLoading: () => {
+                if (!isReviewable || isUnknownRuntime) return;
+                countGateState.status = "loading";
+                countGateState.reason = "Đang tải lại dữ liệu kiểm đếm thực tế — tạm khóa Phê duyệt...";
+                syncApproveGateUI();
+              },
+              onIntakeLoaded: (intake) => {
+                if (!isReviewable || isUnknownRuntime) return;
+                const check = validateIntakeSnapshotForForm(form, intake);
+                countGateState.countedByLine = check.countedByLine;
+                const totalUsableCounted = applyCountLimitsToSlices(check.countedByLine);
+                if (!check.ok) {
+                  countGateState.status = "incomplete";
+                  countGateState.reason = check.reason;
+                } else if (totalUsableCounted <= 0) {
+                  countGateState.status = "zero_counted";
+                  countGateState.reason = "Tất cả các dòng đều có số lượng thực kiểm bằng 0 (hoặc không sử dụng được) nên không thể tạo lô nhập kho; vui lòng chọn Yêu cầu bổ sung hoặc Từ chối.";
+                } else {
+                  countGateState.status = "ready";
+                  countGateState.reason = "";
+                }
+                syncApproveGateUI();
+              },
+              onIntakeError: (err) => {
+                if (!isReviewable || isUnknownRuntime) return;
+                countGateState.status = "error";
+                countGateState.reason = `Chưa tải được dữ liệu kiểm đếm (${formatApiErrorVi(err, "lỗi kết nối")}). Tạm khóa Phê duyệt ở runtime V4 — hãy tải lại kiểm đếm.`;
+                syncApproveGateUI();
+              },
+            })
+          : null;
 
         listHost.appendChild(
           el(
             "section",
             { id: `admin-donation-card-${form.id}`, className: "card stack" },
-            el("div", { className: "inline-between" }, el("h2", { style: "margin:0" }, `Phiếu quyên góp #${form.id} · Phiên bản ${form.revision}`), renderStatusBadge("donor_form", form.status)),
+            el("div", { className: "inline-between" }, el("div", { className: "stacked-title-group" }, el("h2", { style: "margin:0" }, `Phiếu quyên góp #${form.id}`), el("span", { className: "badge" }, `Phiên bản ${form.revision}`)), renderStatusBadge("donor_form", form.status)),
             assessmentBox,
             intakePanel,
             el(
@@ -852,7 +1228,7 @@ function renderAdminDonationsReview({ signal }) {
             el(
               "div",
               { className: "inline-between" },
-              el("h2", { style: "margin:0" }, `Kiểm đếm phiếu tìm thấy #${fetched.id} · Phiên bản ${fetched.revision}`),
+              el("div", { className: "stacked-title-group" }, el("h2", { style: "margin:0" }, `Phiếu #${fetched.id}`), el("span", { className: "badge" }, `Phiên bản ${fetched.revision}`)),
               el("div", { className: "inline-row" }, renderStatusBadge("donor_form", fetched.status), el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: () => clear(inspectedSlot) }, "× Đóng")),
             ),
             createAdminIntakeCountPanel({ form: fetched, isReviewable: fetched.status === "PENDING_REVIEW", signal }),
@@ -919,17 +1295,7 @@ function renderAdminRequestsReview({ signal }) {
               return;
             }
             clear(assessmentBox);
-            assessmentBox.appendChild(
-              el(
-                "div",
-                { className: "inline-row" },
-                renderStatusBadge("ai_assessment", a.status),
-                el("span", {}, a.summary),
-              ),
-            );
-            if (Array.isArray(a.flags) && a.flags.length) {
-              assessmentBox.appendChild(el("div", { className: "small", style: "color:var(--warning);font-weight:700;" }, `Lưu ý cần kiểm tra: ${a.flags.join(", ")}`));
-            }
+            renderAssessmentText(assessmentBox, a);
           })
           .catch(() => {
             assessmentBox.textContent = "Không tải được đánh giá tự động.";
@@ -969,12 +1335,17 @@ function renderAdminRequestsReview({ signal }) {
                 ? "Hệ thống sẽ kiểm tra lại toàn bộ điều kiện hợp lệ và điểm yêu cầu vật phẩm trước khi đưa phiếu vào hàng chờ phân bổ."
                 : "Hệ thống sẽ từ chối phiếu và hoàn lại điểm yêu cầu vật phẩm đang tạm giữ cho người nhận.",
             ),
-            onConfirm: async ({ close }) => {
-              await api.reviewRequest(
-                form.id,
-                { decision, revision: form.revision, reason: reasonInput.value },
-                { signal },
-              );
+            onConfirm: async ({ close, setError }) => {
+              try {
+                await api.reviewRequest(
+                  form.id,
+                  { decision, revision: form.revision, reason: reasonInput.value },
+                  { signal },
+                );
+              } catch (err) {
+                setError(formatApiErrorVi(err, "Chưa thể xử lý yêu cầu."));
+                return;
+              }
               close();
               clear(bannerBox);
               bannerBox.appendChild(createAlert("success", null, `Đã xử lý yêu cầu #${form.id} → ${getStatusLabel("recipient_form", decision)}.`));
@@ -1000,7 +1371,7 @@ function renderAdminRequestsReview({ signal }) {
           el(
             "section",
             { className: "card stack" },
-            el("div", { className: "inline-between" }, el("h2", { style: "margin:0" }, `Yêu cầu #${form.id} · Phiên bản ${form.revision}`), renderStatusBadge("recipient_form", form.status)),
+            el("div", { className: "inline-between" }, el("div", { className: "stacked-title-group" }, el("h2", { style: "margin:0" }, `Yêu cầu #${form.id}`), el("span", { className: "badge" }, `Phiên bản ${form.revision}`)), renderStatusBadge("recipient_form", form.status)),
             el("p", { style: "margin:0" }, el("strong", {}, "Mục đích sử dụng: "), form.purpose),
             assessmentBox,
             el(
@@ -1053,7 +1424,22 @@ function renderAdminInventory({ signal }) {
     clear(listHost);
     listHost.appendChild(el("p", { className: "muted", role: "status" }, "Đang tải danh sách lô kho..."));
     try {
-      const lots = await api.listInventory({ signal });
+      const [lots, catOutcome] = await Promise.all([
+        api.listInventory({ signal }),
+        api.getCatalog("", { signal }).then(
+          (data) => ({ ok: true, data }),
+          (err) => ({ ok: false, err }),
+        ),
+      ]);
+      const unitByItemId = new Map();
+      let catalogError = null;
+      if (catOutcome.ok && Array.isArray(catOutcome.data?.items)) {
+        for (const it of catOutcome.data.items) {
+          if (it?.id && it?.unit) unitByItemId.set(it.id, it.unit);
+        }
+      } else if (!catOutcome.ok && !(catOutcome.err instanceof ApiError && catOutcome.err.code === "ABORTED")) {
+        catalogError = formatApiErrorVi(catOutcome.err, "không kết nối được danh mục");
+      }
       clear(listHost);
       const list = Array.isArray(lots) ? lots : [];
       if (list.length === 0) {
@@ -1118,7 +1504,12 @@ function renderAdminInventory({ signal }) {
                       setError("Vui lòng nhập lý do rút kho.");
                       return;
                     }
-                    await api.withdrawLot(lot.id, { quantity: q, reason }, { signal });
+                    try {
+                      await api.withdrawLot(lot.id, { quantity: q, reason }, { signal });
+                    } catch (err) {
+                      setError(formatApiErrorVi(err, "Chưa thể rút kho."));
+                      return;
+                    }
                     close();
                     clear(bannerBox);
                     bannerBox.appendChild(createAlert("success", null, `Đã rút ${q} từ lô #${lot.id}.`));
@@ -1160,7 +1551,12 @@ function renderAdminInventory({ signal }) {
                       setError("Vui lòng nhập lý do khóa lô.");
                       return;
                     }
-                    await api.blockLot(lot.id, { reason }, { signal });
+                    try {
+                      await api.blockLot(lot.id, { reason }, { signal });
+                    } catch (err) {
+                      setError(formatApiErrorVi(err, "Chưa thể khóa lô."));
+                      return;
+                    }
                     close();
                     clear(bannerBox);
                     bannerBox.appendChild(createAlert("warning", null, `Đã khóa lô #${lot.id}.`));
@@ -1180,7 +1576,7 @@ function renderAdminInventory({ signal }) {
               "td",
               {},
               el("strong", {}, itemLabel),
-              el("div", { className: "small muted" }, `${tCondition(lot.condition)}${lot.expiry_date ? ` · Hạn dùng ${lot.expiry_date}` : ""}`),
+              el("div", { className: "small muted meta-lines" }, el("span", {}, tCondition(lot.condition)), lot.expiry_date ? el("span", {}, `Hạn dùng: ${lot.expiry_date}`) : null),
             ),
             el(
               "td",
@@ -1238,6 +1634,8 @@ function renderAdminInventory({ signal }) {
         }),
       );
 
+      const chartNode = renderInventoryFiveStateChart(list, { unitByItemId, catalogError, onRetryCatalog: loadLots });
+      if (chartNode) listHost.appendChild(chartNode);
       listHost.appendChild(renderInventoryFiveStatesLegend());
       listHost.appendChild(
         el(
@@ -1299,7 +1697,7 @@ function renderAdminQueue({ signal }) {
           el(
             "tr",
             {},
-            el("td", {}, el("strong", {}, `Yêu cầu #${q.request_id}`), el("div", { className: "small muted" }, `Mục ${q.line_order} (ID #${q.request_line_id})`)),
+            el("td", {}, el("strong", {}, `Yêu cầu #${q.request_id}`), el("div", { className: "small muted meta-lines" }, el("span", {}, `Mục ${q.line_order}`), el("span", {}, `Mã dòng #${q.request_line_id}`))),
             el("td", {}, formatDateTimeVN(q.approved_at)),
             el("td", {}, el("strong", {}, tItemWithSubtype(q.item_type_id, q.subtype))),
             el("td", {}, renderStatusBadge("condition", q.min_condition)),
@@ -1340,11 +1738,38 @@ function renderAdminQueue({ signal }) {
   );
 }
 
-/* ==================== 6. ADMIN ALLOCATION A/B/C COMPARE, RUNS & DECISION (G5 + G6) ==================== */
+/* ==================== 6. ADMIN ALLOCATION A/B/C (4-STEP ARROW NAVIGATION) ==================== */
+function renderRunMetricsStack(metrics) {
+  const m = metrics && typeof metrics === "object" ? metrics : {};
+  const entries = ["E", "F", "G", "J"]
+    .filter((k) => typeof m[k] === "number" && Number.isFinite(m[k]));
+  if (entries.length === 0) {
+    return el("span", { className: "muted" }, "—");
+  }
+  return el(
+    "div",
+    { className: "metric-stack tabular-nums" },
+    entries.map((k) =>
+      el(
+        "div",
+        { className: "metric-stack-row" },
+        el("strong", {}, `${k} =`),
+        el("span", {}, m[k].toFixed(3)),
+      ),
+    ),
+  );
+}
+
 function renderAdminAllocation({ signal }) {
   const bannerBox = el("div", { className: "stack" });
+  const stageHost = el("div", { className: "stack" });
   const compareOutput = el("div", { className: "stack" });
   const runsHost = el("div", { className: "stack" });
+
+  let activeScreen = "home"; // "home" | "compare" | "create" | "history"
+  let lastCompareData = null;
+  let lastCompareAlpha = null;
+  let isCompareRunning = false;
 
   const alphaInput = el("input", {
     id: "alloc-alpha",
@@ -1359,7 +1784,7 @@ function renderAdminAllocation({ signal }) {
 
   const algoSelect = el(
     "select",
-    { id: "alloc-algo", className: "select", style: "width: 280px;" },
+    { id: "alloc-algo", className: "select", style: "min-width: 310px; max-width: 100%;" },
     el("option", { value: "A" }, tAlgorithm("A")),
     el("option", { value: "B" }, tAlgorithm("B")),
     el("option", { value: "C" }, tAlgorithm("C")),
@@ -1381,111 +1806,365 @@ function renderAdminAllocation({ signal }) {
     runAlphaInput.disabled = algoSelect.value !== "C";
   });
 
-  const btnCompare = el("button", { type: "button", className: "btn btn-earth" }, "So sánh A / B / C (Chỉ đọc)");
+  const btnCompare = el("button", { type: "button", className: "btn btn-earth" }, "Chạy so sánh A/B/C");
   const btnCreateRun = el("button", { type: "button", className: "btn btn-primary" }, "Tạo phương án đề xuất");
 
-  btnCompare.addEventListener("click", async () => {
-    clear(bannerBox);
+  let compareSeq = 0;
+  let activeCompareController = null;
+  let activeWorkspaceController = null;
+  let activeWaitTimer = null;
+
+  function clearWaitTimer() {
+    if (activeWaitTimer !== null) {
+      clearInterval(activeWaitTimer);
+      activeWaitTimer = null;
+    }
+  }
+
+  function disposeWorkspace() {
+    if (activeWorkspaceController) {
+      activeWorkspaceController.abort();
+      activeWorkspaceController = null;
+    }
+  }
+
+  function abortCompareLifecycle() {
+    clearWaitTimer();
+    if (activeCompareController) {
+      activeCompareController.abort();
+      activeCompareController = null;
+    }
+    disposeWorkspace();
+    isCompareRunning = false;
+  }
+
+  if (signal && typeof signal.addEventListener === "function") {
+    signal.addEventListener("abort", abortCompareLifecycle, { once: true });
+  }
+
+  function mountCompareWorkspaceFromCache() {
+    disposeWorkspace();
     clear(compareOutput);
-    const alpha = Number(alphaInput.value);
-    if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
-      bannerBox.appendChild(createAlert("danger", null, "Tham số α phải nằm trong đoạn [0, 1]."));
+    if (!lastCompareData) return;
+    activeWorkspaceController = new AbortController();
+    compareOutput.appendChild(
+      renderCompareVisualWorkspace({
+        data: lastCompareData,
+        alpha: lastCompareAlpha,
+        signal: activeWorkspaceController.signal,
+      }),
+    );
+  }
+
+  function renderCurrentScreen() {
+    clear(stageHost);
+    if (activeScreen !== "compare") {
+      disposeWorkspace();
+    }
+
+    // Bước 1: Trang đầu Phân bổ (mở đầu sinh động + thanh chạy so sánh + 3 thẻ thuật toán hover)
+    if (activeScreen === "home") {
+      stageHost.appendChild(
+        el(
+          "section",
+          { className: "card stack", dataset: { allocStep: "home" } },
+          el(
+            "div",
+            { className: "alloc-nav-bar" },
+            el("strong", {}, "Bước 1: Chuẩn bị & so sánh A / B / C"),
+            el(
+              "div",
+              { className: "inline-row" },
+              lastCompareData
+                ? el(
+                    "button",
+                    {
+                      type: "button",
+                      className: "btn btn-outline-brand btn-sm",
+                      onClick: () => goToScreen("compare"),
+                    },
+                    "Xem kết quả so sánh →",
+                  )
+                : null,
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-secondary btn-sm",
+                  dataset: { navTarget: "create" },
+                  onClick: () => goToScreen("create"),
+                },
+                "Tạo đề xuất →",
+              ),
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-secondary btn-sm",
+                  dataset: { navTarget: "history" },
+                  onClick: () => goToScreen("history"),
+                },
+                "Lịch sử & Phê duyệt →",
+              ),
+            ),
+          ),
+          el(
+            "div",
+            { className: "alloc-intro-hero" },
+            el(
+              "div",
+              { className: "stack" },
+              el("h2", { style: "margin:0" }, "So sánh & trực quan hóa phân bổ"),
+              el("p", { className: "muted", style: "margin:0" }, "Chọn hệ số α cho phương án C và chạy so sánh trực tiếp trên dữ liệu kho hiện tại."),
+              el(
+                "div",
+                { className: "inline-row" },
+                el("label", { className: "field-label", for: "alloc-alpha" }, "Tham số α (chỉ C, 0..1):"),
+                alphaInput,
+                btnCompare,
+              ),
+            ),
+            el("img", {
+              src: "/static/v3/assets/alloc-intro.svg",
+              alt: "Minh họa phân bổ nguồn cung tới nhu cầu",
+              className: "alloc-intro-illus",
+              width: "240",
+              height: "132",
+            }),
+          ),
+        ),
+      );
+      stageHost.appendChild(renderAlgorithmExplainerTab());
       return;
     }
 
-    btnCompare.disabled = true;
-    btnCompare.textContent = "Đang chạy so sánh...";
-    try {
-      const data = await api.compareAllocation(alpha, { signal });
-      clear(compareOutput);
-
-      const results = Array.isArray(data?.results) ? data.results : [];
-      const summaryRows = results.map((entry) => {
-        const m = entry.proposal?.metrics || {};
-        const fmt = (v) => (typeof v === "number" && Number.isFinite(v) ? v.toFixed(4) : "—");
-        return el(
-          "tr",
-          {},
-          el("td", {}, el("strong", {}, `Phương án ${entry.algorithm}`)),
-          el("td", { className: "tabular-nums" }, fmt(m.E)),
-          el("td", { className: "tabular-nums" }, fmt(m.F)),
-          el("td", { className: "tabular-nums" }, fmt(m.G)),
-          el("td", { className: "tabular-nums" }, entry.algorithm === "C" ? fmt(m.J) : "—"),
-          el("td", { className: "tabular-nums" }, formatNumberVN(entry.proposal?.lines?.length || 0)),
-          el("td", {}, entry.error || entry.metadata?.solver_status || "Hoàn tất"),
-        );
-      });
-
-      compareOutput.appendChild(
-        createAlert(
-          "info",
-          `Kết quả so sánh chỉ đọc (Chụp lúc ${formatDateTimeVN(data?.snapshot?.as_of)})`,
-          "Chế độ so sánh không giữ kho và không tạo cam kết. Để phê duyệt chính thức, hãy tạo phương án đề xuất ở mục bên dưới.",
+    // Bước 2: Chỉ hiển thị màn hình So sánh & Trực quan hóa A/B/C
+    if (activeScreen === "compare") {
+      if (!isCompareRunning && lastCompareData) {
+        mountCompareWorkspaceFromCache();
+      }
+      stageHost.appendChild(
+        el(
+          "section",
+          { className: "card stack", dataset: { allocStep: "compare" } },
+          el(
+            "div",
+            { className: "alloc-nav-bar" },
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                dataset: { navTarget: "home" },
+                onClick: () => goToScreen("home"),
+              },
+              "← Trang đầu Phân bổ",
+            ),
+            el("strong", {}, "So sánh & Trực quan hóa A / B / C"),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                dataset: { navTarget: "create" },
+                onClick: () => goToScreen("create"),
+              },
+              "Tạo đề xuất →",
+            ),
+          ),
+          el(
+            "div",
+            { className: "inline-row" },
+            el("label", { className: "field-label", for: "alloc-alpha" }, "Tham số α (chỉ C, 0..1):"),
+            alphaInput,
+            btnCompare,
+          ),
+          compareOutput,
         ),
       );
+      return;
+    }
 
-      compareOutput.appendChild(
+    // Bước 3: Chỉ hiển thị màn hình Tạo đề xuất (Chưa giữ kho)
+    if (activeScreen === "create") {
+      stageHost.appendChild(
+        el(
+          "section",
+          { className: "card stack", dataset: { allocStep: "create" } },
+          el(
+            "div",
+            { className: "alloc-nav-bar" },
+            el(
+              "div",
+              { className: "inline-row" },
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-secondary btn-sm",
+                  dataset: { navTarget: "home" },
+                  onClick: () => goToScreen("home"),
+                },
+                "← Trang đầu Phân bổ",
+              ),
+              lastCompareData
+                ? el(
+                    "button",
+                    {
+                      type: "button",
+                      className: "btn btn-secondary btn-sm",
+                      dataset: { navTarget: "compare" },
+                      onClick: () => goToScreen("compare"),
+                    },
+                    "← So sánh A/B/C",
+                  )
+                : null,
+            ),
+            el("strong", {}, "Tạo đề xuất (Chưa giữ kho)"),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                dataset: { navTarget: "history" },
+                onClick: () => goToScreen("history"),
+              },
+              "Lịch sử đề xuất & Phê duyệt →",
+            ),
+          ),
+          el(
+            "div",
+            { className: "inline-row" },
+            el("label", { className: "field-label", for: "alloc-algo" }, "Phương án:"),
+            algoSelect,
+            el("label", { className: "field-label", for: "run-alpha" }, "α (chỉ C):"),
+            runAlphaInput,
+            btnCreateRun,
+          ),
+        ),
+      );
+      return;
+    }
+
+    // Bước 4: Chỉ hiển thị màn hình Lịch sử đề xuất & Phê duyệt
+    stageHost.appendChild(
+      el(
+        "section",
+        { className: "card stack", dataset: { allocStep: "history" } },
         el(
           "div",
-          { className: "table-wrap" },
+          { className: "alloc-nav-bar" },
           el(
-            "table",
-            { className: "data-table" },
-            el("caption", {}, `Bảng đối chiếu chỉ số A / B / C (α = ${alpha} áp dụng cho C)`),
+            "div",
+            { className: "inline-row" },
             el(
-              "thead",
-              {},
-              el("tr", {}, el("th", {}, "Thuật toán"), el("th", {}, "E (Đáp ứng đủ)"), el("th", {}, "F (Công bằng)"), el("th", {}, "G (TB lấp đầy)"), el("th", {}, "J (Mục tiêu C)"), el("th", {}, "Số dòng"), el("th", {}, "Trạng thái"))),
-            el("tbody", {}, summaryRows),
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                dataset: { navTarget: "home" },
+                onClick: () => goToScreen("home"),
+              },
+              "← Trang đầu Phân bổ",
+            ),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                dataset: { navTarget: "create" },
+                onClick: () => goToScreen("create"),
+              },
+              "← Tạo đề xuất",
+            ),
+          ),
+          el("strong", {}, "Lịch sử đề xuất & Phê duyệt"),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              onClick: loadRuns,
+            },
+            "Tải lại",
           ),
         ),
-      );
+        runsHost,
+      ),
+    );
+  }
 
-      for (const entry of results) {
-        if (entry.error) {
-          compareOutput.appendChild(createAlert("warning", `Phương án ${entry.algorithm} gặp lỗi`, entry.error));
-          continue;
-        }
-        const perTypeEntries = Object.entries(entry.analysis?.per_type || {});
-        const typeRows = perTypeEntries.map(([id, v]) =>
-          el(
-            "tr",
-            {},
-            el("td", {}, tItem(id)),
-            el("td", {}, tUnit(v.unit)),
-            el("td", { className: "tabular-nums" }, formatNumberVN(v.supply)),
-            el("td", { className: "tabular-nums" }, formatNumberVN(v.demand)),
-            el("td", { className: "tabular-nums" }, formatNumberVN(v.allocated)),
-            el("td", { className: "tabular-nums" }, formatNumberVN(v.shortage)),
-          ),
-        );
+  function goToScreen(nextScreen) {
+    clear(bannerBox);
+    activeScreen = nextScreen;
+    renderCurrentScreen();
+    if (nextScreen === "history") {
+      loadRuns();
+    }
+  }
 
-        compareOutput.appendChild(
-          el(
-            "details",
-            { className: "sub-card" },
-            el("summary", { style: "cursor:pointer; font-weight:700;" }, `Chi tiết phân bổ theo loại vật phẩm — Phương án ${entry.algorithm}`),
-            typeRows.length
-              ? el(
-                  "div",
-                  { className: "table-wrap", style: "margin-top: 10px;" },
-                  el(
-                    "table",
-                    { className: "data-table" },
-                    el("thead", {}, el("tr", {}, el("th", {}, "Vật phẩm"), el("th", {}, "Đơn vị"), el("th", {}, "Cung"), el("th", {}, "Nhu cầu"), el("th", {}, "Đề xuất"), el("th", {}, "Còn thiếu"))),
-                    el("tbody", {}, typeRows),
-                  ),
-                )
-              : el("p", { className: "small muted", style: "margin-top: 8px;" }, "Không có dữ liệu phân bổ."),
-          ),
-        );
+  btnCompare.addEventListener("click", async () => {
+    clear(bannerBox);
+    const alphaCheck = parseValidAlpha(alphaInput.value);
+    if (!alphaCheck.ok) {
+      bannerBox.appendChild(createAlert("danger", null, alphaCheck.error));
+      alphaInput.focus();
+      return;
+    }
+    const capturedAlpha = alphaCheck.value;
+
+    abortCompareLifecycle();
+    const mySeq = ++compareSeq;
+    activeCompareController = new AbortController();
+    const localSignal = activeCompareController.signal;
+    isCompareRunning = true;
+
+    activeScreen = "compare";
+    renderCurrentScreen();
+
+    btnCompare.disabled = true;
+    btnCreateRun.disabled = true;
+    btnCompare.textContent = "Đang tính phương án...";
+
+    let waitSec = 0;
+    const renderWaiting = () => {
+      if (mySeq !== compareSeq || localSignal.aborted) return;
+      clear(compareOutput);
+      compareOutput.appendChild(renderAllocationStatusBanner({ state: "running", waitSeconds: waitSec }));
+    };
+    renderWaiting();
+    activeWaitTimer = setInterval(() => {
+      waitSec += 1;
+      renderWaiting();
+    }, 1000);
+
+    try {
+      const data = await api.compareAllocation(capturedAlpha, { signal: localSignal });
+      if (mySeq !== compareSeq || localSignal.aborted) return;
+      clearWaitTimer();
+      isCompareRunning = false;
+      lastCompareData = data;
+      lastCompareAlpha = capturedAlpha;
+      if (activeScreen === "compare") {
+        mountCompareWorkspaceFromCache();
       }
     } catch (err) {
-      if (err instanceof ApiError && err.code === "ABORTED") return;
+      if (mySeq !== compareSeq || (err instanceof ApiError && err.code === "ABORTED")) return;
+      clearWaitTimer();
+      isCompareRunning = false;
+      lastCompareData = null;
+      disposeWorkspace();
+      clear(compareOutput);
+      compareOutput.appendChild(renderAllocationStatusBanner({ state: "error", errorMessage: formatApiErrorVi(err) }));
       bannerBox.appendChild(createAlert("danger", "So sánh không thành công", formatApiErrorVi(err)));
     } finally {
-      btnCompare.disabled = false;
-      btnCompare.textContent = "So sánh A / B / C (Chỉ đọc)";
+      if (mySeq === compareSeq) {
+        clearWaitTimer();
+        isCompareRunning = false;
+        btnCompare.disabled = false;
+        btnCreateRun.disabled = false;
+        btnCompare.textContent = "Chạy so sánh A/B/C";
+      }
     }
   });
 
@@ -1494,25 +2173,49 @@ function renderAdminAllocation({ signal }) {
     const algorithm = algoSelect.value;
     const payload = { algorithm, alpha: null };
     if (algorithm === "C") {
-      const a = Number(runAlphaInput.value);
-      if (!Number.isFinite(a) || a < 0 || a > 1) {
-        bannerBox.appendChild(createAlert("danger", null, "Tham số α cho phương án C phải từ 0 đến 1."));
+      const alphaCheck = parseValidAlpha(runAlphaInput.value);
+      if (!alphaCheck.ok) {
+        bannerBox.appendChild(createAlert("danger", null, alphaCheck.error));
+        runAlphaInput.focus();
         return;
       }
-      payload.alpha = a;
+      payload.alpha = alphaCheck.value;
     }
 
     btnCreateRun.disabled = true;
+    btnCompare.disabled = true;
     btnCreateRun.textContent = "Đang tạo đề xuất...";
     try {
       const created = await api.createRun(payload, { signal });
       bannerBox.appendChild(
-        createAlert(
-          created.status === "PROPOSED" ? "success" : "info",
-          `Đợt #${created.id} (Phương án ${created.algorithm}) · ${getStatusLabel("run", created.status)}`,
-          created.status === "PROPOSED"
-            ? "Đã tạo đề xuất mới (chưa giữ kho). Bạn có thể xem chi tiết và bấm Phê duyệt ở bảng bên dưới."
-            : "Hệ thống trả về đợt phân bổ đã tồn tại trên cùng cấu hình.",
+        el(
+          "div",
+          { className: `alert alert-${created.status === "PROPOSED" ? "success" : "info"} stack`, role: "status" },
+          el(
+            "div",
+            { className: "alert-title" },
+            `Đợt #${created.id} (Phương án ${created.algorithm}) — ${getStatusLabel("run", created.status)}`,
+          ),
+          el(
+            "p",
+            { style: "margin:0" },
+            created.status === "PROPOSED"
+              ? "Đã tạo đề xuất mới (chưa giữ kho). Chuyển sang Lịch sử đề xuất & Phê duyệt để xem chi tiết hoặc phê duyệt."
+              : "Hệ thống trả về đợt phân bổ đã tồn tại trên cùng cấu hình.",
+          ),
+          el(
+            "div",
+            { className: "inline-row" },
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                onClick: () => goToScreen("history"),
+              },
+              "Mở Lịch sử & Phê duyệt →",
+            ),
+          ),
         ),
       );
       await loadRuns();
@@ -1521,6 +2224,7 @@ function renderAdminAllocation({ signal }) {
       bannerBox.appendChild(createAlert("danger", "Không tạo được đề xuất", formatApiErrorVi(err)));
     } finally {
       btnCreateRun.disabled = false;
+      btnCompare.disabled = false;
       btnCreateRun.textContent = "Tạo phương án đề xuất";
     }
   });
@@ -1536,7 +2240,12 @@ function renderAdminAllocation({ signal }) {
         runsHost.appendChild(
           createEmptyState({
             title: "Chưa có phương án phân bổ nào",
-            description: "Hãy chạy so sánh hoặc tạo phương án đề xuất ở phần trên.",
+            description: "Hãy tạo phương án đề xuất trước khi phê duyệt.",
+            actionNode: el(
+              "button",
+              { type: "button", className: "btn btn-primary btn-sm", onClick: () => goToScreen("create") },
+              "Chuyển tới Tạo đề xuất →",
+            ),
           }),
         );
         return;
@@ -1546,12 +2255,6 @@ function renderAdminAllocation({ signal }) {
         "tbody",
         {},
         list.map((r) => {
-          const m = r.proposal?.metrics || {};
-          const metricStr = ["E", "F", "G", "J"]
-            .filter((k) => typeof m[k] === "number" && Number.isFinite(m[k]))
-            .map((k) => `${k}=${m[k].toFixed(3)}`)
-            .join(" · ");
-
           const btnContext = el(
             "button",
             {
@@ -1561,126 +2264,48 @@ function renderAdminAllocation({ signal }) {
                 clear(bannerBox);
                 try {
                   const ctx = await api.getRunContext(r.id, { signal });
-                  const cfg = ctx?.config || {};
-                  const snap = ctx?.snapshot || {};
-                  const lotMap = new Map((snap.items || []).map((it) => [it.lot_id, it]));
-                  const reqMap = new Map((snap.requests || []).map((rq) => [rq.request_line_id, rq]));
-                  const lines = r.proposal?.lines || [];
-                  const alphaText = cfg.alpha !== undefined && cfg.alpha !== null ? String(cfg.alpha) : "—";
+                  const analysis = ctx?.analysis || null;
+                  const hasDemandDetail = Boolean(analysis && Array.isArray(analysis.demand_lines));
+                  const hasSupplyDetail = Boolean(analysis && Array.isArray(analysis.supply_lots));
+
+                  const modalController = new AbortController();
+                  let modalDisposed = false;
+                  const disposeModal = () => {
+                    if (modalDisposed) return;
+                    modalDisposed = true;
+                    modalController.abort();
+                  };
+                  if (signal && typeof signal.addEventListener === "function") {
+                    signal.addEventListener("abort", disposeModal, { once: true });
+                  }
 
                   const detailBody = el(
                     "div",
-                    { className: "stack" },
-                    el(
-                      "p",
-                      { className: "small muted", style: "margin:0" },
-                      `Phương án ${r.algorithm} · ${getStatusLabel("run", r.status)} · α: ${alphaText} · Ảnh chụp kho: ${formatDateTimeVN(snap.as_of)} (${(snap.items || []).length} lô, ${(snap.requests || []).length} dòng nhu cầu)`,
-                    ),
+                    {
+                      className: "stack",
+                      dataset: {
+                        hasDemandLines: String(hasDemandDetail),
+                        hasSupplyLots: String(hasSupplyDetail),
+                      },
+                    },
+                    el("div", { className: "inline-row" }, renderStatusBadge("run", r.status)),
+                    renderRunDetailTabs({ run: r, ctx, signal: modalController.signal }),
                   );
-
-                  if (lines.length > 0) {
-                    const pRows = lines.map((l) => {
-                      const lot = lotMap.get(l.lot_id);
-                      const req = reqMap.get(l.request_line_id);
-                      const lotMeta = lot
-                        ? `${tItemWithSubtype(lot.item_type_id, lot.subtype)} · ${tCondition(lot.condition)} · ${formatAttributesVi(lot.attributes, { emptyText: "" })}`
-                        : "";
-                      const reqMeta = req
-                        ? `Phiếu #${req.request_id} · cần ${req.quantity} · tối thiểu ${tCondition(req.min_condition)}`
-                        : "";
-                      return el(
-                        "tr",
-                        {},
-                        el("td", {}, el("strong", {}, `Lô #${l.lot_id}`), lotMeta ? el("div", { className: "small muted" }, lotMeta) : null),
-                        el("td", {}, el("strong", {}, `Nhu cầu #${l.request_line_id}`), reqMeta ? el("div", { className: "small muted" }, reqMeta) : null),
-                        el("td", { className: "tabular-nums" }, formatNumberVN(l.quantity)),
-                      );
-                    });
-                    detailBody.appendChild(
-                      el(
-                        "div",
-                        { className: "table-wrap" },
-                        el(
-                          "table",
-                          { className: "data-table" },
-                          el("caption", {}, "Các dòng đề xuất phân bổ"),
-                          el("thead", {}, el("tr", {}, el("th", {}, "Lô nguồn cung"), el("th", {}, "Dòng nhu cầu"), el("th", {}, "Số lượng đề xuất"))),
-                          el("tbody", {}, pRows),
-                        ),
-                      ),
-                    );
-                  } else {
-                    detailBody.appendChild(el("p", { className: "small muted", style: "margin:0" }, "Phương án này không có dòng phân bổ nào."));
-                  }
-
-                  const analysis = ctx?.analysis;
-                  if (analysis && Array.isArray(analysis.demand_lines) && analysis.demand_lines.length > 0) {
-                    const dRows = analysis.demand_lines.map((d) =>
-                      el(
-                        "tr",
-                        {},
-                        el("td", {}, `Yêu cầu #${d.request_id} / Dòng #${d.request_line_id}`),
-                        el("td", {}, `${tItem(d.item_type_id)} (${tUnit(d.unit)})`),
-                        el("td", { className: "tabular-nums" }, `${d.allocated} / ${d.requested} (còn thiếu ${d.remaining})`),
-                        el("td", { className: "small" }, d.reason ? tReason(d.reason) : "—"),
-                      ),
-                    );
-                    detailBody.appendChild(
-                      el(
-                        "div",
-                        { className: "table-wrap" },
-                        el(
-                          "table",
-                          { className: "data-table" },
-                          el("caption", {}, "Phân tích đáp ứng nhu cầu & phần còn thiếu"),
-                          el("thead", {}, el("tr", {}, el("th", {}, "Dòng nhu cầu"), el("th", {}, "Vật phẩm"), el("th", {}, "Đề xuất / Cần"), el("th", {}, "Lý do / Trạng thái"))),
-                          el("tbody", {}, dRows),
-                        ),
-                      ),
-                    );
-                  } else {
-                    detailBody.appendChild(el("p", { className: "small muted", style: "margin:0" }, "Chưa có dữ liệu phân tích nhu cầu chi tiết."));
-                  }
-
-                  if (analysis && Array.isArray(analysis.supply_lots) && analysis.supply_lots.length > 0) {
-                    const sRows = analysis.supply_lots.map((s) =>
-                      el(
-                        "tr",
-                        {},
-                        el("td", {}, `Lô #${s.lot_id}`),
-                        el("td", {}, `${tItem(s.item_type_id)} (${tUnit(s.unit)})`),
-                        el("td", { className: "tabular-nums" }, formatNumberVN(s.available)),
-                        el("td", { className: "tabular-nums" }, formatNumberVN(s.allocated)),
-                        el("td", { className: "tabular-nums" }, formatNumberVN(s.unallocated)),
-                      ),
-                    );
-                    detailBody.appendChild(
-                      el(
-                        "div",
-                        { className: "table-wrap" },
-                        el(
-                          "table",
-                          { className: "data-table" },
-                          el("caption", {}, "Phân tích sử dụng nguồn cung & tồn dư chưa phân bổ"),
-                          el("thead", {}, el("tr", {}, el("th", {}, "Lô nguồn cung"), el("th", {}, "Vật phẩm"), el("th", {}, "Sẵn sàng"), el("th", {}, "Đề xuất dùng"), el("th", {}, "Chưa phân bổ"))),
-                          el("tbody", {}, sRows),
-                        ),
-                      ),
-                    );
-                  }
 
                   createDetailModal({
                     title: `Chi tiết đề xuất Đợt #${r.id} (Phương án ${r.algorithm})`,
                     bodyNode: detailBody,
-                    size: "lg",
+                    size: "xl",
                     signal,
+                    onClose: disposeModal,
                   });
                 } catch (err) {
+                  if (err instanceof ApiError && err.code === "ABORTED") return;
                   bannerBox.appendChild(createAlert("danger", null, formatApiErrorVi(err, "Không tải được chi tiết đợt phân bổ.")));
                 }
               },
             },
-            "Chi tiết",
+            "Xem đồ thị & chi tiết",
           );
           const actionCell = el("td", {});
           if (r.status === "PROPOSED") {
@@ -1701,12 +2326,17 @@ function renderAdminAllocation({ signal }) {
                       el(
                         "p",
                         { style: "margin:0" },
-                        `Hệ thống sẽ kiểm chứng độc lập, đối chiếu lại tồn kho thực tế và tạo ${r.proposal?.lines?.length || 0} cam kết giữ hàng.`,
+                        `Hệ thống sẽ đối chiếu lại tồn kho thực tế và tạo ${r.proposal?.lines?.length || 0} cam kết giữ hàng.`,
                       ),
                       el("div", { className: "field" }, el("label", { className: "field-label" }, "Ghi chú quyết định"), reasonInput),
                     ),
-                    onConfirm: async ({ close }) => {
-                      await api.decideRun(r.id, { decision: "APPROVED", reason: reasonInput.value }, { signal });
+                    onConfirm: async ({ close, setError }) => {
+                      try {
+                        await api.decideRun(r.id, { decision: "APPROVED", reason: reasonInput.value }, { signal });
+                      } catch (err) {
+                        setError(formatApiErrorVi(err, "Chưa thể phê duyệt đợt phân bổ."));
+                        return;
+                      }
                       close();
                       clear(bannerBox);
                       bannerBox.appendChild(createAlert("success", null, `Đã phê duyệt Đợt #${r.id} và tạo các cam kết phân bổ.`));
@@ -1736,8 +2366,13 @@ function renderAdminAllocation({ signal }) {
                       el("p", { style: "margin:0" }, "Phương án sẽ chuyển sang Đã từ chối và không giữ kho."),
                       el("div", { className: "field" }, el("label", { className: "field-label" }, "Lý do từ chối"), reasonInput),
                     ),
-                    onConfirm: async ({ close }) => {
-                      await api.decideRun(r.id, { decision: "REJECTED", reason: reasonInput.value }, { signal });
+                    onConfirm: async ({ close, setError }) => {
+                      try {
+                        await api.decideRun(r.id, { decision: "REJECTED", reason: reasonInput.value }, { signal });
+                      } catch (err) {
+                        setError(formatApiErrorVi(err, "Chưa thể từ chối đợt phân bổ."));
+                        return;
+                      }
                       close();
                       clear(bannerBox);
                       bannerBox.appendChild(createAlert("info", null, `Đã từ chối Đợt #${r.id}.`));
@@ -1761,7 +2396,7 @@ function renderAdminAllocation({ signal }) {
             el("td", {}, `Phương án ${r.algorithm}`),
             el("td", {}, renderStatusBadge("run", r.status)),
             el("td", { className: "tabular-nums" }, formatNumberVN(r.proposal?.lines?.length || 0)),
-            el("td", { className: "small tabular-nums" }, metricStr || "—"),
+            el("td", {}, renderRunMetricsStack(r.proposal?.metrics)),
             el("td", {}, formatDateTimeVN(r.created_at)),
             actionCell,
           );
@@ -1788,44 +2423,14 @@ function renderAdminAllocation({ signal }) {
     }
   }
 
-  loadRuns();
+  renderCurrentScreen();
 
   return el(
     "div",
     { className: "stack" },
-    pageHeader(
-      "Điều phối phân bổ A / B / C",
-      "So sánh các phương án trên cùng ảnh chụp dữ liệu, tạo đề xuất (chưa giữ kho) và phê duyệt chính thức sau kiểm chứng độc lập.",
-    ),
+    pageHeader("Phân bổ A / B / C", null),
     bannerBox,
-    el(
-      "section",
-      { className: "card stack" },
-      el("h2", {}, "1. So sánh phương án A / B / C (Chỉ đọc)"),
-      el(
-        "div",
-        { className: "inline-row" },
-        el("label", { className: "field-label", for: "alloc-alpha" }, "Tham số α cho C (0..1):"),
-        alphaInput,
-        btnCompare,
-      ),
-      compareOutput,
-    ),
-    el(
-      "section",
-      { className: "card stack" },
-      el("h2", {}, "2. Tạo phương án đề xuất mới (Chưa giữ kho)"),
-      el(
-        "div",
-        { className: "inline-row" },
-        el("label", { className: "field-label", for: "alloc-algo" }, "Phương án:"),
-        algoSelect,
-        el("label", { className: "field-label", for: "run-alpha" }, "α (chỉ C):"),
-        runAlphaInput,
-        btnCreateRun,
-      ),
-    ),
-    el("section", { className: "card stack" }, el("h2", {}, "3. Danh sách đề xuất & Phê duyệt chính thức"), runsHost),
+    stageHost,
   );
 }
 
@@ -1980,12 +2585,19 @@ function renderAdminResults({ user, signal }) {
           return el(
             "tr",
             {},
-            el("td", {}, el("strong", {}, `#${r.commitment_id}`), el("div", { className: "small muted" }, `Đợt #${r.run_id} · Lô #${r.lot_id} · Nhu cầu #${r.request_line_id}`)),
+            el("td", {}, el("strong", {}, `#${r.commitment_id}`), el("div", { className: "small muted meta-lines" }, el("span", {}, `Đợt #${r.run_id}`), el("span", {}, `Lô #${r.lot_id}`), el("span", {}, `Nhu cầu #${r.request_line_id}`))),
             el("td", {}, el("strong", {}, itemLabel)),
             el(
               "td",
               { className: "tabular-nums" },
-              `Đã ghép: ${r.quantity} · Đã nhận: ${r.received_quantity} · Đã hủy: ${r.cancelled_quantity} · Đang giữ: ${r.reserved_quantity}`,
+              el(
+                "div",
+                { className: "meta-lines small" },
+                el("span", {}, `Đã ghép: ${r.quantity}`),
+                el("span", {}, `Đã nhận: ${r.received_quantity}`),
+                el("span", {}, `Đã hủy: ${r.cancelled_quantity}`),
+                el("span", {}, `Đang giữ: ${r.reserved_quantity}`),
+              ),
             ),
             el("td", {}, renderStatusBadge("commitment_derived", derived)),
             actionCell,
@@ -2071,7 +2683,7 @@ function renderAdminReconciliation({ signal }) {
     "div",
     { className: "stack" },
     pageHeader(
-      "Đối soát toàn vẹn dữ liệu (Chỉ đọc)",
+      "Đối soát toàn vẹn dữ liệu",
       "Kiểm tra chéo số dư kho, nhu cầu, cam kết và điểm yêu cầu vật phẩm (không tự động sửa dữ liệu).",
       [el("button", { type: "button", className: "btn btn-primary", onClick: runCheck }, "Chạy lại đối soát")],
     ),

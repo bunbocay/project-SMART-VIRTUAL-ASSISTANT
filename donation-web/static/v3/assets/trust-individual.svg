@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Mô hình cá nhân không trung gian">
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="#FFF7E6" stroke="#EDD096" stroke-width="2"/>
+  <g stroke="#9E302A" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 16 34 C 16 24, 26 20, 32 26 C 38 20, 48 24, 48 34 C 48 44, 32 50, 32 50 C 32 50, 16 44, 16 34 Z" fill="#FBECEB"/>
+    <path d="M 24 34 L 30 40 L 42 28"/>
+  </g>
+</svg>

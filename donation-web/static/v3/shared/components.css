@@ -11,6 +11,11 @@ h1 { font-size: 1.9rem; line-height: 1.25; margin-bottom: var(--space-2); letter
 h2 { font-size: 1.38rem; line-height: 1.3; margin-bottom: var(--space-3); font-weight: 750; }
 h3 { font-size: 1.12rem; line-height: 1.35; margin-bottom: var(--space-2); font-weight: 700; }
 
+/* Tránh sticky header che phần đầu nội dung khi cuộn hoặc nhảy anchor */
+h1, h2, h3, main[tabindex="-1"], section[id], article[id], [data-scroll-target] {
+  scroll-margin-top: calc(var(--header-height) + 20px);
+}
+
 /* Header & App Shell */
 .app-shell {
   min-height: 100vh;
@@ -73,24 +78,28 @@ h3 { font-size: 1.12rem; line-height: 1.35; margin-bottom: var(--space-2); font-
   font-size: 1rem;
 }
 
-.menu-toggle {
-  display: none;
+.sidebar-open-btn {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  background: var(--surface);
-  border: 1.5px solid var(--control-border);
-  border-radius: var(--radius-sm);
-  padding: 8px 14px;
   min-height: 44px;
-  font-weight: 700;
-  cursor: pointer;
+}
+
+.sidebar-open-btn[hidden] {
+  display: none;
+}
+
+.sidebar-close-btn {
+  align-self: flex-end;
+  min-height: 44px;
 }
 
 .shell-body {
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   flex: 1;
+  transition: grid-template-columns 0.22s ease;
 }
 
 .app-sidebar {
@@ -100,6 +109,31 @@ h3 { font-size: 1.12rem; line-height: 1.35; margin-bottom: var(--space-2); font-
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  min-width: 0;
+  transition: opacity 0.18s ease, transform 0.22s ease;
+}
+
+.app-shell.sidebar-collapsed .shell-body {
+  grid-template-columns: 0px minmax(0, 1fr);
+}
+
+.app-shell.sidebar-collapsed .app-sidebar {
+  padding-left: 0;
+  padding-right: 0;
+  border-right-color: transparent;
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.app-shell.sidebar-collapsed .app-main {
+  max-width: min(1440px, 100%);
+}
+
+body.drawer-scroll-lock,
+body.modal-scroll-lock {
+  overflow: hidden;
 }
 
 .nav-section-label {
@@ -770,6 +804,13 @@ h3 { font-size: 1.12rem; line-height: 1.35; margin-bottom: var(--space-2); font-
   max-width: 860px;
 }
 
+.modal-dialog-xl {
+  width: min(92vw, 1160px);
+  max-width: 1160px;
+  max-height: 90vh;
+  padding: var(--space-6) var(--space-8);
+}
+
 .modal-header {
   display: flex;
   align-items: flex-start;
@@ -809,23 +850,28 @@ h3 { font-size: 1.12rem; line-height: 1.35; margin-bottom: var(--space-2); font-
 }
 
 @media (max-width: 991px) {
-  .menu-toggle {
+  .sidebar-open-btn {
     display: inline-flex;
   }
 
-  .shell-body {
+  .shell-body,
+  .app-shell.sidebar-collapsed .shell-body {
     grid-template-columns: 1fr;
   }
 
-  .app-sidebar {
+  .app-sidebar,
+  .app-shell.sidebar-collapsed .app-sidebar {
     position: fixed;
-    top: var(--header-height);
-    left: 0;
-    bottom: 0;
-    width: min(300px, 86vw);
-    z-index: 60;
+    inset: 0 auto 0 0;
+    width: min(310px, 86vw);
+    z-index: 80;
+    padding: var(--space-4);
+    border-right: 1px solid var(--border);
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
     transform: translateX(-105%);
-    transition: transform 0.2s ease;
+    transition: transform 0.22s ease;
     overflow-y: auto;
     box-shadow: var(--shadow-md);
   }
@@ -837,9 +883,9 @@ h3 { font-size: 1.12rem; line-height: 1.35; margin-bottom: var(--space-2); font-
   .sidebar-backdrop.is-open {
     display: block;
     position: fixed;
-    inset: var(--header-height) 0 0 0;
-    background: rgba(48, 37, 31, 0.45);
-    z-index: 50;
+    inset: 0;
+    background: rgba(48, 37, 31, 0.48);
+    z-index: 70;
   }
 
   .app-main {
@@ -874,6 +920,13 @@ h3 { font-size: 1.12rem; line-height: 1.35; margin-bottom: var(--space-2); font-
   }
 
   .modal-dialog {
+    padding: var(--space-4);
+  }
+
+  .modal-dialog-xl {
+    width: calc(100vw - 20px);
+    max-width: calc(100vw - 20px);
+    max-height: 90vh;
     padding: var(--space-4);
   }
 
@@ -952,4 +1005,44 @@ h3 { font-size: 1.12rem; line-height: 1.35; margin-bottom: var(--space-2); font-
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: var(--space-3);
   align-items: end;
+}
+
+/* Cụm nút điều hướng đồng bộ (thay cho liên kết chữ đỏ gạch chân) */
+.nav-btn-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: var(--space-3) 0 var(--space-4);
+}
+
+.standalone-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: rgba(255, 253, 249, 0.96);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+  padding: var(--space-2) var(--space-5);
+}
+
+.standalone-topbar-inner {
+  max-width: 1180px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.standalone-topbar .nav-btn-group {
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell-body,
+  .app-sidebar {
+    transition: none !important;
+  }
 }

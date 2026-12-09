@@ -1,3 +1,4 @@
+import { formatResponseErrorVi } from "../shared/i18n-vi.js";
 const TOKEN_KEY = 'f6u_v3_token';
 
 const getToken = () => sessionStorage.getItem(TOKEN_KEY) || '';
@@ -11,7 +12,7 @@ async function api(path, options = {}) {
   const res = await fetch(path, { ...options, headers });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  if (!res.ok) throw new Error(formatResponseErrorVi(data, res.status));
   return data;
 }
 
@@ -30,7 +31,7 @@ async function refreshQueue() {
       return;
     }
     const table=node('table'), head=node('thead'), header=node('tr'), tbody=node('tbody');
-    header.append(...['Request / Line','Approved At (UTC)','Item','Subtype','Min Cond','Remaining','Requirements'].map(x=>node('th',x)));
+    header.append(...['Phiếu / Mục','Thời điểm duyệt','Vật phẩm','Phân loại','Tình trạng tối thiểu','Còn thiếu','Yêu cầu thuộc tính'].map(x=>node('th',x)));
     head.append(header);table.append(head,tbody);
     for(const q of items) {
       const tr=node('tr');tr.append(...[`#${q.request_id} / line ${q.line_order} (#${q.request_line_id})`,q.approved_at,q.item_type_id,q.subtype || 'ANY',q.min_condition,q.quantity,JSON.stringify(q.requirements || {})].map(x=>node('td',x)));tbody.append(tr);
@@ -51,7 +52,7 @@ async function syncAuth() {
   }
   try {
     const me = await api('/api/v3/auth/me');
-    statusEl.textContent = `Đã đăng nhập: ${me.display_name} (${me.role})`;
+    statusEl.textContent = `Đã đăng nhập: ${me.display_name}`;
     logoutBtn.hidden = false;
   } catch {
     setToken('');

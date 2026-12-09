@@ -22,6 +22,11 @@ import {
   translateFieldPath,
 } from "./i18n-vi.js";
 import {
+  CATALOG_REFERENCE_DISCLAIMER,
+  createCatalogItemCard,
+  createVisualInspectorPanel,
+} from "./catalog-visuals.js";
+import {
   findStaleFieldKeys,
   formatAiAllowanceLabel,
   generateOperationKey,
@@ -34,229 +39,331 @@ import {
   validateConditionalLine,
 } from "./phase2-rules.js";
 
-export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
+const VALID_CATALOG_CATEGORIES = new Set([
+  "ALL",
+  "SCHOOL_SUPPLIES",
+  "CLOTHING",
+  "PACKAGED_FOOD",
+  "BEVERAGE",
+  "OTHER",
+]);
+
+export function renderCatalogExplorer({
+  signal,
+  allowModeSwitch = true,
+  initialCategory = null,
+  defaultMode = "donation",
+}) {
   const searchInput = el("input", {
     id: "catalog-search-input",
     type: "search",
     className: "input",
-    placeholder: "Tìm tên vật phẩm hoặc từ địa phương (ví dụ: cục gôm, cuốn tập, vở ô ly, mì tôm, balo học sinh...)",
+    placeholder: "Tìm tên vật phẩm hoặc cách gọi địa phương: cục gôm, cuốn tập, mì tôm, balo học sinh...",
   });
-  const modeSelect = el(
-    "select",
-    { className: "select", "aria-label": "Chế độ xem thuộc tính" },
-    el("option", { value: "donation" }, "Góc nhìn Người quyên góp"),
-    el("option", { value: "request" }, "Góc nhìn Người nhận hỗ trợ"),
-  );
 
   const policyBox = el("div", { className: "stack" });
   const aliasHintBox = el("div", { className: "stack" });
+  const categoryBar = el("div", { className: "catalog-category-bar", role: "group", "aria-label": "Lọc theo nhóm vật phẩm" });
   const resultsBox = el("div", { className: "stack" });
-  const inspectorBox = el("div", { className: "stack" });
 
   let activeController = null;
+  let catalogLoadSeq = 0;
+  let allFetchedItems = [];
+  let activeSearchQuery = "";
+  const normalizedInitCat = String(initialCategory || "ALL").trim().toUpperCase();
+  let selectedCategory = VALID_CATALOG_CATEGORIES.has(normalizedInitCat) ? normalizedInitCat : "ALL";
+  const initialRoleMode = defaultMode === "request" ? "request" : "donation";
 
-  async function inspectItemFields(item, triggerBtn = null) {
-    clear(inspectorBox);
-    inspectorBox.appendChild(
-      el(
-        "section",
-        { className: "sub-card", role: "status" },
-        el("p", { className: "muted", style: "margin:0" }, `Đang tải thuộc tính chi tiết của ${tItem(item.id)}...`),
-      ),
-    );
-    try {
-      const mode = modeSelect.value;
-      const spec = await api.getCatalogFields(item.id, mode, { signal });
-      clear(inspectorBox);
+  const CATEGORIES = [
+    ["ALL", "Tất cả"],
+    ["SCHOOL_SUPPLIES", tCategory("SCHOOL_SUPPLIES")],
+    ["CLOTHING", tCategory("CLOTHING")],
+    ["PACKAGED_FOOD", tCategory("PACKAGED_FOOD")],
+    ["BEVERAGE", tCategory("BEVERAGE")],
+    ["OTHER", tCategory("OTHER")],
+  ];
 
-      const fieldRows = (spec.fields || []).map((f) =>
-        el(
-          "tr",
-          {},
-          el(
-            "td",
-            {},
-            el("strong", {}, tAttrKey(f.key)),
-            f.submit_requires === "YES"
-              ? el("div", { className: "small", style: "color:var(--brand);font-weight:700;" }, "Cần xác nhận \"Có\" trước khi gửi")
-              : null,
-          ),
-          el("td", {}, tKind(f.kind)),
-          el("td", {}, f.required ? "Bắt buộc" : "Tùy chọn"),
-          el("td", {}, tOperator(f.operator || "eq")),
-          el(
-            "td",
-            {},
-            Array.isArray(f.values)
-              ? f.values.map((v) => tEnumValue(v, f.key)).join(", ")
-              : f.min !== undefined || f.max !== undefined
-                ? `Từ ${f.min ?? "0"} đến ${f.max ?? "không giới hạn"}`
-                : "Văn bản ngắn (1–150 ký tự)",
-          ),
-        ),
-      );
-
-      const closeInspectorBtn = el(
-        "button",
-        {
-          type: "button",
-          className: "btn btn-secondary btn-sm",
-          onClick: () => {
-            clear(inspectorBox);
-            if (triggerBtn && triggerBtn.isConnected) triggerBtn.focus();
-          },
-        },
-        "× Đóng chi tiết",
-      );
-
-      const subtypesText = (spec.subtype?.options || []).map((s) => tSubtype(s, spec.item_type_id)).join(", ");
-
-      inspectorBox.appendChild(
-        el(
-          "section",
-          { className: "sub-card stack" },
-          el(
-            "div",
-            { className: "inline-between" },
-            el("h3", { style: "margin:0" }, `Chi tiết thuộc tính: ${tItem(spec.item_type_id)}`),
-            closeInspectorBtn,
-          ),
-          el(
-            "p",
-            { className: "small muted", style: "margin:0" },
-            `Nhóm: ${tCategory(spec.category)} · Đơn vị tính: ${tUnit(spec.unit)} · Phân loại (${spec.subtype?.required ? "bắt buộc chọn" : "tùy chọn"}): ${subtypesText || "Thông dụng"}`,
-          ),
-          fieldRows.length
-            ? el(
-                "div",
-                { className: "table-wrap" },
-                el(
-                  "table",
-                  { className: "data-table" },
-                  el(
-                    "thead",
-                    {},
-                    el(
-                      "tr",
-                      {},
-                      el("th", {}, "Thuộc tính"),
-                      el("th", {}, "Định dạng"),
-                      el("th", {}, "Mức yêu cầu"),
-                      el("th", {}, "Cách so khớp"),
-                      el("th", {}, "Giá trị cho phép"),
-                    ),
-                  ),
-                  el("tbody", {}, fieldRows),
-                ),
-              )
-            : el("p", { className: "muted", style: "margin:0" }, "Loại vật phẩm này không yêu cầu thêm thuộc tính bổ sung."),
-        ),
-      );
-      closeInspectorBtn.focus();
-    } catch (err) {
-      if (err instanceof ApiError && err.code === "ABORTED") return;
-      clear(inspectorBox);
-      inspectorBox.appendChild(createAlert("danger", "Không tải được chi tiết thuộc tính", formatApiErrorVi(err)));
+  function setBodyModalLock(locked) {
+    if (typeof document !== "undefined" && document.body && document.body.classList) {
+      document.body.classList.toggle("modal-scroll-lock", Boolean(locked));
     }
   }
 
-  async function loadCatalog(queryText) {
-    if (activeController) activeController.abort();
-    activeController = new AbortController();
-    const localSignal = activeController.signal;
-    if (signal) {
-      signal.addEventListener("abort", () => activeController.abort(), { once: true });
+  if (signal && typeof signal.addEventListener === "function") {
+    signal.addEventListener("abort", () => {
+      if (activeController) activeController.abort();
+      setBodyModalLock(false);
+    }, { once: true });
+  }
+
+  function syncCategoryButtons() {
+    for (const btn of catButtons) {
+      const active = btn.dataset.catCode === selectedCategory;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
+  }
+
+  const catButtons = CATEGORIES.map(([code, label]) => {
+    const btn = el(
+      "button",
+      {
+        type: "button",
+        className: code === selectedCategory ? "catalog-cat-btn is-active" : "catalog-cat-btn",
+        "aria-pressed": String(code === selectedCategory),
+        dataset: { catCode: code },
+      },
+      label,
+    );
+    btn.addEventListener("click", () => {
+      selectedCategory = code;
+      syncCategoryButtons();
+      renderFilteredItems();
+    });
+    return btn;
+  });
+  categoryBar.append(...catButtons);
+
+  function openItemDetailModal(item, initialSubtype = null) {
+    const modalBody = el("div", { className: "stack" });
+    setBodyModalLock(true);
+
+    const modalController = new AbortController();
+    let reqController = null;
+    let modalSeq = 0;
+    let currentMode = initialRoleMode;
+    let currentSubtype = initialSubtype;
+    let closed = false;
+
+    const cleanupModal = () => {
+      if (closed) return;
+      closed = true;
+      modalSeq++;
+      if (reqController) {
+        reqController.abort();
+        reqController = null;
+      }
+      modalController.abort();
+      setBodyModalLock(false);
+    };
+
+    if (signal && typeof signal.addEventListener === "function") {
+      signal.addEventListener("abort", cleanupModal, { once: true });
     }
 
-    clear(aliasHintBox);
-    const aliasHint = resolveAliasHint(queryText);
-    if (aliasHint) {
-      const tone = aliasHint.status === "UNSUPPORTED" || aliasHint.status === "NEGATIVE_CONTEXT" ? "warning" : "info";
-      aliasHintBox.appendChild(createAlert(tone, null, aliasHint.message));
-    }
+    async function loadSpecIntoModal(viewMode, activeSub) {
+      if (closed) return;
+      currentMode = viewMode === "request" ? "request" : "donation";
+      currentSubtype = activeSub;
+      if (reqController) reqController.abort();
+      reqController = new AbortController();
+      const localSignal = reqController.signal;
+      const seq = ++modalSeq;
 
-    clear(resultsBox);
-    resultsBox.appendChild(el("p", { className: "muted", role: "status" }, "Đang tải danh mục vật phẩm..."));
-
-    try {
-      const data = await api.getCatalog(queryText, { signal: localSignal });
-      clear(resultsBox);
-      clear(policyBox);
-
-      const items = Array.isArray(data?.items) ? data.items : [];
-      if (data?.policy_status && data.policy_status !== "ACTIVE") {
-        policyBox.appendChild(
-          createAlert(
-            "warning",
-            "Chính sách hạn mức đang ở chế độ dự thảo",
-            "Điểm yêu cầu vật phẩm hiển thị dưới đây là mức tham chiếu ban đầu và chỉ áp dụng vận hành khi quản trị viên kích hoạt chính sách.",
+      clear(modalBody);
+      modalBody.appendChild(
+        el(
+          "div",
+          { className: "sub-card", role: "status" },
+          el(
+            "p",
+            { className: "muted", style: "margin:0" },
+            `Đang tải ${currentMode === "request" ? "điều kiện yêu cầu" : "thông tin quyên góp"} của ${tItem(item.id)}...`,
+          ),
+        ),
+      );
+      try {
+        const [spec] = await Promise.all([
+          api.getCatalogFields(item.id, currentMode, { signal: localSignal }),
+          syncPhase2Presentation({ signal: localSignal }),
+        ]);
+        if (closed || seq !== modalSeq) return;
+        const validSubs = Array.isArray(spec?.subtype?.options) ? spec.subtype.options : [];
+        const resolvedSub = validSubs.includes(currentSubtype) ? currentSubtype : (validSubs[0] || currentSubtype);
+        clear(modalBody);
+        modalBody.appendChild(
+          createVisualInspectorPanel({
+            item,
+            spec,
+            mode: currentMode,
+            initialSubtype: resolvedSub,
+            presentation: getActivePresentation(),
+            embeddedInModal: true,
+            onModeChange: allowModeSwitch
+              ? (nextMode, selectedSub) => loadSpecIntoModal(nextMode, selectedSub)
+              : null,
+          }),
+        );
+      } catch (err) {
+        if (closed || seq !== modalSeq || (err instanceof ApiError && err.code === "ABORTED")) return;
+        clear(modalBody);
+        modalBody.appendChild(
+          el(
+            "div",
+            { className: "stack" },
+            createAlert("danger", "Không tải được chi tiết thuộc tính", formatApiErrorVi(err)),
+            el(
+              "div",
+              { className: "inline-row" },
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-secondary btn-sm",
+                  onClick: () => loadSpecIntoModal(currentMode, currentSubtype),
+                },
+                "Thử lại",
+              ),
+            ),
           ),
         );
       }
+    }
 
-      if (items.length === 0) {
-        resultsBox.appendChild(
-          createEmptyState({
-            title: "Không tìm thấy vật phẩm phù hợp",
-            description: "Thử tìm bằng tên quen thuộc hơn (ví dụ: vở ô ly, balo học sinh, áo khoác, mì gói). Hệ thống chỉ hỗ trợ 34 loại vật phẩm chuẩn.",
-          }),
-        );
-        return;
+    createModal({
+      title: `${tItem(item.id)} · ${tCategory(item.category)}`,
+      bodyNode: modalBody,
+      closeLabel: "Đóng chi tiết",
+      showConfirm: false,
+      confirmUnsaved: false,
+      size: "xl",
+      signal,
+      onClose: cleanupModal,
+    });
+
+    loadSpecIntoModal(currentMode, currentSubtype);
+  }
+
+  function resetAllFiltersAndReload() {
+    selectedCategory = "ALL";
+    activeSearchQuery = "";
+    searchInput.value = "";
+    clear(aliasHintBox);
+    syncCategoryButtons();
+    if (typeof window !== "undefined" && window.location && window.location.hash.includes("?category=")) {
+      const basePath = window.location.hash.split("?")[0];
+      if (window.history && typeof window.history.replaceState === "function") {
+        window.history.replaceState(null, "", basePath);
       }
+    }
+    loadCatalog("");
+  }
 
-      const tbody = el(
-        "tbody",
-        {},
-        items.map((item) => {
-          const unit = tUnit(item.unit);
-          const cat = tCategory(item.category);
-          const subtypes =
-            Array.isArray(item.subtypes) && item.subtypes.length
-              ? item.subtypes.map((s) => tSubtype(s, item.id)).join(", ")
-              : "Thông dụng";
-          const aliases =
-            Array.isArray(item.aliases) && item.aliases.length
-              ? `Cách gọi khác: ${item.aliases.join(", ")}`
-              : "";
-          const inspectBtn = el(
-            "button",
-            {
-              type: "button",
-              className: "btn btn-secondary btn-sm",
-              onClick: (e) => inspectItemFields(item, e.currentTarget),
-            },
-            "Xem thuộc tính",
-          );
-          return el(
-            "tr",
-            {},
-            el(
-              "td",
-              {},
-              el("strong", {}, tItem(item.id)),
-              aliases ? el("div", { className: "small muted" }, aliases) : null,
-            ),
-            el("td", {}, cat),
-            el("td", {}, unit),
-            el("td", {}, subtypes),
-            el(
-              "td",
-              { className: "tabular-nums" },
-              item.token_cost !== undefined ? `${formatNumberVN(item.token_cost)} điểm / ${unit}` : "—",
-            ),
-            el("td", {}, inspectBtn),
-          );
-        }),
+  function renderFilteredItems() {
+    clear(resultsBox);
+    const items = selectedCategory === "ALL"
+      ? allFetchedItems
+      : allFetchedItems.filter((it) => it.category === selectedCategory);
+
+    if (selectedCategory !== "ALL" || activeSearchQuery !== "") {
+      const resetAllBtn = el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-outline-brand btn-sm",
+          onClick: resetAllFiltersAndReload,
+        },
+        "Xem tất cả 34 vật phẩm",
       );
+      const filterDescParts = [];
+      if (selectedCategory !== "ALL") filterDescParts.push(`nhóm ${tCategory(selectedCategory)}`);
+      if (activeSearchQuery) filterDescParts.push(`từ khóa "${activeSearchQuery}"`);
 
       resultsBox.appendChild(
         el(
           "div",
-          { className: "table-wrap" },
+          { className: "catalog-active-filter inline-between", role: "status" },
+          el(
+            "span",
+            { className: "small" },
+            "Đang lọc theo ",
+            el("strong", {}, filterDescParts.join(" · ")),
+            ` (${formatNumberVN(items.length)} loại)`,
+          ),
+          resetAllBtn,
+        ),
+      );
+    }
+
+    if (items.length === 0) {
+      resultsBox.appendChild(
+        createEmptyState({
+          title: "Không tìm thấy vật phẩm phù hợp",
+          description: "Thử tìm bằng tên quen thuộc hơn như vở ô ly, balo học sinh, áo khoác, mì gói hoặc đặt lại bộ lọc. Hệ thống hỗ trợ 34 loại vật phẩm chuẩn.",
+        }),
+      );
+      return;
+    }
+
+    resultsBox.appendChild(
+      el(
+        "div",
+        { className: "inline-between" },
+        el(
+          "p",
+          { className: "small muted", style: "margin:0" },
+          `Đang hiển thị ${formatNumberVN(items.length)} loại vật phẩm · Danh mục không phản ánh số lượng tồn kho hiện tại.`,
+        ),
+        el("span", { className: "catalog-ref-badge" }, CATALOG_REFERENCE_DISCLAIMER),
+      ),
+    );
+
+    const grid = el(
+      "div",
+      { className: "catalog-visual-grid" },
+      items.map((item) =>
+        createCatalogItemCard({
+          item,
+          onInspect: (targetItem, activeSub) => openItemDetailModal(targetItem, activeSub),
+        }),
+      ),
+    );
+    resultsBox.appendChild(grid);
+
+    const compactRows = items.map((item) => {
+      const unit = tUnit(item.unit);
+      const subtypes = Array.isArray(item.subtypes) && item.subtypes.length
+        ? item.subtypes.map((s) => tSubtype(s, item.id)).join(", ")
+        : "Thông dụng";
+      return el(
+        "tr",
+        {},
+        el("td", {}, el("strong", {}, tItem(item.id))),
+        el("td", {}, tCategory(item.category)),
+        el("td", {}, unit),
+        el("td", {}, subtypes),
+        el(
+          "td",
+          { className: "tabular-nums" },
+          item.token_cost !== undefined ? `${formatNumberVN(item.token_cost)} điểm / ${unit}` : "—",
+        ),
+        el(
+          "td",
+          {},
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              onClick: () => openItemDetailModal(item, null),
+            },
+            "Xem sơ đồ",
+          ),
+        ),
+      );
+    });
+
+    resultsBox.appendChild(
+      el(
+        "details",
+        { className: "catalog-table-details" },
+        el("summary", {}, `Xem dạng bảng đối chiếu rút gọn · ${formatNumberVN(items.length)} loại`),
+        el(
+          "div",
+          { className: "table-wrap", style: "margin-top: 10px;" },
           el(
             "table",
             { className: "data-table" },
-            el("caption", {}, `Danh mục vật phẩm hỗ trợ (${formatNumberVN(items.length)} loại — không phản ánh tồn kho hiện tại)`),
             el(
               "thead",
               {},
@@ -268,15 +375,51 @@ export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
                 el("th", { scope: "col" }, "Đơn vị"),
                 el("th", { scope: "col" }, "Phân loại"),
                 el("th", { scope: "col" }, "Điểm yêu cầu"),
-                el("th", { scope: "col" }, "Thuộc tính"),
+                el("th", { scope: "col" }, "Chi tiết"),
               ),
             ),
-            tbody,
+            el("tbody", {}, compactRows),
           ),
         ),
-      );
+      ),
+    );
+  }
+
+  async function loadCatalog(queryText) {
+    if (activeController) activeController.abort();
+    activeController = new AbortController();
+    const localSignal = activeController.signal;
+    const mySeq = ++catalogLoadSeq;
+    activeSearchQuery = String(queryText || "").trim();
+
+    clear(aliasHintBox);
+    const aliasHint = resolveAliasHint(activeSearchQuery);
+    if (aliasHint) {
+      const tone = aliasHint.status === "UNSUPPORTED" || aliasHint.status === "NEGATIVE_CONTEXT" ? "warning" : "info";
+      aliasHintBox.appendChild(createAlert(tone, null, aliasHint.message));
+    }
+
+    clear(resultsBox);
+    resultsBox.appendChild(el("p", { className: "muted", role: "status" }, "Đang tải danh mục vật phẩm..."));
+
+    try {
+      const data = await api.getCatalog(activeSearchQuery, { signal: localSignal });
+      if (mySeq !== catalogLoadSeq) return;
+      clear(policyBox);
+
+      allFetchedItems = Array.isArray(data?.items) ? data.items : [];
+      if (data?.policy_status && data.policy_status !== "ACTIVE") {
+        policyBox.appendChild(
+          createAlert(
+            "warning",
+            "Chính sách hạn mức đang ở chế độ dự thảo",
+            "Điểm yêu cầu vật phẩm hiển thị dưới đây là mức tham chiếu ban đầu và chỉ áp dụng vận hành khi quản trị viên kích hoạt chính sách.",
+          ),
+        );
+      }
+      renderFilteredItems();
     } catch (err) {
-      if (err instanceof ApiError && err.code === "ABORTED") return;
+      if (mySeq !== catalogLoadSeq || (err instanceof ApiError && err.code === "ABORTED")) return;
       clear(resultsBox);
       resultsBox.appendChild(createAlert("danger", "Không tải được danh mục", formatApiErrorVi(err)));
     }
@@ -292,13 +435,12 @@ export function renderCatalogExplorer({ signal, allowModeSwitch = true }) {
       },
     },
     el("div", { style: "flex: 1 1 280px;" }, el("label", { className: "sr-only", for: "catalog-search-input" }, "Tìm vật phẩm"), searchInput),
-    allowModeSwitch ? el("div", { style: "flex: 0 1 260px;" }, modeSelect) : null,
     el("button", { type: "submit", className: "btn btn-primary" }, "Tìm kiếm"),
   );
 
   loadCatalog("");
 
-  return el("section", { className: "card stack" }, policyBox, controlsRow, aliasHintBox, inspectorBox, resultsBox);
+  return el("section", { className: "card stack" }, policyBox, controlsRow, categoryBar, aliasHintBox, resultsBox);
 }
 
 /**
@@ -312,7 +454,7 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
 
   const allowanceBadge = el("span", { className: "badge badge-info" }, "Đang kiểm tra lượt hỗ trợ AI...");
   const btnTabAi = el("button", { type: "button", className: "btn btn-primary btn-sm", "aria-pressed": "true" }, "Trợ lý AI điền nháp");
-  const btnTabManual = el("button", { type: "button", className: "btn btn-secondary btn-sm", "aria-pressed": "false" }, "Nhập thủ công (giữ bản nháp)");
+  const btnTabManual = el("button", { type: "button", className: "btn btn-secondary btn-sm", "aria-pressed": "false" }, "Nhập thủ công");
 
   const textarea = el("textarea", {
     id: `ai-draft-text-${mode}`,
@@ -439,7 +581,7 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
       const tone = status === "READY" ? "success" : "warning";
       const title =
         status === "READY"
-          ? "Đã tạo xong bản nháp gợi ý (chưa lưu vào hệ thống)"
+          ? "Đã tạo xong bản nháp gợi ý — chưa lưu vào hệ thống"
           : "Cần bạn kiểm tra và bổ sung thêm vài thông tin";
 
       const detailNodes = [
@@ -451,7 +593,7 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
       ];
 
       if (phase2Meta?.source === "OFFLINE") {
-        detailNodes.push(el("p", { className: "small muted", style: "margin-bottom: 8px;" }, "Phân tích bằng bộ nhận diện cục bộ (không tiêu tốn lượt hỗ trợ AI)."));
+        detailNodes.push(el("p", { className: "small muted", style: "margin-bottom: 8px;" }, "Phân tích bằng bộ nhận diện cục bộ, không tiêu tốn lượt hỗ trợ AI."));
       }
 
       if (missing.length > 0) {
@@ -494,9 +636,9 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
           el(
             "div",
             { className: "alert alert-warning stack", role: "status" },
-            el("div", { className: "alert-title" }, "Bạn đã dùng hết lượt hỗ trợ AI hôm nay (429)"),
+            el("div", { className: "alert-title" }, "Bạn đã dùng hết lượt hỗ trợ AI hôm nay"),
             el("p", { style: "margin:0" }, "Bản nháp hiện tại của bạn vẫn được giữ nguyên. Hết lượt AI không ảnh hưởng tới Điểm yêu cầu vật phẩm — bạn có thể tiếp tục nhập thủ công bình thường."),
-            el("div", { className: "inline-row" }, el("button", { type: "button", className: "btn btn-primary btn-sm", onClick: () => setMode("manual") }, "Chuyển sang nhập thủ công (giữ bản nháp)")),
+            el("div", { className: "inline-row" }, el("button", { type: "button", className: "btn btn-primary btn-sm", onClick: () => setMode("manual") }, "Chuyển sang nhập thủ công")),
           ),
         );
       } else if (st === 503) {
@@ -504,14 +646,14 @@ export function createAiDraftAssistant({ mode, onApplyDraft, signal }) {
           el(
             "div",
             { className: "alert alert-warning stack", role: "status" },
-            el("div", { className: "alert-title" }, "Dịch vụ AI hiện tạm chưa sẵn sàng (503)"),
+            el("div", { className: "alert-title" }, "Dịch vụ AI hiện tạm chưa sẵn sàng"),
             el("p", { style: "margin:0" }, "Mọi dòng vật phẩm bạn đang nhập bên dưới vẫn được giữ nguyên. Hãy tiếp tục nhập thủ công."),
             el("div", { className: "inline-row" }, el("button", { type: "button", className: "btn btn-primary btn-sm", onClick: () => setMode("manual") }, "Chuyển sang nhập thủ công")),
           ),
         );
       } else if (st === 409) {
         feedbackBox.appendChild(
-          createAlert("info", "Thao tác này đã được xử lý trước đó (409)", "Bản nháp hiện tại của bạn vẫn được giữ nguyên, không bị trừ thêm lượt AI."),
+          createAlert("info", "Thao tác này đã được xử lý trước đó", "Bản nháp hiện tại của bạn vẫn được giữ nguyên, không bị trừ thêm lượt AI."),
         );
         currentOpKey = null;
       } else {

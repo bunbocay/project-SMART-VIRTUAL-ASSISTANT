@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ 3/4 Túi gạo đóng gói 1 kg">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <ellipse cx="136" cy="212" rx="88" ry="9" fill="#EFE7DA" opacity="0.72"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <!-- 3/4 left side gusset fold -->
+        <path d="M 64 62 L 94 46 L 94 198 L 66 184 C 62 146, 62 100, 64 62 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="2.1"/>
+        <line x1="78" y1="54" x2="78" y2="190" stroke="#6E5E52" stroke-width="1.2" stroke-dasharray="3 2"/>
+        <!-- Front face -->
+        <path d="M 94 46 L 198 46 L 204 198 L 94 198 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+        <!-- Top stitched heat seal + carry handle cutout -->
+        <line x1="96" y1="56" x2="198" y2="56" stroke="#77512F" stroke-width="1.4" stroke-dasharray="4 2"/>
+        <rect x="130" y="64" width="36" height="12" rx="6" fill="#FFFDF9" stroke="#231B16" stroke-width="1.7"/>
+        <!-- Center emblem with rice stalks + 1 KG -->
+        <rect x="108" y="90" width="82" height="84" rx="12" fill="#FFF7E6" stroke="#77512F" stroke-width="1.6"/>
+        <path d="M 124 146 C 122 126, 130 112, 140 104 M 174 146 C 176 126, 168 112, 158 104" fill="none" stroke="#E6A844" stroke-width="2.2"/>
+        <ellipse cx="132" cy="116" rx="4" ry="2.2" transform="rotate(-35 132 116)" fill="#E6A844"/>
+        <ellipse cx="166" cy="116" rx="4" ry="2.2" transform="rotate(35 166 116)" fill="#E6A844"/>
+        <text x="149" y="142" text-anchor="middle" font-size="16" font-weight="800" fill="#77512F" font-family="sans-serif">1 KG</text>
+        <text x="149" y="160" text-anchor="middle" font-size="9.5" font-weight="700" fill="#6E5E52" font-family="sans-serif">GẠO SẠCH</text>
+        <polyline points="196,56 208.6,56 224.0,56" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="196" cy="56" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="45.0" width="114.0" height="22" rx="11" fill="#EBF7F0" stroke="#B3DEC6" stroke-width="1.15"/><text x="281.0" y="59.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#1F6B46">Nguyên túi kín *</text><polyline points="196,126 208.6,120 224.0,120" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="196" cy="126" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="109.0" width="114.0" height="22" rx="11" fill="#FFF7E6" stroke="#E5C17B" stroke-width="1.15"/><text x="281.0" y="123.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#231B16">1.000 g (1 kg) *</text><polyline points="198,182 209.7,184 224.0,184" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="198" cy="182" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="173.0" width="96.0" height="22" rx="11" fill="#FBECEB" stroke="#E8BCB8" stroke-width="1.15"/><text x="272.0" y="187.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#9E302A">Hạn sử dụng *</text>
+  </g>
+</svg>

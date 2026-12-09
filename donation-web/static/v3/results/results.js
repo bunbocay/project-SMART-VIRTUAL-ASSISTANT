@@ -1,3 +1,4 @@
+import { formatResponseErrorVi } from "../shared/i18n-vi.js";
 (() => {
   const TOKEN_KEY = "f6u_v3_token";
   let currentUser = null;
@@ -67,9 +68,7 @@
       body = null;
     }
     if (!res.ok) {
-      const detail = body && body.detail
-        ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail))
-        : `HTTP ${res.status}`;
+      const detail = formatResponseErrorVi(body, res.status);
       throw new Error(detail);
     }
     return body;
@@ -77,24 +76,24 @@
 
   function deriveStatus(r) {
     if (r.received_quantity === r.quantity) {
-      return { text: "RECEIVED (Đã nhận đủ online)", cls: "ok" };
+      return { text: "Đã xác nhận nhận đủ", cls: "ok" };
     }
     if (r.cancelled_quantity === r.quantity) {
-      return { text: "CANCELLED (Đã hủy toàn bộ)", cls: "err" };
+      return { text: "Đã hủy toàn bộ", cls: "err" };
     }
     if (r.reserved_quantity === 0 && r.received_quantity + r.cancelled_quantity === r.quantity) {
-      return { text: "COMPLETED_PARTIAL (Đã kết thúc — nhận một phần, hủy phần còn lại)", cls: "info" };
+      return { text: "Hoàn tất một phần", cls: "info" };
     }
     if ((r.received_quantity > 0 || r.cancelled_quantity > 0) && r.reserved_quantity > 0) {
-      return { text: "PARTIALLY_RECEIVED (Giao nhận một phần — còn giữ)", cls: "warn" };
+      return { text: "Đã nhận một phần", cls: "warn" };
     }
     if (r.ready_at && r.reserved_quantity > 0) {
-      return { text: "READY_FOR_PICKUP (Sẵn sàng giao nhận)", cls: "ok" };
+      return { text: "Sẵn sàng trao nhận", cls: "ok" };
     }
     if (r.reserved_quantity > 0) {
-      return { text: "MATCHED (Đã ghép phân bổ)", cls: "warn" };
+      return { text: "Đã ghép phân bổ", cls: "warn" };
     }
-    return { text: "INVALID_STATE (Dữ liệu không nhất quán)", cls: "err" };
+    return { text: "Dữ liệu cần đối soát", cls: "err" };
   }
 
   async function refreshUser() {
@@ -107,7 +106,7 @@
     }
     try {
       currentUser = await api("/auth/me");
-      badge.textContent = `${currentUser.display_name} (${currentUser.role})`;
+      badge.textContent = currentUser.display_name;
       badge.className = "badge ok";
     } catch (_) {
       currentUser = null;
@@ -239,7 +238,7 @@
 
         tbody.appendChild(
           el("tr", {}, [
-            el("td", { text: `#${r.commitment_id} (Run #${r.run_id})` }),
+            el("td", { text: `#${r.commitment_id} · Đợt #${r.run_id}` }),
             el("td", { text: r.item_type_id }),
             el("td", { text: String(r.quantity) }),
             el("td", { text: String(r.received_quantity) }),

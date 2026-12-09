@@ -3,43 +3,50 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>F6U • Admin Request Queue</title>
+  <title>Xiu Nhiều "Tráo" · Hàng chờ nhu cầu</title>
+  <link rel="icon" type="image/svg+xml" href="/static/v3/assets/logo-mark.svg">
   <link rel="stylesheet" href="/static/v3/styles.css">
   <style>
     .row { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; }
-    input, button { font: inherit; padding: .45rem .65rem; border: 1px solid #c5d1dc; border-radius: 6px; }
-    button { background: #17627a; color: #fff; border-color: #17627a; cursor: pointer; }
-    button.secondary { background: #fff; color: #14283a; border-color: #c5d1dc; }
     table { width: 100%; border-collapse: collapse; margin-top: .75rem; font-size: .92rem; }
-    th, td { border-bottom: 1px solid #dce4eb; text-align: left; padding: .5rem; }
-    .muted { color: #526577; font-size: .9rem; }
+    th, td { border-bottom: 1px solid var(--border); text-align: left; padding: .5rem; }
   </style>
 </head>
 <body>
+  <header class="standalone-topbar">
+    <div class="standalone-topbar-inner">
+      <a class="brand-link" href="/#/" aria-label='Xiu Nhiều "Tráo" — Về trang chủ'>
+        <img src="/static/v3/assets/logo-xiu-nhieu-trao.svg" alt='Xiu Nhiều "Tráo"' class="brand-logo-full" height="46">
+        <img src="/static/v3/assets/logo-mark.svg" alt="" aria-hidden="true" class="brand-logo-mark" width="40" height="40">
+        <span class="brand-text-mobile">Xiu Nhiều "Tráo"</span>
+      </a>
+      <nav class="nav-btn-group" aria-label="Điều hướng nhanh">
+        <a class="btn btn-secondary btn-sm" href="/#/">Trang chủ</a>
+        <a class="btn btn-secondary btn-sm" href="/static/v3/recipient/index.html">Cổng người nhận</a>
+        <a class="btn btn-secondary btn-sm" href="/static/v3/admin/index.html">Cổng quản trị</a>
+      </nav>
+    </div>
+  </header>
 <main>
-  <p class="eyebrow">F6U V3 • G4 ADMIN QUEUE</p>
-  <h1>Hàng đợi nhu cầu (Request Queue)</h1>
-  <p><a href="/">← Trang chủ V3</a> · <a href="/static/v3/recipient/index.html">Recipient UI</a></p>
-
+  <h1>Hàng chờ nhu cầu</h1>
   <section>
-    <h2>Đăng nhập Admin</h2>
+    <h2>Đăng nhập Quản trị viên</h2>
     <div id="auth-status" class="muted">Chưa đăng nhập.</div>
     <form id="login-form" class="row" style="margin-top:.75rem">
-      <input id="username" placeholder="Admin username" required>
-      <input id="password" type="password" placeholder="Password" required>
-      <button type="submit">Đăng nhập</button>
-      <button type="button" id="logout-btn" class="secondary" hidden>Đăng xuất</button>
+      <input id="username" class="input" style="max-width:220px" placeholder="Tên đăng nhập quản trị" required>
+      <input id="password" class="input" style="max-width:220px" type="password" placeholder="Mật khẩu" required>
+      <button type="submit" class="btn btn-primary btn-sm">Đăng nhập</button>
+      <button type="button" id="logout-btn" class="btn btn-secondary btn-sm" hidden>Đăng xuất</button>
     </form>
   </section>
-
   <section>
     <div class="row" style="justify-content:space-between">
-      <h2 style="margin:0">Nhu cầu đang chờ phân bổ (APPROVED &amp; remaining &gt; 0)</h2>
-      <button type="button" id="refresh-queue" class="secondary">Làm mới</button>
+      <h2 style="margin:0">Nhu cầu đã duyệt đang chờ phân bổ</h2>
+      <button type="button" id="refresh-queue" class="btn btn-secondary btn-sm">Làm mới</button>
     </div>
-    <div id="queue-container" class="muted" style="margin-top:.75rem">Đăng nhập Admin để xem hàng đợi.</div>
+    <div id="queue-container" class="muted" style="margin-top:.75rem">Đăng nhập Quản trị viên để xem hàng chờ.</div>
   </section>
 </main>
-<script src="/static/v3/queue/queue.js" defer></script>
+<script type="module" src="/static/v3/queue/queue.js" defer></script>
 </body>
 </html>

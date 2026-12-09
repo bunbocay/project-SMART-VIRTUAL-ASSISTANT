@@ -23,6 +23,7 @@ import { deriveCommitmentStatus, getStatusLabel, renderStatusBadge } from "./sta
 import { createAiDraftAssistant, createLineEditorCard, renderCatalogExplorer } from "./catalog-ai-widgets.js";
 import { formatApiErrorVi, tItem, tItemWithSubtype } from "./i18n-vi.js";
 import { createAiAllowanceCard, renderNoticesView, renderOwnerReasonsView } from "./phase2-views.js";
+import { renderHandoverProgressBar, renderRecipientQuotaBars } from "./analytics-charts.js";
 
 function pageHeader(title, subtitle, actions = []) {
   return el(
@@ -34,9 +35,14 @@ function pageHeader(title, subtitle, actions = []) {
 }
 
 function renderTokenCards(t) {
+  const barNode = renderRecipientQuotaBars(t);
   return el(
     "div",
-    { className: "grid-4" },
+    { className: "stack" },
+    barNode,
+    el(
+      "div",
+      { className: "grid-4" },
     [
       ["Điểm yêu cầu trong tháng", t.allowance, `Kỳ ${t.period || "hiện tại"}`],
       ["Điểm còn lại", t.available, "Có thể dùng để gửi yêu cầu mới"],
@@ -50,6 +56,7 @@ function renderTokenCards(t) {
         el("div", { className: "kpi-value tabular-nums" }, formatNumberVN(val)),
         el("div", { className: "kpi-note" }, note),
       ),
+    ),
     ),
   );
 }
@@ -95,7 +102,7 @@ function renderRecipientDashboard({ user, signal }) {
           el(
             "tr",
             {},
-            el("td", {}, el("strong", {}, `Phiếu #${f.id}`), el("span", { className: "small muted" }, ` · Phiên bản ${f.revision}`)),
+            el("td", {}, el("div", { className: "meta-lines" }, el("strong", {}, `Phiếu #${f.id}`), el("span", { className: "small muted" }, `Phiên bản ${f.revision}`))),
             el("td", {}, f.purpose),
             el("td", {}, renderStatusBadge("recipient_form", f.status)),
             el("td", {}, formatDateTimeVN(f.updated_at)),
@@ -251,7 +258,7 @@ export function renderRecipientFormEditor({ editId = null, signal }) {
         el(
           "section",
           { className: "card field" },
-          el("label", { className: "field-label", for: "req-purpose" }, "Mục đích sử dụng * (1–1000 ký tự)"),
+          el("label", { className: "field-label", for: "req-purpose" }, "Mục đích sử dụng *"),
           purposeInput,
         ),
         linesContainer,
@@ -371,7 +378,7 @@ function renderRecipientRequestsList({ signal }) {
                       "Hệ thống sẽ kiểm tra điều kiện hợp lệ, tạm giữ điểm yêu cầu vật phẩm tương ứng và chạy kiểm tra tự động. Nếu đạt hết điều kiện, phiếu sẽ vào hàng chờ phân bổ ngay.",
                     ),
                     onConfirm: async ({ close }) => {
-                      const updated = await api.submitRequest(f.id, { signal });
+                      let updated; try { updated = await api.submitRequest(f.id, { signal }); } catch (err) { throw new Error(formatApiErrorVi(err)); }
                       close();
                       clear(bannerBox);
                       const msg =
@@ -397,7 +404,7 @@ function renderRecipientRequestsList({ signal }) {
                 onClick: async () => {
                   clear(bannerBox);
                   try {
-                    const updated = await api.submitRequest(f.id, { signal });
+                    let updated; try { updated = await api.submitRequest(f.id, { signal }); } catch (err) { throw new Error(formatApiErrorVi(err)); }
                     bannerBox.appendChild(createAlert("info", null, `Trạng thái mới của phiếu #${f.id}: ${getStatusLabel("recipient_form", updated.status)}.`));
                     await loadRequests();
                   } catch (err) {
@@ -430,7 +437,7 @@ function renderRecipientRequestsList({ signal }) {
                     signal,
                     bodyNode: el("p", { style: "margin:0" }, warnText),
                     onConfirm: async ({ close }) => {
-                      const after = await api.cancelRequest(f.id, { signal });
+                      let after; try { after = await api.cancelRequest(f.id, { signal }); } catch (err) { throw new Error(formatApiErrorVi(err)); }
                       close();
                       clear(bannerBox);
                       bannerBox.appendChild(
@@ -460,8 +467,16 @@ function renderRecipientRequestsList({ signal }) {
             el("td", { className: "tabular-nums" }, `${l.token_cost} điểm/đv`),
             el(
               "td",
-              { className: "tabular-nums" },
-              `Cần: ${l.quantity} · Duyệt: ${l.approved_quantity} · Đã ghép: ${l.reserved_quantity} · Đã nhận: ${l.received_quantity} · Còn thiếu: ${l.remaining_quantity}`,
+              { className: "tabular-nums small" },
+              el(
+                "div",
+                { className: "meta-lines" },
+                el("span", {}, `Cần: ${l.quantity}`),
+                el("span", {}, `Duyệt: ${l.approved_quantity}`),
+                el("span", {}, `Đã ghép: ${l.reserved_quantity}`),
+                el("span", {}, `Đã nhận: ${l.received_quantity}`),
+                el("span", {}, `Còn thiếu: ${l.remaining_quantity}`),
+              ),
             ),
           ),
         );
@@ -473,14 +488,15 @@ function renderRecipientRequestsList({ signal }) {
             el(
               "div",
               { className: "inline-between" },
-              el("div", { className: "inline-row" }, el("strong", {}, `Phiếu #${f.id} · Phiên bản ${f.revision}`), renderStatusBadge("recipient_form", f.status)),
+              el("div", { className: "inline-row" }, el("strong", {}, `Phiếu #${f.id}`), el("span", { className: "badge" }, `Phiên bản ${f.revision}`), renderStatusBadge("recipient_form", f.status)),
               el("div", { className: "inline-row" }, actions),
             ),
             el("p", { style: "margin:0" }, el("strong", {}, "Mục đích: "), f.purpose),
             el(
-              "p",
-              { className: "small muted", style: "margin:0" },
-              `Tạo lúc: ${formatDateTimeVN(f.created_at)}${f.approved_at ? ` · Duyệt lúc: ${formatDateTimeVN(f.approved_at)}` : ""}`,
+              "div",
+              { className: "small muted meta-lines" },
+              el("span", {}, `Tạo lúc: ${formatDateTimeVN(f.created_at)}`),
+              f.approved_at ? el("span", {}, `Duyệt lúc: ${formatDateTimeVN(f.approved_at)}`) : null,
             ),
             el(
               "div",
@@ -695,12 +711,13 @@ function renderRecipientResults({ user, signal }) {
           return el(
             "tr",
             {},
-            el("td", {}, el("strong", {}, `#${r.commitment_id}`), el("div", { className: "small muted" }, `Đợt #${r.run_id} · Dòng yêu cầu #${r.request_line_id}`)),
+            el("td", {}, el("strong", {}, `#${r.commitment_id}`), el("div", { className: "small muted meta-lines" }, el("span", {}, `Đợt #${r.run_id}`), el("span", {}, `Dòng yêu cầu #${r.request_line_id}`))),
             el("td", {}, el("strong", {}, itemLabel)),
             el(
               "td",
               { className: "tabular-nums" },
-              `Đã ghép: ${r.quantity} · Đã nhận: ${r.received_quantity} · Đã hủy: ${r.cancelled_quantity} · Đang giữ: ${r.reserved_quantity}`,
+              el("div", { className: "meta-lines small" }, el("span", {}, `Đã ghép: ${r.quantity}`), el("span", {}, `Đã nhận: ${r.received_quantity}`), el("span", {}, `Đã hủy: ${r.cancelled_quantity}`), el("span", {}, `Đang giữ: ${r.reserved_quantity}`)),
+              renderHandoverProgressBar(r),
             ),
             el("td", {}, renderStatusBadge("commitment_derived", derived)),
             actionCell,
@@ -745,7 +762,7 @@ function renderRecipientResults({ user, signal }) {
   );
 }
 
-export function renderRecipientView(route, { user, signal }) {
+export function renderRecipientView(route, { user, signal, queryParams = null }) {
   if (route === "dashboard") return renderRecipientDashboard({ user, signal });
   if (route === "catalog") {
     return el(
@@ -756,7 +773,7 @@ export function renderRecipientView(route, { user, signal }) {
         "Danh mục cho biết các loại vật phẩm và thuộc tính được hỗ trợ tiếp nhận yêu cầu, không phản ánh số lượng đang có trong kho.",
         [el("a", { className: "btn btn-primary", href: "#/recipient/requests/new" }, "+ Tạo phiếu yêu cầu")],
       ),
-      renderCatalogExplorer({ signal, allowModeSwitch: true }),
+      renderCatalogExplorer({ signal, allowModeSwitch: true, initialCategory: queryParams?.get?.("category") || null, defaultMode: "request" }),
     );
   }
   if (route === "requests/new") return renderRecipientFormEditor({ editId: null, signal });

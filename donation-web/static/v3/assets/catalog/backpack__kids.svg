@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ kỹ thuật 3/4 Balo trẻ em cỡ nhỏ 1–19L">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <!-- Subtle technical drafting ground line -->
+  <ellipse cx="148" cy="216" rx="84" ry="8" fill="#EFE7DA" opacity="0.7"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+            <!-- Top loop -->
+            <path d="M 122 66 C 124 52, 146 52, 148 66" fill="#FFFFFF" stroke="#231B16" stroke-width="2"/>
+            <!-- Left side pocket peeking behind (accent trim like image_0dd89a) -->
+            <path d="M 88 144 C 78 146, 76 184, 92 198" fill="#F5EFE6" stroke="#32649B" stroke-width="2.1"/>
+            <path d="M 80 154 L 89 154" stroke="#32649B" stroke-width="1.6"/>
+            <!-- 3/4 main body shell -->
+            <path d="M 90 100 C 92 70, 114 62, 142 62 C 170 62, 194 70, 198 102 L 204 184 C 204 202, 186 210, 148 210 C 106 210, 86 202, 86 182 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+            <!-- 3/4 right depth gusset panel -->
+            <path d="M 174 68 C 190 74, 196 86, 198 106 L 204 184 C 204 198, 194 206, 182 206 C 174 206, 172 194, 172 180 L 172 86 C 172 76, 173 70, 174 68 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="1.9"/>
+            <!-- Right side elastic pocket with twin blue accent trim lines -->
+            <path d="M 172 152 Q 192 156 204 148 L 206 186 C 206 200, 194 206, 182 206 C 174 206, 172 196, 172 184 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="1.9"/>
+            <path d="M 172 154 Q 192 158 204 150 M 172 162 Q 192 166 205 158" fill="none" stroke="#32649B" stroke-width="1.7"/>
+            <!-- Rounded top fold-over flap with double-piping edge + snap button -->
+            <path d="M 96 92 C 98 66, 174 64, 176 92 C 176 126, 158 142, 134 142 C 110 142, 94 126, 96 92 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+            <path d="M 103 90 C 105 72, 168 70, 169 90 C 169 118, 154 133, 134 133 C 114 133, 102 118, 103 90 Z" fill="#FFF7E6" stroke="#231B16" stroke-width="1.4"/>
+            <circle cx="134" cy="116" r="5.5" fill="#FBECEB" stroke="#9E302A" stroke-width="2"/>
+            <!-- Bulging 3D front rounded pocket -->
+            <path d="M 88 164 C 88 150, 102 146, 128 146 C 154 146, 166 150, 168 166 L 168 194 C 168 204, 154 208, 128 208 C 100 208, 86 202, 86 190 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2.1"/>
+            <path d="M 92 158 C 98 172, 152 174, 164 156" fill="none" stroke="#231B16" stroke-width="1.8"/>
+            <path d="M 94 166 C 102 178, 150 179, 162 164" fill="none" stroke="#6E5E52" stroke-width="1.1" stroke-dasharray="3 2"/>
+            <g stroke="#7B6B5F" stroke-width="1.2"><line x1="62" y1="62" x2="62" y2="210"/><line x1="58.5" y1="62" x2="65.5" y2="62"/><line x1="58.5" y1="210" x2="65.5" y2="210"/></g><text x="34" y="131" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Nhỏ</text><text x="34" y="145" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#9E302A">1–19L</text><polyline points="134,116 171.8,58 224.0,58" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="134" cy="116" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="47.0" width="112.9" height="22" rx="11" fill="#FBECEB" stroke="#E8BCB8" stroke-width="1.15"/><text x="280.4" y="61.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#9E302A">Nắp gập &amp; nút cài</text><polyline points="194,156 206.6,118 224.0,118" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="194" cy="156" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="107.0" width="118.6" height="22" rx="11" fill="#EDF4FC" stroke="#B9D4F2" stroke-width="1.15"/><text x="283.3" y="121.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#32649B">2 túi hông co giãn</text><polyline points="152,184 182.2,178 224.0,178" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="152" cy="184" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="167.0" width="130.0" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="289.0" y="181.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Ngăn phụ bo tròn gọn</text>
+  </g>
+</svg>

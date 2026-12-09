@@ -1,3 +1,4 @@
+import { formatResponseErrorVi } from "../shared/i18n-vi.js";
 (() => {
   const TOKEN_KEY = "f6u_v3_token";
   let currentUser = null;
@@ -68,9 +69,7 @@
       body = null;
     }
     if (!res.ok) {
-      const detail = body && body.detail
-        ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail))
-        : `HTTP ${res.status}`;
+      const detail = formatResponseErrorVi(body, res.status);
       const err = new Error(detail);
       err.status = res.status;
       throw err;
@@ -111,24 +110,24 @@
 
   function deriveCommitmentState(r) {
     if (r.received_quantity === r.quantity) {
-      return { label: "RECEIVED (Đã nhận đủ)", cls: "ok" };
+      return { label: "Đã xác nhận nhận đủ", cls: "ok" };
     }
     if (r.cancelled_quantity === r.quantity) {
-      return { label: "CANCELLED (Đã hủy toàn bộ)", cls: "err" };
+      return { label: "Đã hủy toàn bộ", cls: "err" };
     }
     if (r.reserved_quantity === 0 && r.received_quantity + r.cancelled_quantity === r.quantity) {
-      return { label: "COMPLETED_PARTIAL (Đã kết thúc — nhận một phần, hủy phần còn lại)", cls: "info" };
+      return { label: "Hoàn tất một phần", cls: "info" };
     }
     if ((r.received_quantity > 0 || r.cancelled_quantity > 0) && r.reserved_quantity > 0) {
-      return { label: "PARTIALLY_RECEIVED (Đang giao nhận một phần)", cls: "warn" };
+      return { label: "Đã nhận một phần", cls: "warn" };
     }
     if (r.ready_at && r.reserved_quantity > 0) {
-      return { label: "READY_FOR_PICKUP (Sẵn sàng giao nhận)", cls: "ok" };
+      return { label: "Sẵn sàng trao nhận", cls: "ok" };
     }
     if (r.reserved_quantity > 0) {
-      return { label: "MATCHED (Đã ghép phân bổ)", cls: "warn" };
+      return { label: "Đã ghép phân bổ", cls: "warn" };
     }
-    return { label: "INVALID_STATE (Dữ liệu không nhất quán)", cls: "err" };
+    return { label: "Dữ liệu cần đối soát", cls: "err" };
   }
 
   function formatRunMetrics(metrics) {
@@ -153,7 +152,7 @@
     }
     try {
       currentUser = await api("/auth/me");
-      badge.textContent = `${currentUser.display_name} (${currentUser.role})`;
+      badge.textContent = currentUser.display_name;
       badge.className = currentUser.role === "ADMIN" ? "badge ok" : "badge err";
     } catch (_) {
       currentUser = null;
@@ -376,7 +375,7 @@
 
   async function renderRequestsPanel() {
     const panel = document.getElementById("panel-requests");
-    panel.replaceChildren(el("h3", { text: "Phiếu Recipient ngoại lệ (NEEDS_REVIEW)" }));
+    panel.replaceChildren(el("h3", { text: "Phiếu yêu cầu ngoại lệ chờ xem xét" }));
     if (!currentUser || currentUser.role !== "ADMIN") {
       panel.appendChild(el("p", { className: "notice", text: "Vui lòng đăng nhập bằng tài khoản ADMIN." }));
       return;
@@ -461,7 +460,7 @@
 
   async function renderRunsPanel() {
     const panel = document.getElementById("panel-runs");
-    panel.replaceChildren(el("h3", { text: "Phê duyệt / Từ chối phương án phân bổ (PROPOSED -> APPROVED / REJECTED)" }));
+    panel.replaceChildren(el("h3", { text: "Phê duyệt hoặc từ chối đợt phân bổ" }));
     if (!currentUser || currentUser.role !== "ADMIN") {
       panel.appendChild(el("p", { className: "notice", text: "Vui lòng đăng nhập bằng tài khoản ADMIN." }));
       return;
@@ -469,7 +468,7 @@
 
     const runIdInput = el("input", { type: "number", min: "1", placeholder: "Nhập Run ID (VD: 1)" });
     const reasonInput = el("input", { type: "text", placeholder: "Ghi chú quyết định...", style: "min-width: 280px;" });
-    const btnApp = el("button", { type: "button", text: "Phê duyệt Run (Tạo Commitment)" });
+    const btnApp = el("button", { type: "button", text: "Phê duyệt đợt phân bổ" });
     const btnRej = el("button", { type: "button", className: "danger", text: "Từ chối Run" });
 
     async function decide(decision) {
@@ -518,7 +517,7 @@
             el("th", { text: "Trạng thái" }),
             el("th", { text: "Số dòng đề xuất" }),
             el("th", { text: "Chỉ số (E / F / G / J)" }),
-            el("th", { text: "Thời gian tạo (UTC)" }),
+            el("th", { text: "Thời gian tạo" }),
             el("th", { text: "Thao tác" }),
           ]),
         ])
@@ -566,7 +565,7 @@
 
   async function renderCommitmentsPanel() {
     const panel = document.getElementById("panel-commitments");
-    panel.replaceChildren(el("h3", { text: "Danh sách Commitments & Hủy phân bổ (Admin)" }));
+    panel.replaceChildren(el("h3", { text: "Danh sách cam kết & xử lý hủy" }));
     if (!currentUser || currentUser.role !== "ADMIN") {
       panel.appendChild(el("p", { className: "notice", text: "Vui lòng đăng nhập bằng tài khoản ADMIN." }));
       return;

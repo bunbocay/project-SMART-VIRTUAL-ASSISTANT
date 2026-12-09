@@ -1,6 +1,7 @@
 /**
- * App Shell cho Xiu Nhiều "Tráo": Header với logo chiếc gương SVG, RoleNav tách riêng 3 vai trò,
- * Mobile Drawer có quản lý focus & sidebar.inert (R07), Account Menu và Footer Dự án CSC10014 - Nhóm F6U.
+ * App Shell cho Xiu Nhiều "Tráo": Header với logo chiếc gương SVG luôn quay về Trang chủ (#/),
+ * RoleNav tách riêng 3 vai trò, Sidebar ẩn/mở mượt trên cả desktop và mobile/tablet
+ * có quản lý focus & sidebar.inert (R07), Account Menu và Footer Dự án CSC10014 - Nhóm F6U.
  */
 import { el } from "./dom.js";
 import { ROLE_LABELS } from "./status.js";
@@ -30,7 +31,7 @@ export const ROLE_MENUS = {
     { hash: "#/admin", label: "Tổng quan" },
     { hash: "#/admin/donations", label: "Tìm kiếm, Kiểm đếm & Duyệt" },
     { hash: "#/admin/requests", label: "Duyệt yêu cầu ngoại lệ" },
-    { hash: "#/admin/inventory", label: "Kho nguồn cung (5 trạng thái)" },
+    { hash: "#/admin/inventory", label: "Kho nguồn cung" },
     { hash: "#/admin/queue", label: "Hàng chờ nhu cầu" },
     { hash: "#/admin/allocation", label: "Phân bổ A/B/C" },
     { hash: "#/admin/results", label: "Cam kết & trao nhận" },
@@ -40,10 +41,10 @@ export const ROLE_MENUS = {
   ],
 };
 
-function renderBrandLink(href) {
+function renderBrandLink(href = "#/") {
   return el(
     "a",
-    { className: "brand-link", href, "aria-label": `${BRAND_NAME} — Trang chủ` },
+    { className: "brand-link", href, "aria-label": `${BRAND_NAME} — Về trang chủ` },
     el("img", {
       src: "/static/v3/assets/logo-xiu-nhieu-trao.svg",
       alt: BRAND_NAME,
@@ -63,6 +64,7 @@ function renderBrandLink(href) {
 }
 
 export function renderPublicShell({ currentHash, user, contentNode }) {
+  const roleLabel = user ? ROLE_LABELS[user.role] || user.role : "";
   const navActions = user
     ? [
         el(
@@ -74,7 +76,11 @@ export function renderPublicShell({ currentHash, user, contentNode }) {
           },
           "Danh mục vật phẩm",
         ),
-        el("a", { className: "btn btn-primary", href: `#/${user.role.toLowerCase()}` }, "Vào không gian của tôi"),
+        el(
+          "a",
+          { className: "btn btn-primary", href: `#/${user.role.toLowerCase()}` },
+          `Quay lại Bảng điều khiển · ${roleLabel}`,
+        ),
       ]
     : [
         el(
@@ -132,6 +138,7 @@ export function renderPublicShell({ currentHash, user, contentNode }) {
 export function renderAppShell({ user, currentHash, onLogout, contentNode, isMockBanner = false }) {
   const menuItems = ROLE_MENUS[user.role] || [];
   let drawerOpen = false;
+  let desktopCollapsed = false;
 
   const sidebar = el("aside", {
     id: "role-sidebar",
@@ -142,22 +149,23 @@ export function renderAppShell({ user, currentHash, onLogout, contentNode, isMoc
   const toggleBtn = el(
     "button",
     {
+      id: "sidebar-open-btn",
       type: "button",
-      className: "menu-toggle",
-      "aria-expanded": "false",
+      className: "btn btn-secondary btn-sm sidebar-open-btn",
+      "aria-expanded": "true",
       "aria-controls": "role-sidebar",
       "aria-label": "Mở menu điều hướng",
     },
-    "☰ Menu",
+    "☰ Mở menu",
   );
 
   const closeDrawerBtn = el(
     "button",
     {
+      id: "sidebar-close-btn",
       type: "button",
-      className: "btn btn-secondary btn-sm menu-toggle",
-      style: "align-self: flex-end;",
-      "aria-label": "Đóng menu điều hướng",
+      className: "btn btn-secondary btn-sm sidebar-close-btn",
+      "aria-label": "Đóng thanh điều hướng",
     },
     "× Đóng",
   );
@@ -166,35 +174,77 @@ export function renderAppShell({ user, currentHash, onLogout, contentNode, isMoc
 
   const mobileMq = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 991px)") : { matches: false };
 
+  let shell = null;
+
+  function setBodyScrollLock(locked) {
+    if (typeof document !== "undefined" && document.body && document.body.classList) {
+      document.body.classList.toggle("drawer-scroll-lock", Boolean(locked));
+    }
+  }
+
   function syncSidebarInert() {
     const isMobile = Boolean(mobileMq.matches);
-    const hideSidebar = isMobile && !drawerOpen;
+    const hideSidebar = isMobile ? !drawerOpen : desktopCollapsed;
     sidebar.inert = hideSidebar;
     sidebar.setAttribute("aria-hidden", String(hideSidebar));
+    const isExpanded = !hideSidebar;
+    toggleBtn.setAttribute("aria-expanded", String(isExpanded));
+    toggleBtn.setAttribute("aria-label", isExpanded ? "Thu gọn menu điều hướng" : "Mở menu điều hướng");
+    toggleBtn.hidden = !isMobile && !desktopCollapsed;
+    if (shell && shell.classList) {
+      shell.classList.toggle("sidebar-collapsed", !isMobile && desktopCollapsed);
+    }
     if (!isMobile) {
       main.removeAttribute("inert");
+      setBodyScrollLock(false);
     }
   }
 
   function setDrawer(open) {
-    drawerOpen = open;
-    sidebar.classList.toggle("is-open", open);
-    backdrop.classList.toggle("is-open", open);
-    toggleBtn.setAttribute("aria-expanded", String(open));
+    drawerOpen = Boolean(open);
+    sidebar.classList.toggle("is-open", drawerOpen);
+    backdrop.classList.toggle("is-open", drawerOpen);
+    setBodyScrollLock(drawerOpen && Boolean(mobileMq.matches));
     syncSidebarInert();
-    if (open) {
+    if (drawerOpen) {
       main.setAttribute("inert", "");
       const firstLink = sidebar.querySelector("a, button");
-      if (firstLink) firstLink.focus();
+      if (firstLink && typeof firstLink.focus === "function") firstLink.focus();
     } else {
       main.removeAttribute("inert");
-      if (document.activeElement && sidebar.contains(document.activeElement)) {
+      if (typeof document !== "undefined" && document.activeElement && sidebar.contains(document.activeElement)) {
         toggleBtn.focus();
       }
     }
   }
 
-  syncSidebarInert();
+  function setDesktopCollapsed(collapsed) {
+    desktopCollapsed = Boolean(collapsed);
+    syncSidebarInert();
+    if (desktopCollapsed) {
+      if (typeof toggleBtn.focus === "function") toggleBtn.focus();
+    } else {
+      const firstLink = sidebar.querySelector("a, button");
+      if (firstLink && typeof firstLink.focus === "function") firstLink.focus();
+    }
+  }
+
+  function handleCloseSidebar() {
+    if (mobileMq.matches) {
+      setDrawer(false);
+    } else {
+      setDesktopCollapsed(true);
+    }
+  }
+
+  function handleToggleSidebar() {
+    if (mobileMq.matches) {
+      setDrawer(!drawerOpen);
+    } else {
+      setDesktopCollapsed(!desktopCollapsed);
+    }
+  }
+
   const onMqChange = () => {
     if (!mobileMq.matches && drawerOpen) {
       setDrawer(false);
@@ -206,12 +256,15 @@ export function renderAppShell({ user, currentHash, onLogout, contentNode, isMoc
     mobileMq.addEventListener("change", onMqChange);
   }
 
-  toggleBtn.addEventListener("click", () => setDrawer(!drawerOpen));
-  closeDrawerBtn.addEventListener("click", () => setDrawer(false));
+  toggleBtn.addEventListener("click", handleToggleSidebar);
+  closeDrawerBtn.addEventListener("click", handleCloseSidebar);
   backdrop.addEventListener("click", () => setDrawer(false));
 
   const onKeyDown = (event) => {
-    if (event.key === "Escape" && drawerOpen) {
+    if (event.key !== "Escape") return;
+    const hasOpenModal = typeof document !== "undefined" && document.querySelector && document.querySelector(".modal-backdrop");
+    if (hasOpenModal) return;
+    if (drawerOpen) {
       event.preventDefault();
       setDrawer(false);
     }
@@ -273,7 +326,7 @@ export function renderAppShell({ user, currentHash, onLogout, contentNode, isMoc
   const header = el(
     "header",
     { className: "app-header" },
-    el("div", { className: "header-left" }, toggleBtn, renderBrandLink(`#/${user.role.toLowerCase()}`)),
+    el("div", { className: "header-left" }, toggleBtn, renderBrandLink("#/")),
     el(
       "div",
       { className: "header-right account-box" },
@@ -287,7 +340,7 @@ export function renderAppShell({ user, currentHash, onLogout, contentNode, isMoc
     ),
   );
 
-  const shell = el(
+  shell = el(
     "div",
     { className: "app-shell" },
     isMockBanner
@@ -304,7 +357,10 @@ export function renderAppShell({ user, currentHash, onLogout, contentNode, isMoc
     el("div", { className: "shell-body" }, sidebar, backdrop, main),
   );
 
+  syncSidebarInert();
+
   shell._cleanup = () => {
+    setBodyScrollLock(false);
     window.removeEventListener("keydown", onKeyDown);
     if (typeof mobileMq.removeEventListener === "function") {
       mobileMq.removeEventListener("change", onMqChange);

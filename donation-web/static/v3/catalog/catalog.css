@@ -21,15 +21,15 @@ input, select, button {
   border-radius: 8px;
   background: #fff;
 }
-button {
+button:not(.btn) {
   cursor: pointer;
-  background: #17627a;
+  background: var(--brand);
   color: #fff;
-  border-color: #17627a;
+  border-color: var(--brand);
   font-weight: 600;
 }
-button:hover {
-  background: #114d60;
+button:not(.btn):hover {
+  background: var(--brand-hover);
 }
 .g2-hint {
   color: #486277;

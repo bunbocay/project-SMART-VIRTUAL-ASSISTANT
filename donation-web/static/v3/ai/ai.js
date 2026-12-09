@@ -1,3 +1,4 @@
+import { formatResponseErrorVi } from "../shared/i18n-vi.js";
 const TOKEN_KEY = 'f6u_v3_token';
 const tokenEl = document.getElementById('ai-token');
 const modeEl = document.getElementById('ai-mode');
@@ -33,7 +34,7 @@ formEl.addEventListener('submit', async (event) => {
   const mode = modeEl.value;
 
   if (!token) {
-    statusLineEl.textContent = 'Vui lòng nhập Bearer access_token (Donor hoặc Recipient) trước khi gọi API.';
+    statusLineEl.textContent = 'Vui lòng đăng nhập bằng tài khoản Người quyên góp hoặc Người nhận hỗ trợ trước khi phân tích.';
     return;
   }
   if (!text) {
@@ -42,7 +43,7 @@ formEl.addEventListener('submit', async (event) => {
   }
 
   submitBtn.disabled = true;
-  statusLineEl.textContent = 'Đang gửi yêu cầu phân tích tới /api/v3/ai/parse...';
+  statusLineEl.textContent = 'Đang phân tích mô tả vật phẩm...';
 
   try {
     const res = await fetch('/api/v3/ai/parse', {
@@ -58,7 +59,7 @@ formEl.addEventListener('submit', async (event) => {
     if (!res.ok) {
       resultSection.hidden = false;
       bannerEl.className = 'g2-banner unavailable';
-      bannerEl.textContent = `Lỗi HTTP ${res.status}: ${data.detail || 'Không thể phân tích bản nháp.'}`;
+      bannerEl.textContent = `Không thể phân tích bản nháp: ${formatResponseErrorVi(data, res.status)}`;
       missingWrap.hidden = true;
       outputEl.textContent = JSON.stringify(data, null, 2);
       statusLineEl.textContent = 'Yêu cầu không thành công.';
@@ -67,7 +68,7 @@ formEl.addEventListener('submit', async (event) => {
 
     resultSection.hidden = false;
     bannerEl.className = bannerClass(data.status);
-    bannerEl.textContent = `Trạng thái: ${data.status} — ${data.message || ''}`;
+    bannerEl.textContent = `${data.status === 'READY' ? 'Đã tạo bản nháp' : data.status === 'NEEDS_CLARIFICATION' ? 'Cần bổ sung thông tin' : 'Trợ lý AI tạm chưa sẵn sàng'}${data.message ? ' — ' + data.message : ''}`;
 
     clearChildren(missingList);
     const missing = Array.isArray(data.missing_fields) ? data.missing_fields : [];

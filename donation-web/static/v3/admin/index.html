@@ -3,95 +3,71 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>F6U · Kết nối sẻ chia — Cổng Quản Trị (G6)</title>
+  <title>Xiu Nhiều "Tráo" · Cổng Quản trị</title>
+  <link rel="icon" type="image/svg+xml" href="/static/v3/assets/logo-mark.svg" />
   <link rel="stylesheet" href="../styles.css" />
   <style>
-    :root {
-      --brand: #B42332; --brand-hover: #931B2A; --brand-soft: #FDECEF;
-      --canvas: #F8F7F7; --surface: #FFFFFF; --text: #212129; --muted: #535661;
-      --border: #E4E0E1; --control-border: #85818A; --focus: #175CD3;
-      --success: #067647; --success-bg: #ECFDF3;
-      --warning: #92400E; --warning-bg: #FFFAEB;
-      --danger: #B42318; --danger-bg: #FEF3F2;
-      --info: #175CD3; --info-bg: #EFF8FF;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
-      font-size: 17px; line-height: 1.6; color: var(--text); background: var(--canvas);
-    }
-    * { box-sizing: border-box; }
-    body { margin: 0; }
-    header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; min-height: 70px; flex-wrap: wrap; gap: 12px; }
-    header .brand { color: var(--brand); font-weight: 700; font-size: 20px; }
-    header a { color: var(--text); text-decoration: none; margin-left: 16px; font-size: 16px; font-weight: 500; }
-    header a:hover { color: var(--brand); }
     main { max-width: 1240px; margin: 24px auto; padding: 0 20px 48px; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 18px; }
     .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-    input, select, button { font: inherit; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--control-border); min-height: 44px; }
-    button { background: var(--brand); color: #fff; border: none; cursor: pointer; font-weight: 600; }
-    button:hover:not(:disabled) { background: var(--brand-hover); }
-    button.secondary { background: var(--surface); color: var(--text); border: 1px solid var(--control-border); }
-    button.secondary:hover:not(:disabled) { background: var(--brand-soft); border-color: var(--brand); }
-    button.danger { background: var(--danger); color: #fff; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
     .tabs { display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap; }
-    .tabs button { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+    .tabs button { background: var(--surface); color: var(--text); border: 1.5px solid var(--border); min-height: 44px; padding: 8px 14px; border-radius: 10px; font-weight: 700; cursor: pointer; }
     .tabs button.active { background: var(--brand-soft); color: var(--brand); border-color: var(--brand); }
-    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 14px; font-weight: 600; background: #ECE9EA; color: var(--text); }
-    .badge.ok { background: var(--success-bg); color: var(--success); }
-    .badge.warn { background: var(--warning-bg); color: var(--warning); }
-    .badge.err { background: var(--danger-bg); color: var(--danger); }
-    .badge.info { background: var(--info-bg); color: var(--info); }
-    .banner { padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; display: none; font-weight: 500; }
+    .badge.ok { background: var(--success-bg); color: var(--success); border-color: var(--success-border); }
+    .badge.warn { background: var(--warning-bg); color: var(--warning); border-color: var(--warning-border); }
+    .badge.err { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-border); }
+    .badge.info { background: var(--info-bg); color: var(--info); border-color: var(--info-border); }
+    .banner { padding: 12px 16px; border-radius: 10px; margin-bottom: 16px; display: none; font-weight: 600; }
     .banner.show { display: block; }
-    .banner.err { background: var(--danger-bg); color: var(--danger); border: 1px solid #FECDCA; }
-    .banner.ok { background: var(--success-bg); color: var(--success); border: 1px solid #ABEFC6; }
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 16px; }
-    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    .banner.err { background: var(--danger-bg); color: var(--danger); border: 1px solid var(--danger-border); }
+    .banner.ok { background: var(--success-bg); color: var(--success); border: 1px solid var(--success-border); }
     .lot-split-row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
     .notice { font-size: 15px; color: var(--muted); margin: 8px 0 0; }
-    @media (max-width: 767px) { :root { font-size: 16px; } }
   </style>
 </head>
 <body>
-  <header>
-    <div>
-      <span class="brand">F6U · Kết nối sẻ chia</span>
-      <a href="../index.html">Trang chủ V3</a>
-      <a href="../inventory.html">Quản lý kho</a>
-      <a href="../allocation/index.html">So sánh A/B/C</a><a href="../results/index.html">Kết quả &amp; Giao nhận</a>
+  <header class="standalone-topbar">
+    <div class="standalone-topbar-inner">
+      <a class="brand-link" href="/#/" aria-label='Xiu Nhiều "Tráo" — Về trang chủ'>
+        <img src="/static/v3/assets/logo-xiu-nhieu-trao.svg" alt='Xiu Nhiều "Tráo"' class="brand-logo-full" height="46" />
+        <img src="/static/v3/assets/logo-mark.svg" alt="" aria-hidden="true" class="brand-logo-mark" width="40" height="40" />
+        <span class="brand-text-mobile">Xiu Nhiều "Tráo"</span>
+      </a>
+      <nav class="nav-btn-group" aria-label="Điều hướng quản trị">
+        <a class="btn btn-secondary btn-sm" href="/#/">Trang chủ</a>
+        <a class="btn btn-secondary btn-sm" href="../inventory.html">Quản lý kho</a>
+        <a class="btn btn-secondary btn-sm" href="../allocation/index.html">So sánh A/B/C</a>
+        <a class="btn btn-secondary btn-sm" href="../results/index.html">Kết quả &amp; Trao nhận</a>
+      </nav>
+      <span id="whoami" class="badge">Chưa đăng nhập</span>
     </div>
-    <span id="whoami" class="badge">Chưa đăng nhập</span>
   </header>
-
   <main>
     <div id="banner" class="banner" role="alert"></div>
-
     <section class="card">
       <div class="row">
-        <input id="login-user" type="text" placeholder="Admin username" autocomplete="username" aria-label="Admin username" />
-        <input id="login-pass" type="password" placeholder="Mật khẩu" autocomplete="current-password" aria-label="Mật khẩu" />
-        <button id="btn-login" type="button">Đăng nhập Admin</button>
-        <button id="btn-logout" type="button" class="secondary">Đăng xuất</button>
+        <input id="login-user" class="input" style="max-width:220px" type="text" placeholder="Tên đăng nhập quản trị" autocomplete="username" aria-label="Tên đăng nhập quản trị" />
+        <input id="login-pass" class="input" style="max-width:220px" type="password" placeholder="Mật khẩu" autocomplete="current-password" aria-label="Mật khẩu" />
+        <button id="btn-login" class="btn btn-primary btn-sm" type="button">Đăng nhập Quản trị</button>
+        <button id="btn-logout" class="btn btn-secondary btn-sm" type="button">Đăng xuất</button>
       </div>
-      <p class="notice">Mọi quyết định kiểm định, phê duyệt phân bổ và hủy cam kết đều ghi nhận trực tuyến kèm nhật ký audit (không thay thế kiểm đếm vật lý ngoài đời).</p>
+      <p class="notice">Mọi quyết định kiểm định, phê duyệt phân bổ và hủy cam kết đều được ghi nhận trực tuyến kèm nhật ký kiểm tra.</p>
     </section>
-
-    <section class="card"><h2>Đối soát dữ liệu (chỉ đọc)</h2><button id="btn-reconcile" type="button">Kiểm tra toàn vẹn</button><div id="reconcile-output" role="status"></div></section>
-    <nav class="tabs" aria-label="Chức năng quản trị G6">
-      <button type="button" data-tab="donations" class="active">1. Duyệt phiếu Donor</button>
-      <button type="button" data-tab="requests">2. Duyệt ngoại lệ Recipient</button>
-      <button type="button" data-tab="runs">3. Quyết định Run phân bổ</button>
-      <button type="button" data-tab="commitments">4. Quản lý Commitments</button>
+    <section class="card">
+      <h2>Đối soát toàn vẹn dữ liệu</h2>
+      <button id="btn-reconcile" class="btn btn-secondary btn-sm" type="button">Kiểm tra toàn vẹn</button>
+      <div id="reconcile-output" role="status" style="margin-top:8px"></div>
+    </section>
+    <nav class="tabs" aria-label="Chức năng quản trị">
+      <button type="button" data-tab="donations" class="active">1. Duyệt phiếu quyên góp</button>
+      <button type="button" data-tab="requests">2. Duyệt yêu cầu ngoại lệ</button>
+      <button type="button" data-tab="runs">3. Phê duyệt đợt phân bổ</button>
+      <button type="button" data-tab="commitments">4. Quản lý cam kết</button>
     </nav>
-
     <section id="panel-donations" class="card"></section>
     <section id="panel-requests" class="card" hidden></section>
     <section id="panel-runs" class="card" hidden></section>
     <section id="panel-commitments" class="card" hidden></section>
   </main>
-
-  <script src="./admin.js"></script>
+  <script type="module" src="./admin.js"></script>
 </body>
 </html>

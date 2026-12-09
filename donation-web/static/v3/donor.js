@@ -1,3 +1,4 @@
+import { formatResponseErrorVi } from "./shared/i18n-vi.js";
 // G3-01 & G3-05 donor standalone page (phối hợp G1).
 // Chỉ dùng createElement/textContent (tuyệt đối không dùng innerHTML/outerHTML/insertAdjacentHTML).
 (function () {
@@ -89,9 +90,7 @@
   };
   function msg(r, okText) {
     const elNode = $('msg'); const ok = r.status >= 200 && r.status < 300;
-    let d = r.body && r.body.detail;
-    if (d && typeof d === 'object' && typeof d.message === 'string') d = d.message;
-    else if (d && typeof d !== 'string') d = 'Dữ liệu chưa hợp lệ.';
+    const d = r.body?.detail ? formatResponseErrorVi(r.body, r.status) : '';
     elNode.className = ok ? 'ok' : 'err';
     elNode.textContent = ok ? okText : (ERR[r.status] || ('Lỗi ' + r.status)) + (d ? ' ' + d : '');
     if (r.status === 401) { clearToken(); resetView(); show(false); $('login-msg').textContent = ERR[401]; }
@@ -397,7 +396,7 @@
   // ---------- detail + photos + G3-05 owner intake discrepancy ----------
   function renderOwnerIntakeBlock(intakeBody, container) {
     const sec = el('fieldset');
-    sec.appendChild(el('legend', 'Đối chiếu số lượng kiểm đếm & duyệt (G3-05)'));
+    sec.appendChild(el('legend', 'Đối chiếu số lượng kiểm đếm & duyệt'));
     const lines = (intakeBody && Array.isArray(intakeBody.lines)) ? intakeBody.lines : [];
     if (!lines.length) {
       sec.appendChild(el('p', 'Chưa có bản ghi kiểm đếm cho phiếu này.', { className: 'note' }));
@@ -444,9 +443,9 @@
       if (ir.status === 200 && ir.body) {
         renderOwnerIntakeBlock(ir.body, intakeSlot);
       } else if (ir.status === 404 || ir.status === 501 || ir.status === 503) {
-        intakeSlot.appendChild(el('p', 'Chức năng đối chiếu kiểm đếm Phase 2 chưa được bật trên máy chủ hiện tại (HTTP ' + ir.status + ').', { className: 'note' }));
+        intakeSlot.appendChild(el('p', 'Chức năng đối chiếu kiểm đếm hiện chưa được kích hoạt trên máy chủ.', { className: 'note' }));
       } else {
-        intakeSlot.appendChild(el('p', 'Không tải được dữ liệu kiểm đếm (HTTP ' + ir.status + ').', { className: 'err' }));
+        intakeSlot.appendChild(el('p', 'Không tải được dữ liệu kiểm đếm. Vui lòng thử lại.', { className: 'err' }));
       }
     });
 
@@ -489,7 +488,7 @@
 
   async function login() {
     const r = await api('/auth/login', { method: 'POST', body: JSON.stringify({ username: $('username').value, password: $('password').value }) });
-    if (r.status !== 200) { $('login-msg').textContent = r.status === 0 ? ERR[0] : 'Không đăng nhập được (' + r.status + ').'; return; }
+    if (r.status !== 200) { $('login-msg').textContent = r.status === 0 ? ERR[0] : 'Tên đăng nhập hoặc mật khẩu chưa đúng.'; return; }
     if (r.body.user.role !== 'DONOR') {
       $('password').value = '';
       let revoked = false;

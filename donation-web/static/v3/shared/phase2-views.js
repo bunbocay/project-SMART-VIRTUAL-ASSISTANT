@@ -14,6 +14,7 @@ import {
   formatApiErrorVi,
   tItem,
   tNoticeType,
+  tAiTask,
   tReason,
   tUnit,
 } from "./i18n-vi.js";
@@ -25,6 +26,14 @@ import {
   INVENTORY_FIVE_STATES,
   sanitizeOwnerIntakeOut,
 } from "./phase2-rules.js";
+import {
+  buildVietnamDateRangeUtc,
+  formatDateYmdVN,
+  renderAiAllowanceBar,
+  renderAiUsageChart,
+  renderDonorIntakeChart,
+  renderReportCohortCharts,
+} from "./analytics-charts.js";
 
 function pageHeader(title, subtitle, actions = []) {
   return el(
@@ -46,25 +55,25 @@ export function renderPhase2ErrorCard(err, { featureName = "Chức năng Phase 2
 
   if (isPhase2UnavailableError(err)) {
     tone = "warning";
-    title = `${featureName} chưa sẵn sàng trên máy chủ (HTTP ${status})`;
+    title = `${featureName} tạm thời chưa khả dụng`;
     desc =
       status === 404 || status === 501
-        ? "Các tuyến API Phase 2 (/api/v3/phase2/...) hiện chưa được kích hoạt trên máy chủ đang chạy. Luồng nghiệp vụ hiện hành vẫn hoạt động bình thường."
-        : "Dịch vụ tạm thời chưa sẵn sàng (503). Vui lòng thử lại sau giây lát.";
+        ? "Tính năng này hiện chưa được kích hoạt trên máy chủ đang chạy. Các luồng nghiệp vụ hiện hành vẫn hoạt động bình thường."
+        : "Dịch vụ tạm thời chưa sẵn sàng. Vui lòng thử lại sau giây lát.";
   } else if (status === 401) {
-    title = "Phiên đăng nhập đã hết hạn (401)";
+    title = "Phiên đăng nhập đã hết hạn";
     desc = "Vui lòng đăng nhập lại để tiếp tục.";
   } else if (status === 403) {
-    title = "Không đủ quyền truy cập (403)";
+    title = "Không đủ quyền truy cập";
     desc = "Tài khoản hiện tại không thuộc vai trò được phép mở chức năng này.";
   } else if (status === 409) {
     tone = "warning";
-    title = "Xung đột dữ liệu hoặc trạng thái (409)";
+    title = "Xung đột dữ liệu hoặc trạng thái";
   } else if (status === 422) {
-    title = "Tham số lọc hoặc dữ liệu chưa hợp lệ (422)";
+    title = "Tham số lọc hoặc dữ liệu chưa hợp lệ";
   } else if (status === 429) {
     tone = "warning";
-    title = "Đã chạm giới hạn tạm thời (429)";
+    title = "Đã chạm giới hạn lượt tạm thời";
   }
 
   return el(
@@ -171,9 +180,14 @@ export function renderOwnerIntakeTableNode(rawIntake) {
     );
   });
 
+  const chartNode = renderDonorIntakeChart(safe.lines);
   return el(
     "div",
-    { className: "table-wrap" },
+    { className: "stack" },
+    chartNode,
+    el(
+      "div",
+      { className: "table-wrap" },
     el(
       "table",
       { className: "data-table" },
@@ -192,6 +206,7 @@ export function renderOwnerIntakeTableNode(rawIntake) {
         ),
       ),
       el("tbody", {}, rows),
+    ),
     ),
   );
 }
@@ -239,7 +254,7 @@ export function createAiAllowanceCard({ signal }) {
 
   async function load() {
     clear(host);
-    host.appendChild(el("h2", { style: "margin:0" }, "Lượt hỗ trợ AI điền nháp (tách biệt với Điểm yêu cầu vật phẩm)"));
+    host.appendChild(el("h2", { style: "margin:0" }, "Lượt hỗ trợ AI điền nháp"));
     host.appendChild(el("p", { className: "muted", role: "status" }, "Đang kiểm tra lượt hỗ trợ AI..."));
     try {
       const allowance = await api.getAiAllowance({ signal });
@@ -266,6 +281,8 @@ export function createAiAllowanceCard({ signal }) {
           ),
         ),
       );
+      const barNode = renderAiAllowanceBar(allowance);
+      if (barNode) host.appendChild(barNode);
       host.appendChild(
         el(
           "p",
@@ -282,7 +299,7 @@ export function createAiAllowanceCard({ signal }) {
           createAlert(
             "info",
             "Chưa thiết lập hạn mức AI trên máy chủ hiện tại",
-            "Tuyến kiểm tra hạn mức AI (/api/v3/phase2/ai/allowance) chưa được kích hoạt. Chức năng tạo phiếu thủ công và Điểm yêu cầu vật phẩm vẫn hoạt động độc lập.",
+            "Chức năng giới hạn lượt AI hiện chưa được kích hoạt. Bạn vẫn có thể nhập thủ công và sử dụng Điểm yêu cầu vật phẩm độc lập.",
           ),
         );
       } else {
@@ -372,7 +389,7 @@ export function renderNoticesView({ signal }) {
                 { className: "inline-row" },
                 el("span", { className: isUnread ? "badge badge-warning" : "badge" }, tNoticeType(n.type)),
                 n.item_type_id ? el("strong", {}, tItem(n.item_type_id)) : null,
-                n.quantity !== null && n.quantity !== undefined ? el("span", { className: "small muted" }, `· Số lượng: ${formatNumberVN(n.quantity)}`) : null,
+                n.quantity !== null && n.quantity !== undefined ? el("span", { className: "badge" }, `Số lượng: ${formatNumberVN(n.quantity)}`) : null,
               ),
               readBtn,
             ),
@@ -506,7 +523,7 @@ export function renderOwnerReasonsView({ signal }) {
       );
 
       listHost.appendChild(
-        el("p", { className: "small muted", style: "margin:0" }, `Đối chiếu tại thời điểm: ${formatDateTimeVN(page.as_of)} · Tổng cộng ${formatNumberVN(page.total ?? items.length)} mục`),
+        el("div", { className: "small muted meta-lines" }, el("span", {}, `Đối chiếu lúc: ${formatDateTimeVN(page.as_of)}`), el("span", {}, `Tổng cộng: ${formatNumberVN(page.total ?? items.length)} mục`)),
       );
       listHost.appendChild(
         el(
@@ -572,8 +589,8 @@ export function renderAdminReasonsView({ signal }) {
     "select",
     { className: "select", style: "width: 200px;" },
     el("option", { value: "" }, "Tất cả đối tượng"),
-    el("option", { value: "LOT" }, "Lô nguồn cung (LOT)"),
-    el("option", { value: "REQUEST_LINE" }, "Dòng nhu cầu (REQUEST_LINE)"),
+    el("option", { value: "LOT" }, "Lô nguồn cung"),
+    el("option", { value: "REQUEST_LINE" }, "Dòng nhu cầu"),
   );
   const itemSelect = el(
     "select",
@@ -637,7 +654,7 @@ export function renderAdminReasonsView({ signal }) {
       );
 
       listHost.appendChild(
-        el("p", { className: "small muted", style: "margin:0" }, `Thời điểm đánh giá: ${formatDateTimeVN(page.as_of)} · Tổng cộng ${formatNumberVN(page.total ?? items.length)} bản ghi`),
+        el("div", { className: "small muted meta-lines" }, el("span", {}, `Thời điểm đánh giá: ${formatDateTimeVN(page.as_of)}`), el("span", {}, `Tổng cộng: ${formatNumberVN(page.total ?? items.length)} bản ghi`)),
       );
       listHost.appendChild(
         el(
@@ -669,8 +686,8 @@ export function renderAdminReasonsView({ signal }) {
     "div",
     { className: "stack" },
     pageHeader(
-      "Lý do chưa phân bổ & Bằng chứng (Quản trị)",
-      "Đọc trực tiếp từ bằng chứng đồ thị/snapshot thực tế; tách rõ nguồn Trạng thái hiện tại và Ảnh chụp đợt phân bổ.",
+      "Lý do chưa phân bổ & Bằng chứng",
+      "Phân biệt trạng thái hiện tại và dữ liệu tại thời điểm phân bổ.",
     ),
     el(
       "section",
@@ -689,10 +706,9 @@ export function renderAdminReasonsView({ signal }) {
 export function renderAdminReportsView({ signal }) {
   const now = new Date();
   const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 3600 * 1000);
-  const toDateStr = (d) => d.toISOString().slice(0, 10);
 
-  const fromDateInput = el("input", { id: "rep-from", type: "date", className: "input input-sm", value: toDateStr(thirtyDaysAgo), style: "width: 170px;" });
-  const toDateInput = el("input", { id: "rep-to", type: "date", className: "input input-sm", value: toDateStr(now), style: "width: 170px;" });
+  const fromDateInput = el("input", { id: "rep-from", type: "date", className: "input input-sm", value: formatDateYmdVN(thirtyDaysAgo), style: "width: 170px;" });
+  const toDateInput = el("input", { id: "rep-to", type: "date", className: "input input-sm", value: formatDateYmdVN(now), style: "width: 170px;" });
   const itemSelect = el(
     "select",
     { id: "rep-item", className: "select", style: "width: 220px;" },
@@ -701,38 +717,87 @@ export function renderAdminReportsView({ signal }) {
   );
 
   const bannerBox = el("div", { className: "stack" });
+  const dirtyNoticeBox = el("div", { className: "stack" });
   const cohortHost = el("section", { className: "card stack" });
   const alertHost = el("section", { className: "card stack" });
   const aiUsageHost = el("section", { className: "card stack" });
 
+  const btnExportCsv = el("button", { type: "button", className: "btn btn-secondary btn-sm", disabled: true }, "Xuất CSV");
+  const btnExportJson = el("button", { type: "button", className: "btn btn-secondary btn-sm", disabled: true }, "Xuất JSON");
+
+  let lastSuccessfulReportQuery = null; // { from_utc, to_utc, item_type_id, from_vn, to_vn }
+  let isFilterDirty = false;
+  let filterRevision = 0;
+  let reportLoading = false;
+  let reportSeq = 0;
+  let activeReportController = null;
+
+  function abortActiveReport() {
+    if (activeReportController) {
+      activeReportController.abort();
+      activeReportController = null;
+    }
+  }
+  if (signal && typeof signal.addEventListener === "function") {
+    signal.addEventListener("abort", abortActiveReport, { once: true });
+  }
+
+  function syncExportState() {
+    const canExport = Boolean(lastSuccessfulReportQuery) && !isFilterDirty && !reportLoading;
+    btnExportCsv.disabled = !canExport;
+    btnExportJson.disabled = !canExport;
+    clear(dirtyNoticeBox);
+    if (isFilterDirty && lastSuccessfulReportQuery) {
+      dirtyNoticeBox.appendChild(
+        createAlert(
+          "warning",
+          null,
+          "Bộ lọc báo cáo đã thay đổi — hãy bấm Xem báo cáo để cập nhật số liệu đồng bộ trước khi xuất CSV/JSON.",
+        ),
+      );
+    }
+  }
+
+  function markFilterDirty() {
+    filterRevision += 1;
+    isFilterDirty = true;
+    syncExportState();
+  }
+
+  fromDateInput.addEventListener("change", markFilterDirty);
+  fromDateInput.addEventListener("input", markFilterDirty);
+  toDateInput.addEventListener("change", markFilterDirty);
+  toDateInput.addEventListener("input", markFilterDirty);
+  itemSelect.addEventListener("change", markFilterDirty);
+
   function buildUtcRange() {
-    if (!fromDateInput.value || !toDateInput.value) {
-      throw new Error("Vui lòng chọn đầy đủ ngày bắt đầu và ngày kết thúc.");
-    }
-    const fromUtc = `${fromDateInput.value}T00:00:00Z`;
-    const toDateObj = new Date(`${toDateInput.value}T23:59:59Z`);
-    const nowUtc = new Date();
-    const clampedTo = toDateObj > nowUtc ? nowUtc : toDateObj;
-    const toUtc = clampedTo.toISOString().replace(/\.\d{3}Z$/, "Z");
-    if (new Date(fromUtc) >= new Date(toUtc)) {
-      throw new Error("Ngày bắt đầu phải nhỏ hơn thời điểm kết thúc.");
-    }
-    const diffDays = (new Date(toUtc) - new Date(fromUtc)) / (24 * 3600 * 1000);
-    if (diffDays > 366) {
-      throw new Error("Khoảng lọc báo cáo tối đa là 366 ngày.");
-    }
-    return { from_utc: fromUtc, to_utc: toUtc, item_type_id: itemSelect.value || undefined };
+    const { from_utc, to_utc } = buildVietnamDateRangeUtc(fromDateInput.value, toDateInput.value, new Date());
+    return {
+      from_utc,
+      to_utc,
+      item_type_id: itemSelect.value || undefined,
+      from_vn: fromDateInput.value,
+      to_vn: toDateInput.value,
+    };
   }
 
   async function loadReports() {
     clear(bannerBox);
-    let query;
+    let captured;
     try {
-      query = buildUtcRange();
+      captured = buildUtcRange();
     } catch (valErr) {
       bannerBox.appendChild(createAlert("danger", "Khoảng thời gian chưa hợp lệ", valErr.message));
       return;
     }
+
+    abortActiveReport();
+    activeReportController = new AbortController();
+    const localSignal = activeReportController.signal;
+    const seq = ++reportSeq;
+    const capturedFilterRevision = filterRevision;
+    reportLoading = true;
+    syncExportState();
 
     clear(cohortHost);
     clear(alertHost);
@@ -740,7 +805,19 @@ export function renderAdminReportsView({ signal }) {
     alertHost.appendChild(el("p", { className: "muted", role: "status" }, "Đang kiểm tra cảnh báo cửa sổ 30 ngày..."));
 
     try {
-      const report = await api.getAdminReports(query, { signal });
+      const apiQuery = {
+        from_utc: captured.from_utc,
+        to_utc: captured.to_utc,
+        item_type_id: captured.item_type_id,
+      };
+      const report = await api.getAdminReports(apiQuery, { signal: localSignal });
+      if (seq !== reportSeq || localSignal.aborted) return;
+
+      lastSuccessfulReportQuery = { ...captured };
+      isFilterDirty = capturedFilterRevision !== filterRevision;
+      reportLoading = false;
+      syncExportState();
+
       clear(cohortHost);
       clear(alertHost);
 
@@ -757,7 +834,7 @@ export function renderAdminReportsView({ signal }) {
         el(
           "p",
           { className: "small muted", style: "margin:0" },
-          `Cửa sổ lọc: ${formatDateTimeVN(report.window_start)} → ${formatDateTimeVN(report.window_end)}. Mỗi dòng tách riêng theo loại vật phẩm & đơn vị (không cộng gộp dị đơn vị); cam kết ròng = Đang giữ + Đã nhận.`,
+          `Cửa sổ lọc: ${formatDateTimeVN(report.window_start)} → ${formatDateTimeVN(report.window_end)}. Tách theo loại và đơn vị. Cam kết ròng = Đang giữ + Đã nhận. Tệp xuất dùng cùng khoảng lọc.`,
         ),
       );
 
@@ -792,6 +869,8 @@ export function renderAdminReportsView({ signal }) {
           ),
         );
 
+        const chartsNode = renderReportCohortCharts(rows);
+        if (chartsNode) cohortHost.appendChild(chartsNode);
         cohortHost.appendChild(
           el(
             "div",
@@ -842,7 +921,7 @@ export function renderAdminReportsView({ signal }) {
         el(
           "p",
           { className: "small muted", style: "margin:0" },
-          "Lưu ý: Cảnh báo này luôn tính trên cửa sổ trượt 30 ngày gần nhất theo LÔ (tối thiểu 10 lô đủ quan sát, tuổi lô ≥ 7 ngày, tỷ lệ nhận/duyệt < 25%, chỉ để rà soát), độc lập hoàn toàn với khoảng ngày lọc bảng báo cáo ở trên.",
+          "Lưu ý: Cảnh báo được đánh giá độc lập trên cửa sổ trượt theo LÔ do máy chủ cấu hình và chỉ dùng để hỗ trợ rà soát, không tự động khóa tài khoản hay đổi phân bổ.",
         ),
       );
 
@@ -862,14 +941,17 @@ export function renderAdminReportsView({ signal }) {
           alertHost.appendChild(
             createAlert(
               "warning",
-              `${tItem(a.item_type_id)} · ${formatNumberVN(a.cohort_count)} ${a.sample_unit === "LOT" ? "lô" : "đơn vị"} · Tỷ lệ nhận/duyệt: ${formatRatioVi(a.received_over_approved)}`,
+              `${tItem(a.item_type_id)} (${formatNumberVN(a.cohort_count)} ${a.sample_unit === "LOT" ? "lô" : "đơn vị"}) — Tỷ lệ nhận/duyệt: ${formatRatioVi(a.received_over_approved)}`,
               a.message,
             ),
           );
         }
       }
     } catch (err) {
-      if (err instanceof ApiError && err.code === "ABORTED") return;
+      if (seq !== reportSeq || (err instanceof ApiError && err.code === "ABORTED")) return;
+      lastSuccessfulReportQuery = null;
+      reportLoading = false;
+      syncExportState();
       clear(cohortHost);
       clear(alertHost);
       cohortHost.appendChild(renderPhase2ErrorCard(err, { featureName: "báo cáo tổng hợp", onRetry: loadReports }));
@@ -881,31 +963,54 @@ export function renderAdminReportsView({ signal }) {
 
   async function handleExport(format) {
     clear(bannerBox);
-    let query;
-    try {
-      query = { ...buildUtcRange(), format };
-    } catch (valErr) {
-      bannerBox.appendChild(createAlert("danger", "Không thể xuất tệp", valErr.message));
+    if (!lastSuccessfulReportQuery || isFilterDirty || reportLoading) {
+      bannerBox.appendChild(
+        createAlert(
+          "warning",
+          "Chưa thể xuất tệp báo cáo",
+          isFilterDirty
+            ? "Bộ lọc đã thay đổi sau lần xem gần nhất. Vui lòng bấm Xem báo cáo trước khi xuất."
+            : "Vui lòng đợi tải xong báo cáo hợp lệ trước khi xuất tệp.",
+        ),
+      );
       return;
     }
+
+    const frozen = lastSuccessfulReportQuery;
+    const query = {
+      from_utc: frozen.from_utc,
+      to_utc: frozen.to_utc,
+      item_type_id: frozen.item_type_id,
+      format,
+    };
 
     try {
       const blob = await api.exportAdminReports(query, { signal, responseType: "blob" });
       const url = URL.createObjectURL(blob);
+      const itemSuffix = frozen.item_type_id ? `-${frozen.item_type_id.toLowerCase()}` : "";
       const a = el("a", {
         href: url,
-        download: `baocao-phanbo-${fromDateInput.value}_${toDateInput.value}.${format}`,
+        download: `baocao-phanbo-${frozen.from_vn}_${frozen.to_vn}${itemSuffix}.${format}`,
       });
       document.body.appendChild(a);
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      bannerBox.appendChild(createAlert("success", null, `Đã tải xuống tệp báo cáo định dạng ${format.toUpperCase()}.`));
+      bannerBox.appendChild(
+        createAlert(
+          "success",
+          null,
+          `Đã tải xuống tệp ${format.toUpperCase()} khớp đúng khoảng lọc ${frozen.from_vn} → ${frozen.to_vn}.`,
+        ),
+      );
     } catch (err) {
       if (err instanceof ApiError && err.code === "ABORTED") return;
       bannerBox.appendChild(renderPhase2ErrorCard(err, { featureName: `xuất tệp ${format.toUpperCase()}` }));
     }
   }
+
+  btnExportCsv.addEventListener("click", () => handleExport("csv"));
+  btnExportJson.addEventListener("click", () => handleExport("json"));
 
   async function loadAiUsage() {
     clear(aiUsageHost);
@@ -922,6 +1027,8 @@ export function renderAdminReportsView({ signal }) {
         aiUsageHost.appendChild(el("p", { className: "small muted", style: "margin:0" }, "Chưa có lượt gọi nhà cung cấp AI nào trong ngày."));
         return;
       }
+      const usageChart = renderAiUsageChart(items);
+      if (usageChart) aiUsageHost.appendChild(usageChart);
       aiUsageHost.appendChild(
         el(
           "div",
@@ -929,7 +1036,7 @@ export function renderAdminReportsView({ signal }) {
           el(
             "table",
             { className: "data-table" },
-            el("thead", {}, el("tr", {}, el("th", {}, "Mô hình"), el("th", {}, "Tác vụ"), el("th", {}, "Số lượt gọi"), el("th", {}, "Token đầu vào"), el("th", {}, "Token đầu ra"), el("th", {}, "Lượt chưa rõ token"))),
+            el("thead", {}, el("tr", {}, el("th", {}, "Mô hình"), el("th", {}, "Tác vụ"), el("th", {}, "Số lượt gọi"), el("th", {}, "Đơn vị xử lý AI đầu vào"), el("th", {}, "Đơn vị xử lý AI đầu ra"), el("th", {}, "Lượt chưa đo được mức sử dụng"), el("th", {}, "Đơn vị xử lý AI ước lượng bảo lưu"))),
             el(
               "tbody",
               {},
@@ -938,11 +1045,12 @@ export function renderAdminReportsView({ signal }) {
                   "tr",
                   {},
                   el("td", {}, u.model),
-                  el("td", {}, u.task),
+                  el("td", {}, tAiTask(u.task)),
                   el("td", { className: "tabular-nums" }, formatNumberVN(u.attempts)),
                   el("td", { className: "tabular-nums" }, formatNumberVN(u.known_prompt_tokens)),
                   el("td", { className: "tabular-nums" }, formatNumberVN(u.known_completion_tokens)),
                   el("td", { className: "tabular-nums" }, formatNumberVN(u.unknown_usage_attempts)),
+                  el("td", { className: "tabular-nums" }, formatNumberVN(u.reserved_tokens ?? 0)),
                 ),
               ),
             ),
@@ -965,23 +1073,21 @@ export function renderAdminReportsView({ signal }) {
     { className: "stack" },
     pageHeader(
       "Báo cáo, Cảnh báo & Xuất dữ liệu",
-      "Số liệu đối chiếu trực tiếp từ máy chủ; tỷ lệ có mẫu số bằng 0 hiển thị \"Không áp dụng\" (không ghi 0%).",
-      [
-        el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: () => handleExport("csv") }, "Xuất CSV"),
-        el("button", { type: "button", className: "btn btn-secondary btn-sm", onClick: () => handleExport("json") }, "Xuất JSON"),
-      ],
+      'Số liệu đối chiếu trực tiếp từ máy chủ; tỷ lệ có mẫu số bằng 0 hiển thị "Không áp dụng" (không ghi 0%).',
+      [btnExportCsv, btnExportJson],
     ),
     bannerBox,
     el(
       "section",
       { className: "sub-card inline-row" },
-      el("label", { className: "field-label", for: "rep-from" }, "Từ ngày:"),
+      el("label", { className: "field-label", for: "rep-from" }, "Từ ngày (giờ VN):"),
       fromDateInput,
-      el("label", { className: "field-label", for: "rep-to" }, "Đến ngày:"),
+      el("label", { className: "field-label", for: "rep-to" }, "Đến ngày (giờ VN):"),
       toDateInput,
       itemSelect,
       el("button", { type: "button", className: "btn btn-primary btn-sm", onClick: loadReports }, "Xem báo cáo"),
     ),
+    dirtyNoticeBox,
     cohortHost,
     alertHost,
     aiUsageHost,

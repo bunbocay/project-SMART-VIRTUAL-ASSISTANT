@@ -1,3 +1,4 @@
+import { formatResponseErrorVi } from "../shared/i18n-vi.js";
 const TOKEN_KEY = 'f6u_v3_token';
 let catalogItems = [];
 let requestSafetyYes = new Set();
@@ -16,7 +17,7 @@ async function api(path, options = {}) {
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.detail || `HTTP ${res.status}`);
+    const err = new Error(formatResponseErrorVi(data, res.status));
     err.status = res.status;
     throw err;
   }
@@ -56,7 +57,7 @@ async function loadPresentation() {
 
 function populateSubtypes(itemSelect, subtypeSelect, selectedSubtype = '') {
   const item = catalogItems.find((x) => x.id === itemSelect.value);
-  const any = node("option", "Bất kỳ subtype (null)"); any.value=""; subtypeSelect.replaceChildren(any);
+  const any = node("option", "Bất kỳ phân loại nào"); any.value=""; subtypeSelect.replaceChildren(any);
   if (item) {
     for (const sub of item.subtypes) {
       const opt = document.createElement('option');
@@ -213,7 +214,7 @@ function addLineRow(line = null) {
   for (const item of catalogItems) {
     const opt = document.createElement('option');
     opt.value = item.id;
-    opt.textContent = `${item.name} (${item.id} • ${item.unit})`;
+    opt.textContent = item.name;
     if (line && line.item_type_id === item.id) opt.selected = true;
     itemSelect.appendChild(opt);
   }
@@ -235,7 +236,7 @@ function addLineRow(line = null) {
 
 function resetForm() {
   document.getElementById('editing-form-id').value = '';
-  document.getElementById('form-title').textContent = 'Tạo phiếu nhu cầu (DRAFT)';
+  document.getElementById('form-title').textContent = 'Tạo phiếu yêu cầu mới';
   document.getElementById('cancel-edit-btn').hidden = true;
   document.getElementById('purpose').value = '';
   document.getElementById('lines-container').replaceChildren();
@@ -302,7 +303,7 @@ async function refreshRequests() {
     const [table,tbody] = tableWithHeaders(['ID','Trạng thái','Mục đích','Chi tiết dòng','Thao tác']);
     for (const f of forms) {
       const tr=node('tr');
-      const id=node('td',`#${f.id} · rev ${f.revision}`);
+      const id=node('td',`#${f.id} · Phiên bản ${f.revision}`);
       const status=node('td');status.append(node('span',f.status,'badge'));
       const purpose=node('td',f.purpose), lines=node('td'), actions=node('td','','row');
       for(const l of f.lines) lines.append(node('div',`#${l.line_order} ${l.item_type_id} (${l.subtype || 'ANY'}) × ${l.quantity} | duyệt: ${l.approved_quantity}, giữ: ${l.reserved_quantity}, nhận: ${l.received_quantity}, còn: ${l.remaining_quantity}`));
@@ -336,7 +337,7 @@ async function refreshRequests() {
           const updated = await api(`/api/v3/requests/${f.id}/submit`, { method: 'POST' });
           await Promise.all([refreshRequests(), refreshTokens()]);
           if (f.status === 'PENDING_AI' && updated?.status === 'NEEDS_REVIEW') {
-            document.getElementById('form-msg').textContent = `Phiếu #${f.id} đã chuyển sang NEEDS_REVIEW để Admin xem xét hoặc bạn có thể hủy.`;
+            document.getElementById('form-msg').textContent = `Phiếu #${f.id} đang chờ quản trị viên xem xét hoặc bạn có thể hủy.`;
           }
         } catch (err) {
           await handleActionError(err);
@@ -383,7 +384,7 @@ async function syncAuth() {
   }
   try {
     const me = await api('/api/v3/auth/me');
-    statusEl.textContent = `Đã đăng nhập: ${me.display_name} (${me.role})`;
+    statusEl.textContent = `Đã đăng nhập: ${me.display_name}`;
     logoutBtn.hidden = false;
   } catch {
     setToken('');
@@ -438,7 +439,7 @@ document.getElementById('request-form').addEventListener('submit', async (e) => 
       msg.textContent = `Đã cập nhật phiếu #${editId}.`;
     } else {
       const created = await api('/api/v3/requests', { method: 'POST', body: JSON.stringify(payload) });
-      msg.textContent = `Đã tạo DRAFT #${created.id}.`;
+      msg.textContent = `Đã lưu bản nháp phiếu #${created.id}.`;
     }
     resetForm();
     await refreshRequests();
@@ -488,7 +489,7 @@ document.getElementById('parse-request-btn').addEventListener('click', async () 
     resetForm();document.getElementById('purpose').value=data.draft.purpose;
     document.getElementById('lines-container').replaceChildren();
     for(const l of data.draft.lines) addLineRow(l);
-    msg.textContent='Đã điền bản nháp. Hãy kiểm tra tất cả dòng/thuộc tính trước khi bấm Lưu DRAFT.';
+    msg.textContent='Đã điền bản nháp. Hãy kiểm tra kỹ từng dòng trước khi bấm Lưu bản nháp.';
   } catch(e) {msg.textContent=e.message;} finally {btn.disabled=false;}
 });
 

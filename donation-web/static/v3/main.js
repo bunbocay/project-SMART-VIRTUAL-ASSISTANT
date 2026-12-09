@@ -155,7 +155,7 @@ function renderRoute() {
             ),
           ),
         ),
-        renderCatalogExplorer({ signal, allowModeSwitch: true }),
+        renderCatalogExplorer({ signal, allowModeSwitch: true, initialCategory: params.get("category"), defaultMode: user?.role === "RECIPIENT" ? "request" : "donation" }),
       );
     } else {
       contentNode = renderLandingPage({ user, signal });
@@ -199,7 +199,7 @@ function renderRoute() {
     const rawSub = path === "#/recipient" ? "dashboard" : path.slice("#/recipient/".length);
     const validSub = resolveRecipientSubRoute(rawSub);
     contentNode = validSub
-      ? renderRecipientView(validSub, { user, signal })
+      ? renderRecipientView(validSub, { user, signal, queryParams: params })
       : renderStatusCard({ title: "Không tìm thấy trang", message: "Đường dẫn hoặc mã phiếu không hợp lệ.", user });
   } else if (path === "#/admin" || path.startsWith("#/admin/")) {
     if (user.role !== "ADMIN") {
@@ -243,8 +243,26 @@ function wireSkipLink() {
   });
 }
 
+function wireLegacyToolsDrawer() {
+  const details = document.getElementById("legacy-tools-details");
+  if (!details) return;
+  document.addEventListener("click", (e) => {
+    if (details.open && !details.contains(e.target)) {
+      details.open = false;
+    }
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && details.open && !document.querySelector(".modal-backdrop")) {
+      details.open = false;
+      const summary = details.querySelector("summary");
+      if (summary) summary.focus();
+    }
+  });
+}
+
 async function bootstrap() {
   wireSkipLink();
+  wireLegacyToolsDrawer();
   loadServerPresentation();
   syncPhase2Presentation();
   initAuthBridge(() => {

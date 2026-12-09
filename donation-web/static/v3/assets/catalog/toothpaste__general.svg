@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ kỹ thuật 3/4 Kem đánh răng">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <!-- Subtle technical drafting ground line -->
+  <ellipse cx="148" cy="216" rx="84" ry="8" fill="#EFE7DA" opacity="0.7"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <polygon points="84,66 208,58 228,74 104,82" fill="#E8F5F1" stroke="#231B16" stroke-width="1.8"/>
+        <polygon points="104,82 228,74 228,112 104,120" fill="#F5EFE6" stroke="#231B16" stroke-width="1.8"/>
+        <g transform="rotate(-14 136 148)">
+          <polygon points="58,132 184,138 184,164 58,170" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+          <rect x="184" y="144" width="22" height="14" rx="3" fill="#FBECEB" stroke="#9E302A" stroke-width="1.9"/>
+          <rect x="86" y="142" width="74" height="18" rx="4" fill="#E8F5F1" stroke="#2A7B6F" stroke-width="1.5"/>
+        </g>
+        <polyline points="204,136 216.6,66 234.0,66" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="204" cy="136" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="234.0" y="55.0" width="124.3" height="22" rx="11" fill="#EBF7F0" stroke="#B3DEC6" stroke-width="1.15"/><text x="296.1" y="69.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#1F6B46">Nguyên niêm phong *</text><polyline points="156,162 188.8,166 234.0,166" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="156" cy="162" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="234.0" y="155.0" width="95.8" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="281.9" y="169.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Khối lượng (g)</text>
+  </g>
+</svg>

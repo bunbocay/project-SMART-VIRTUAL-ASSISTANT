@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ kỹ thuật Bút bi có nắp">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <!-- Subtle technical drafting ground line -->
+  <ellipse cx="148" cy="216" rx="84" ry="8" fill="#EFE7DA" opacity="0.7"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+            <g transform="rotate(-24 148 122)">
+              <rect x="64" y="110" width="118" height="15" rx="4" fill="#FFFFFF" stroke="#231B16" stroke-width="2.1"/>
+              <rect x="78" y="115" width="90" height="5" rx="2" fill="#EDF4FC" stroke="#32649B" stroke-width="1.1"/>
+              <polygon points="182,110 210,117.5 182,125" fill="#F5EFE6" stroke="#231B16" stroke-width="1.9"/>
+              <circle cx="211" cy="117.5" r="2.2" fill="#231B16"/>
+              <!-- Separate technical cap below -->
+              <rect x="192" y="140" width="46" height="17" rx="5" fill="#EDF4FC" stroke="#231B16" stroke-width="2"/>
+              <path d="M 196 140 L 230 140 L 230 134 L 200 134" fill="none" stroke="#32649B" stroke-width="2.2"/>
+            </g>
+            <polyline points="192,142 208.8,174 232.0,174" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="192" cy="142" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="232.0" y="163.0" width="118.6" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="291.3" y="177.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Nắp đậy rời có cài</text><polyline points="142,114 179.8,62 232.0,62" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="142" cy="114" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="232.0" y="51.0" width="107.2" height="22" rx="11" fill="#EDF4FC" stroke="#B9D4F2" stroke-width="1.15"/><text x="285.6" y="65.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#32649B">Mực: Xanh/Đen/Đỏ</text><polyline points="196,92 211.1,116 232.0,116" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="196" cy="92" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="232.0" y="105.0" width="107.2" height="22" rx="11" fill="#EBF7F0" stroke="#B3DEC6" stroke-width="1.15"/><text x="285.6" y="119.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#1F6B46">Đầu bi viết trơn</text>
+  </g>
+</svg>

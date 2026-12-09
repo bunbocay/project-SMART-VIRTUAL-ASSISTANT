@@ -1,3 +1,4 @@
+import { formatResponseErrorVi } from "./shared/i18n-vi.js";
 // G3-05 inventory standalone page for Admin (phối hợp G1).
 // Hiển thị rõ 5 trạng thái kho (available, blocked_free, reserved, received, withdrawn) bằng badge tiếng Việt.
 // Chỉ dùng createElement/textContent (tuyệt đối không dùng innerHTML/outerHTML/insertAdjacentHTML).
@@ -108,13 +109,13 @@
     const reason = promptReason('Lý do rút kho');
     if (!reason) { setText('msg', 'Cần nhập lý do.'); return; }
     const r = await api('/inventory/' + lot + '/withdraw', { method: 'POST', body: JSON.stringify({ quantity: qty, reason }) });
-    setText('msg', r.status === 200 ? 'Đã rút kho.' : (r.body && r.body.detail) || ('Lỗi ' + r.status));
+    setText('msg', r.status === 200 ? 'Đã rút kho.' : formatResponseErrorVi(r.body, r.status));
     await loadLots();
   }
 
   async function detail(lot) {
     const r = await api('/inventory/' + lot);
-    if (r.status !== 200) { setText('msg', (r.body && r.body.detail) || ('Lỗi ' + r.status)); return; }
+    if (r.status !== 200) { setText('msg', formatResponseErrorVi(r.body, r.status)); return; }
     const l = r.body;
     const s = computeFiveStates(l);
     setText(
@@ -133,7 +134,7 @@
     const reason = promptReason('Lý do khóa lô');
     if (!reason) { setText('msg', 'Cần nhập lý do.'); return; }
     const r = await api('/inventory/' + lot + '/block', { method: 'POST', body: JSON.stringify({ reason }) });
-    setText('msg', r.status === 200 ? 'Đã khóa lô.' : (r.body && r.body.detail) || ('Lỗi ' + r.status));
+    setText('msg', r.status === 200 ? 'Đã khóa lô.' : formatResponseErrorVi(r.body, r.status));
     await loadLots();
   }
 
@@ -141,7 +142,7 @@
     const r = await api('/inventory');
     if (r.status === 401) { clearToken(); show(false); setText('login-msg', 'Phiên đăng nhập đã hết hạn.'); return; }
     if (r.status === 403) { setText('msg', 'Tài khoản này không phải Quản trị viên.'); return; }
-    if (r.status !== 200) { setText('msg', 'Không tải được kho (' + r.status + ').'); return; }
+    if (r.status !== 200) { setText('msg', 'Không tải được danh sách kho nguồn cung.'); return; }
     const tbody = $('rows');
     tbody.textContent = '';
     for (const lot of r.body) {
@@ -209,7 +210,7 @@
   $('login-btn').addEventListener('click', login);
   $('logout-btn').addEventListener('click', async () => {
     const r = await api('/auth/logout', { method: 'POST' });
-    if (r.status !== 204 && r.status !== 401) { setText('msg', 'Chưa đăng xuất được (' + r.status + '). Hãy thử lại.'); return; }
+    if (r.status !== 204 && r.status !== 401) { setText('msg', 'Chưa đăng xuất được. Hãy thử lại.'); return; }
     clearToken(); $('rows').textContent = ''; setText('lot-detail', ''); setText('who', '');
     show(false); setText('login-msg', 'Đã đăng xuất.');
   });

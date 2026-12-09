@@ -1,0 +1,303 @@
+/* Hình ảnh hóa Danh mục 34 vật phẩm chuẩn — G1 Đợt 1 */
+
+.catalog-category-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.catalog-cat-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 700;
+  font-size: 0.9rem;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.catalog-cat-btn:hover {
+  background: var(--sun-soft);
+  border-color: var(--sun-border);
+  color: var(--brand-hover);
+}
+
+.catalog-cat-btn.is-active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #FFFFFF;
+}
+
+.catalog-visual-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.catalog-visual-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.catalog-visual-card:hover,
+.catalog-visual-card:focus-within {
+  transform: translateY(-2px);
+  border-color: var(--sun-border);
+  box-shadow: var(--shadow-md);
+}
+
+.catalog-card-media {
+  background: var(--surface-warm);
+  padding: var(--space-3) var(--space-3) var(--space-2);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.catalog-card-img {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 380 / 250;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+}
+
+.catalog-ref-caption {
+  font-size: 0.78rem;
+  color: var(--muted);
+  text-align: center;
+  font-style: italic;
+}
+
+.catalog-ref-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-style: italic;
+}
+
+.catalog-card-body {
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+}
+
+.catalog-card-title {
+  margin: 0;
+  font-size: 1.08rem;
+  color: var(--text);
+}
+
+.catalog-cost-pill {
+  font-weight: 700;
+  color: var(--earth);
+  background: var(--sun-soft);
+  border: 1px solid var(--sun-border);
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.catalog-card-alias {
+  line-height: 1.4;
+}
+
+.catalog-sub-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.catalog-sub-chip {
+  min-height: 36px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 0.83rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.catalog-sub-chip:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.catalog-sub-chip.is-active {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  color: var(--brand-hover);
+  font-weight: 700;
+}
+
+.catalog-card-footer {
+  margin-top: auto;
+  padding-top: var(--space-2);
+}
+
+.catalog-card-cta {
+  width: 100%;
+}
+
+.catalog-inspector {
+  border: 2px solid var(--sun-border);
+  background: var(--surface-warm);
+}
+
+.catalog-inspector-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.catalog-inspector-figure {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-3);
+}
+
+.catalog-inspector-img {
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+}
+
+.catalog-attr-pills {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.catalog-attr-pill {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.catalog-attr-pill.is-required {
+  border-left: 4px solid var(--brand);
+}
+
+.catalog-attr-pill-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.catalog-scale-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-4);
+}
+
+.catalog-scale-img {
+  width: 100%;
+  max-width: 720px;
+  height: auto;
+  border-radius: var(--radius-sm);
+}
+
+.catalog-table-details {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3) var(--space-4);
+}
+
+.catalog-table-details > summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--earth);
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+}
+
+@media (max-width: 1240px) {
+  .catalog-visual-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 991px) {
+  .catalog-visual-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .catalog-inspector-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 639px) {
+  .catalog-visual-grid { grid-template-columns: 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .catalog-visual-card,
+  .catalog-visual-card:hover,
+  .catalog-visual-card:focus-within {
+    transform: none !important;
+    transition: none !important;
+  }
+}
+
+.catalog-active-filter {
+  background: var(--sun-soft);
+  border: 1.5px solid var(--sun-border);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+}
+
+.catalog-inspector-modal-content {
+  padding-top: 2px;
+}
+
+/* Bố cục thoáng rộng hơn trong hộp thoại chi tiết phóng to (.modal-dialog-xl) */
+.modal-dialog-xl .catalog-inspector-grid {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: var(--space-6);
+}
+
+.modal-dialog-xl .catalog-inspector-figure {
+  padding: var(--space-4);
+}
+
+.modal-dialog-xl .catalog-inspector-img {
+  max-height: 420px;
+  object-fit: contain;
+}
+
+.modal-dialog-xl .catalog-scale-img {
+  max-width: 820px;
+}
+
+@media (max-width: 991px) {
+  .modal-dialog-xl .catalog-inspector-grid {
+    grid-template-columns: 1fr;
+  }
+}

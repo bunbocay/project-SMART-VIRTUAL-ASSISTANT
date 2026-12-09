@@ -281,6 +281,17 @@ export const BASE_LABELS_VI = {
     AWAITING_CONFIRMATION: "Đang chờ xác nhận giao nhận",
     INSUFFICIENT_EVIDENCE: "Chưa đủ bằng chứng để kết luận",
     FULFILLED: "Đã được đáp ứng",
+    NO_COMPATIBLE_EDGE: "Chưa có nguồn cung tương thích với điều kiện yêu cầu",
+    NOT_FULLY_ALLOCATED: "Chưa được phân bổ đủ do giới hạn nguồn cung hoặc cạnh tranh cùng đợt",
+    TYPE_MISMATCH: "Khác loại vật phẩm",
+    INACTIVE_TYPE: "Loại vật phẩm hiện tạm ngừng áp dụng",
+    SUBTYPE_MISMATCH: "Khác phân loại vật phẩm",
+    CONDITION_TOO_LOW: "Tình trạng nguồn cung thấp hơn mức tối thiểu",
+    UNSAFE: "Chưa đáp ứng điều kiện an toàn bắt buộc",
+    EXPIRED: "Vật phẩm đã hết hạn sử dụng",
+    EXPIRY_TOO_SOON: "Hạn sử dụng còn lại ngắn hơn mức an toàn",
+    UNKNOWN_ATTRIBUTE: "Nguồn cung chưa khai báo thuộc tính bắt buộc để đối chiếu",
+    ATTRIBUTE_MISMATCH: "Thuộc tính nguồn cung không khớp yêu cầu",
   },
   notice: {
     INTAKE_COUNTED: "Kết quả kiểm đếm",
@@ -300,9 +311,9 @@ export const BASE_LABELS_VI = {
     withdrawn: "Đã rút khỏi kho",
   },
   algorithm: {
-    A: "Phương án A — Thứ tự gửi trước (FIFO)",
+    A: "Phương án A — Thứ tự gửi trước",
     B: "Phương án B — Cân bằng công bằng theo ràng buộc",
-    C: "Phương án C — Tối ưu hóa có trọng số (MILP)",
+    C: "Phương án C — Tối ưu hóa có trọng số theo α",
   },
   errorCode: {
     REVISION_MISMATCH: "Phiếu đã được cập nhật phiên bản mới. Vui lòng tải lại trang.",
@@ -311,11 +322,20 @@ export const BASE_LABELS_VI = {
     DONATION_NOT_REVIEWABLE: "Phiếu quyên góp hiện không ở trạng thái chờ xét duyệt.",
     COUNT_EXCEEDS_DECLARED: "Số lượng thực kiểm không được lớn hơn số lượng người quyên góp đã khai báo.",
     INVALID_RECEIVED_AT: "Thời điểm tiếp nhận không hợp lệ hoặc nằm ở tương lai.",
-    COUNT_REQUIRED: "Cần hoàn tất kiểm đếm thực tế cho tất cả các dòng trước khi phê duyệt nhập kho.",
+    COUNT_REQUIRED: "Chưa thể phê duyệt: Cần hoàn tất kiểm đếm thực tế cho tất cả các dòng vật phẩm trước.",
+    COUNT_SOURCE_MISMATCH: "Dữ liệu kiểm đếm không khớp với dòng vật phẩm hiện tại. Vui lòng tải lại trang.",
+    COUNT_QUANTITY_MISMATCH: "Số lượng kiểm đếm vượt ngoài giới hạn khai báo.",
+    COUNT_TIME_MISMATCH: "Thời điểm kiểm đếm không hợp lệ hoặc nằm ở tương lai.",
+    COUNT_ACTOR_MISMATCH: "Bản ghi kiểm đếm không có xác nhận hợp lệ từ Quản trị viên.",
     APPROVAL_EXCEEDS_COUNT: "Tổng số lượng duyệt không được vượt quá số lượng thực kiểm.",
     CATALOG_DRIFT: "Danh mục vật phẩm trên máy chủ đã thay đổi. Vui lòng tải lại.",
     LOT_CONDITION_MISMATCH: "Tình trạng lô phải khớp nguyên bản với dòng quyên góp gốc.",
     LOT_SOURCE_MISMATCH: "Thông tin lô phải khớp với dòng quyên góp nguồn.",
+    AI_NOT_CONFIGURED: "Dịch vụ AI chưa được cấu hình.",
+    AI_IN_FLIGHT: "Thao tác AI đang được xử lý. Bản nháp hiện tại vẫn được giữ nguyên.",
+    TOKEN_COST_PROVENANCE_UNVERIFIED: "Chưa xác minh được nguồn gốc điểm yêu cầu. Vui lòng liên hệ quản trị viên.",
+    RUN_NOT_FOUND: "Không tìm thấy đợt phân bổ.",
+    INVALID_CANCEL_MODE: "Chế độ hủy chưa hợp lệ.",
     ALREADY_PROCESSED: "Yêu cầu này đã được xử lý trước đó. Bản nháp hiện tại của bạn vẫn được giữ nguyên.",
   },
 };
@@ -449,9 +469,71 @@ export function tOperator(op) {
   return BASE_LABELS_VI.operator[op] || "So khớp chuẩn";
 }
 
-export function tReason(code) {
+export function tReason(code, { includeRawCode = false } = {}) {
   if (!code) return "Chưa có lý do cụ thể";
-  return BASE_LABELS_VI.reason[code] || "Trạng thái khác";
+  const key = String(code).trim();
+  if (!key) return "Chưa có lý do cụ thể";
+  if (BASE_LABELS_VI.reason[key]) return BASE_LABELS_VI.reason[key];
+  return includeRawCode ? `Chưa có diễn giải chi tiết (${key})` : "Chưa có diễn giải chi tiết";
+}
+
+export function formatReasonForAdmin(code, { attribute = null } = {}) {
+  if (!code) return "Chưa có lý do cụ thể";
+  const base = tReason(code, { includeRawCode: true });
+  if (attribute) {
+    const attrVi = BASE_LABELS_VI.attribute[attribute] || BASE_LABELS_VI.field[attribute] || attribute;
+    return `${base} · ${attrVi}`;
+  }
+  return base;
+}
+
+// Only translate known flags; preserve unfamiliar provider text in a separate disclosure.
+export function tAssessmentFlag(code) {
+  const key = String(code || "").trim();
+  const fixed = {
+    IMAGE_BATCH_LIMIT: "Tổng số lượng hoặc dung lượng ảnh vượt giới hạn xử lý",
+    MISSING_IMAGE: "Thiếu ảnh minh chứng",
+    IMAGE_FORM_MISMATCH: "Ảnh không khớp nội dung phiếu",
+    CONDITION_CONFLICT: "Tình trạng vật phẩm không nhất quán",
+    UNCLEAR_IMAGE: "Ảnh chưa rõ",
+    PURPOSE_TOO_BRIEF: "Mục đích sử dụng quá ngắn",
+    PURPOSE_AMBIGUOUS: "Mục đích sử dụng chưa rõ",
+    PURPOSE_ITEM_MISMATCH: "Mục đích chưa phù hợp với vật phẩm",
+    ai_unavailable: "Đánh giá tự động chưa khả dụng",
+    submit_recovery: "Cần kiểm tra lại sau khi khôi phục quá trình gửi phiếu",
+  };
+  if (Object.hasOwn(fixed, key)) return fixed[key];
+  const image = /^(INVALID_IMAGE|IMAGE_SIZE_INVALID|IMAGE_MIME_INVALID|IMAGE_DECODE_INVALID|IMAGE_UNREADABLE)_(\d+)$/.exec(key);
+  if (image) return `Ảnh số ${Number(image[2]) + 1}: ${{INVALID_IMAGE:"không hợp lệ", IMAGE_SIZE_INVALID:"dung lượng không hợp lệ", IMAGE_MIME_INVALID:"định dạng không hợp lệ", IMAGE_DECODE_INVALID:"không giải mã được", IMAGE_UNREADABLE:"không đọc được"}[image[1]]}`;
+  const line = /^(UNUSABLE_CONDITION_LINE|FOOD_SAFETY_CHECK_LINE|INVALID_REQUIREMENTS_LINE)_(\d+)$/.exec(key);
+  if (line) return `Dòng số ${Number(line[2]) + 1}: ${{UNUSABLE_CONDITION_LINE:"không còn sử dụng được", FOOD_SAFETY_CHECK_LINE:"cần kiểm tra an toàn thực phẩm", INVALID_REQUIREMENTS_LINE:"điều kiện yêu cầu không hợp lệ"}[line[1]]}`;
+  const safety = /^SAFETY_NO_(.+)_LINE_(\d+)$/.exec(key);
+  if (safety) return `Dòng số ${Number(safety[2]) + 1}: ${tAttrKey(safety[1].toLowerCase())} không đạt yêu cầu an toàn`;
+  return hasVietnameseDiacritics(key) ? key : null;
+}
+
+export function tAssessmentSummary(summary) {
+  const text = String(summary || "").trim();
+  const labels = {
+    "AI provider not configured": "Dịch vụ AI chưa được cấu hình.",
+    "AI assessment service is not configured": "Dịch vụ đánh giá tự động chưa được cấu hình.",
+    "AI assessment failed or timed out": "Đánh giá tự động thất bại hoặc quá thời gian chờ.",
+  };
+  if (Object.hasOwn(labels, text)) return labels[text];
+  if (!text) return "Chưa có nội dung đánh giá.";
+  return hasVietnameseDiacritics(text) ? text.replace(/\bAdmin\b/g, "Quản trị viên") : null;
+}
+
+// Used by independent QA pages as well as the main SPA. Do not alter the API response.
+export function formatResponseErrorVi(body, status) {
+  const detail = body?.detail;
+  if (Array.isArray(detail)) return formatApiErrorVi({ errors: detail });
+  if (detail && typeof detail === "object") return formatApiErrorVi({ detail });
+  return formatApiErrorVi(typeof detail === "string" ? detail : status === 0 ? "Failed to fetch" : `HTTP ${status}`);
+}
+
+export function tAiTask(code) {
+  return ({ DRAFT_DONATION: "Tạo bản nháp quyên góp", DRAFT_REQUEST: "Tạo bản nháp yêu cầu", ASSESS_DONATION: "Đánh giá quyên góp", ASSESS_REQUEST: "Đánh giá yêu cầu" })[code] || "Tác vụ khác";
 }
 
 export function tNoticeType(code) {
@@ -530,14 +612,144 @@ function stripTechnicalNoise(text) {
  * Dịch lỗi API (Phase 1 string/array detail hoặc Phase 2 ErrorDetail {code, message, field_paths})
  * thành thông báo tiếng Việt thân thiện, không lộ đường dẫn kỹ thuật hay traceback.
  */
+const BACKEND_MESSAGES_VI = new Map(Object.entries({
+  "Invalid min_expiry_days configuration": "Cấu hình thời gian sử dụng tối thiểu không hợp lệ. Vui lòng liên hệ quản trị viên.",
+  "Authentication required": "Vui lòng đăng nhập để tiếp tục.",
+  "Invalid or expired session": "Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.",
+  "Role not permitted": "Bạn không có quyền thực hiện thao tác này.",
+  "Display name required": "Vui lòng nhập tên hiển thị.",
+  "Username already exists": "Tên đăng nhập đã được sử dụng.",
+  "Invalid credentials": "Tên đăng nhập hoặc mật khẩu không đúng.",
+  "Donation form not found": "Không tìm thấy phiếu quyên góp.",
+  "Donation line not found": "Không tìm thấy dòng vật phẩm quyên góp.",
+  "Request form not found": "Không tìm thấy phiếu yêu cầu.",
+  "Request line not found": "Không tìm thấy dòng nhu cầu.",
+  "Image not found": "Không tìm thấy ảnh minh chứng.",
+  "Lot not found": "Không tìm thấy lô vật phẩm.",
+  "Form has no lines": "Phiếu chưa có dòng vật phẩm nào.",
+  "Request form has no lines": "Phiếu yêu cầu chưa có dòng nhu cầu nào.",
+  "Request must have at least one line": "Phiếu yêu cầu phải có ít nhất một dòng vật phẩm.",
+  "Purpose is required": "Vui lòng nhập mục đích sử dụng.",
+  "Consent to upload this photo is required": "Vui lòng xác nhận đồng ý tải ảnh minh chứng lên.",
+  "Form was revised; reload it and upload the photo again": "Phiếu đã thay đổi phiên bản. Hãy tải lại phiếu và tải ảnh lên lại.",
+  "Form was revised while the photo was uploading; please upload it again": "Phiếu đã thay đổi trong lúc tải ảnh. Vui lòng tải ảnh lên lại.",
+  "Form changed or was resubmitted during AI assessment": "Phiếu đã thay đổi trong lúc đánh giá tự động. Vui lòng tải lại trạng thái.",
+  "Unsupported image type; only JPEG, PNG or WEBP": "Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.",
+  "Empty file": "Tệp ảnh trống.",
+  "Image exceeds the 5 MB limit": "Ảnh vượt quá giới hạn 5 MB.",
+  "Image decoder unavailable; uploads are disabled": "Dịch vụ kiểm tra ảnh chưa sẵn sàng. Tạm thời không thể tải ảnh.",
+  "Image content does not match its type": "Nội dung ảnh không khớp định dạng tệp.",
+  "Image dimensions exceed the allowed size": "Kích thước ảnh vượt giới hạn cho phép.",
+  "Image has too many pixels": "Ảnh có độ phân giải quá lớn.",
+  "Image is outside the evidence safety limits": "Ảnh vượt giới hạn an toàn của ảnh minh chứng.",
+  "Image cannot be decoded": "Không đọc được ảnh. Vui lòng chọn ảnh hợp lệ.",
+  "A stored photo is missing; please upload it again": "Ảnh minh chứng đã lưu bị thiếu. Vui lòng tải ảnh lên lại.",
+  "A stored photo changed on disk; please upload it again": "Ảnh minh chứng đã lưu không còn nguyên vẹn. Vui lòng tải ảnh lên lại.",
+  "Catalog definitions out of sync with Python source": "Danh mục vật phẩm không đồng bộ. Vui lòng liên hệ quản trị viên.",
+  "catalog definitions out of sync": "Danh mục vật phẩm không đồng bộ. Vui lòng liên hệ quản trị viên.",
+  "Item unavailable": "Loại vật phẩm này hiện không khả dụng.",
+  "Unsupported item type": "Loại vật phẩm chưa được hỗ trợ.",
+  "Role does not match requested AI mode": "Chế độ hỗ trợ AI không phù hợp với vai trò hiện tại.",
+  "A non-blank reason is required": "Vui lòng nhập lý do.",
+  "At least one approved lot is required for approval": "Cần ít nhất một lô hợp lệ để phê duyệt.",
+  "Lots already created for this donation": "Phiếu này đã được tạo lô nhập kho.",
+  "Donation was revised after review; lots not created": "Phiếu đã thay đổi sau xét duyệt; chưa tạo lô nhập kho.",
+  "Food and drink must be condition GOOD": "Thực phẩm và đồ uống phải ở tình trạng tốt.",
+  "Token policy is DRAFT and not yet active": "Chính sách điểm yêu cầu chưa được kích hoạt.",
+  "Request revision mismatch": "Phiên bản yêu cầu đã thay đổi. Vui lòng tải lại.",
+  "Request state changed concurrently during submit": "Trạng thái yêu cầu đã thay đổi khi gửi. Vui lòng tải lại.",
+  "Request state changed concurrently during finalize": "Trạng thái yêu cầu đã thay đổi khi hoàn tất. Vui lòng tải lại.",
+  "Insufficient held tokens for settlement": "Không đủ điểm đang giữ để xác nhận nhận vật phẩm.",
+  "Insufficient held tokens for release": "Không đủ điểm đang giữ để hoàn trả.",
+  "Received quantity must be positive": "Số lượng nhận phải lớn hơn 0.",
+  "Release quantity must be positive": "Số lượng hoàn trả phải lớn hơn 0.",
+  "Failed to fetch": "Không kết nối được máy chủ. Vui lòng kiểm tra kết nối và thử lại.",
+  "NetworkError when attempting to fetch resource.": "Không kết nối được máy chủ. Vui lòng thử lại."
+}));
+
+function translateBackendIntakeMessage(rawText) {
+  const s = String(rawText || "").trim();
+  if (!s) return null;
+  if (s.startsWith("Form cannot be submitted: ")) {
+    const reasons = s.slice("Form cannot be submitted: ".length).split("; ").map((reason) => {
+      const inactive = /^line (\d+) uses an inactive item type$/i.exec(reason);
+      if (inactive) return `Vật phẩm số ${inactive[1]} thuộc loại đã ngừng hỗ trợ`;
+      const line = /^line (\d+): (.+)$/i.exec(reason);
+      if (!line) return translateCommonEnglishError(reason);
+      const known = {
+        "UNUSABLE items cannot be submitted for stock": "không còn sử dụng được",
+        "food and drink must be condition GOOD": "thực phẩm và đồ uống phải ở tình trạng tốt",
+        "expiry date is required for food and drink": "thiếu hạn sử dụng của thực phẩm hoặc đồ uống",
+        "item is expired or below minimum expiry buffer": "đã hết hạn hoặc không đủ thời gian sử dụng còn lại",
+        "item must be sealed in original packaging": "phải còn nguyên bao bì niêm phong",
+        "pair is incomplete": "không đủ đôi",
+      };
+      const safety = /^(\w+) is not YES$/.exec(line[2]);
+      const explanation = known[line[2]] || (safety ? `${tAttrKey(safety[1])} chưa đạt yêu cầu` : translateCommonEnglishError(line[2]));
+      return `Vật phẩm số ${line[1]}: ${explanation}`;
+    });
+    return `Chưa thể gửi phiếu. ${reasons.join("; ")}.`;
+  }
+  const photoCount = /^Line (\d+) needs (\d+)-(\d+) photos at revision (\d+)$/i.exec(s);
+  if (photoCount) return `Vật phẩm số ${photoCount[1]} cần từ ${photoCount[2]} đến ${photoCount[3]} ảnh minh chứng ở phiên bản ${photoCount[4]}. Vui lòng bổ sung ảnh trước khi gửi.`;
+  const photoMax = /^Line already has (\d+) photos at this revision$/i.exec(s);
+  if (photoMax) return `Dòng vật phẩm này đã có ${photoMax[1]} ảnh ở phiên bản hiện tại.`;
+  const photoRemoval = /^Line (\d+) has photos and cannot be removed; keep it or cancel the form$/i.exec(s);
+  if (photoRemoval) return `Vật phẩm số ${photoRemoval[1]} đã có ảnh nên không thể xóa dòng. Hãy giữ dòng hoặc hủy phiếu.`;
+  const points = /^Insufficient tokens: need (\d+), available (\d+)$/i.exec(s);
+  if (points) return `Không đủ điểm yêu cầu: cần ${points[1]} điểm, còn ${points[2]} điểm.`;
+  const cap = /^Family cap exceeded for (\w+) \(limit (\d+)\)$/i.exec(s);
+  if (cap) return `Đã vượt hạn mức của nhóm ${tCategory(cap[1])} (giới hạn ${cap[2]}).`;
+  const revision = /^Revision mismatch: current is (\d+)$/i.exec(s);
+  if (revision) return `Phiếu đã chuyển sang phiên bản ${revision[1]}. Vui lòng tải lại.`;
+  const status = /^Form in status (\w+) cannot (be edited|accept photos|be submitted)$/i.exec(s);
+  if (status) return `Trạng thái phiếu hiện tại không cho phép ${({"be edited":"chỉnh sửa", "accept photos":"tải ảnh", "be submitted":"gửi xét duyệt"})[status[2].toLowerCase()]}. Vui lòng tải lại phiếu.`;
+  if (/^Only DRAFT requests can be submitted/i.test(s)) return "Chỉ phiếu yêu cầu ở trạng thái bản nháp mới được gửi.";
+  if (/^Cannot revise request in status /i.test(s)) return "Trạng thái hiện tại không cho phép chỉnh sửa yêu cầu.";
+  if (/^Only DRAFT or NEEDS_REVIEW forms can be cancelled/i.test(s)) return "Chỉ có thể hủy phiếu bản nháp hoặc phiếu cần bổ sung.";
+  const mCountReq = /COUNT_REQUIRED.*?Donation line\s+(\d+)\s+requires physical intake count(?:\s+for revision\s+(\d+))?/i.exec(s);
+  if (mCountReq) {
+    return `Chưa thể phê duyệt: Dòng vật phẩm số ${mCountReq[1]} chưa được kiểm đếm thực tế.`;
+  }
+  const mCountReqSimple = /Donation line\s+(\d+)\s+requires physical intake count/i.exec(s);
+  if (mCountReqSimple) {
+    return `Chưa thể phê duyệt: Dòng vật phẩm số ${mCountReqSimple[1]} chưa được kiểm đếm thực tế.`;
+  }
+  const mExceed = /APPROVAL_EXCEEDS_COUNT.*?line\s+(\d+)/i.exec(s);
+  if (mExceed) {
+    return `Chưa thể phê duyệt: Tổng số lượng duyệt của dòng vật phẩm số ${mExceed[1]} vượt quá số lượng thực kiểm.`;
+  }
+  const mQty = /COUNT_QUANTITY_MISMATCH.*?line\s+(\d+)/i.exec(s);
+  if (mQty) {
+    return `Số lượng kiểm đếm của dòng vật phẩm số ${mQty[1]} vượt ngoài phạm vi hợp lệ.`;
+  }
+  const mSrc = /COUNT_SOURCE_MISMATCH.*?line\s+(\d+)/i.exec(s);
+  if (mSrc) {
+    return `Bản ghi kiểm đếm của dòng vật phẩm số ${mSrc[1]} không khớp với nội dung phiếu hiện tại. Vui lòng tải lại.`;
+  }
+  const mTime = /COUNT_TIME_MISMATCH.*?line\s+(\d+)/i.exec(s);
+  if (mTime) {
+    return `Thời điểm kiểm đếm của dòng vật phẩm số ${mTime[1]} không hợp lệ hoặc nằm ở tương lai.`;
+  }
+  return null;
+}
+
+function hasVietnameseDiacritics(text) {
+  return /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i.test(String(text || ""));
+}
+
 export function formatApiErrorVi(err, fallback = "Không thể thực hiện thao tác. Vui lòng kiểm tra lại và thử lại.") {
   if (!err) return fallback;
 
   // Phase 2 structured ErrorDetail: { code, message, field_paths }
   const detail = err.detail;
   if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+    const rawDetailMsg = stripTechnicalNoise(detail.message);
+    const specificVi = translateBackendIntakeMessage(`${detail.code || ""} ${rawDetailMsg}`) || translateBackendIntakeMessage(rawDetailMsg);
     const codeMsg = detail.code && BASE_LABELS_VI.errorCode[detail.code];
-    const baseMsg = stripTechnicalNoise(detail.message) || codeMsg;
+    const baseMsg =
+      specificVi ||
+      (rawDetailMsg && hasVietnameseDiacritics(rawDetailMsg) ? rawDetailMsg : codeMsg || translateCommonEnglishError(rawDetailMsg, fallback));
     const paths = Array.isArray(detail.field_paths)
       ? detail.field_paths.map((p) => translateFieldPath(p)).filter(Boolean)
       : [];
@@ -566,6 +778,9 @@ export function formatApiErrorVi(err, fallback = "Không thể thực hiện tha
   const rawText = stripTechnicalNoise(typeof err === "string" ? err : err.message);
   if (!rawText) return fallback;
 
+  const specificFromRaw = translateBackendIntakeMessage(rawText);
+  if (specificFromRaw) return specificFromRaw;
+
   // Map known backend error codes embedded in strings
   for (const [code, viMsg] of Object.entries(BASE_LABELS_VI.errorCode)) {
     if (rawText.includes(code)) return viMsg;
@@ -581,12 +796,14 @@ export function formatApiErrorVi(err, fallback = "Không thể thực hiện tha
     return `${translateFieldPath(p)}: ${translateCommonEnglishError(rest)}`;
   }
 
-  return translateCommonEnglishError(rawText);
+  return translateCommonEnglishError(rawText, fallback);
 }
 
-function translateCommonEnglishError(msg) {
+function translateCommonEnglishError(msg, fallback = "Dữ liệu chưa đúng quy định. Vui lòng kiểm tra lại.") {
   const s = stripTechnicalNoise(msg);
-  if (!s) return "Dữ liệu chưa đúng quy định.";
+  if (!s) return fallback;
+  const specific = translateBackendIntakeMessage(s) || BACKEND_MESSAGES_VI.get(s);
+  if (specific) return specific;
   if (/^Field required$/i.test(s)) return "Trường này là bắt buộc.";
   if (/Input should be a valid integer/i.test(s)) return "Giá trị phải là số nguyên hợp lệ.";
   if (/Input should be greater than or equal to (\d+)/i.test(s)) {
@@ -602,9 +819,13 @@ function translateCommonEnglishError(msg) {
     return `Chỉ được nhập tối đa ${RegExp.$1} ký tự.`;
   }
   if (/Value error,\s*/i.test(s)) {
-    return s.replace(/Value error,\s*/i, "").trim();
+    return translateCommonEnglishError(s.replace(/Value error,\s*/i, "").trim(), fallback);
   }
-  return s;
+  // Never expose an unmapped machine error or stack trace on public workflow screens.
+  // Preserve the original ApiError object for technical diagnosis.
+  if (hasVietnameseDiacritics(s)) return s;
+  if (/^HTTP (401|403|404|409|413|422|429|500|503)$/i.test(s)) return `Yêu cầu chưa thành công (mã ${s.slice(5)}). Vui lòng thử lại.`;
+  return fallback;
 }
 
 /**

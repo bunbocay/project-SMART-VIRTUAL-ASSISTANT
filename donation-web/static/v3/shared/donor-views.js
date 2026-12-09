@@ -20,6 +20,7 @@ import {
 } from "./dom.js";
 import { deriveCommitmentStatus, getStatusLabel, renderStatusBadge } from "./status.js";
 import { createAiDraftAssistant, createLineEditorCard } from "./catalog-ai-widgets.js";
+import { renderHandoverProgressBar } from "./analytics-charts.js";
 import {
   createOwnerIntakeSection,
   renderNoticesView,
@@ -93,7 +94,7 @@ function renderDonorDashboard({ user, signal }) {
           el(
             "tr",
             {},
-            el("td", {}, el("strong", {}, `Phiếu #${f.id}`), el("span", { className: "small muted" }, ` · Phiên bản ${f.revision}`)),
+            el("td", {}, el("div", { className: "meta-lines" }, el("strong", {}, `Phiếu #${f.id}`), el("span", { className: "small muted" }, `Phiên bản ${f.revision}`))),
             el("td", {}, renderStatusBadge("donor_form", f.status)),
             el("td", { className: "tabular-nums" }, `${formatNumberVN(f.lines?.length || 0)} món`),
             el("td", {}, formatDateTimeVN(f.updated_at)),
@@ -343,10 +344,10 @@ function renderDonorDonationDetail({ formId, signal }) {
                 bodyNode: el(
                   "p",
                   { style: "margin:0" },
-                  "Hệ thống sẽ kiểm tra điều kiện an toàn, chạy đánh giá tự động trên ảnh của phiên bản hiện tại và chuyển phiếu cho Quản trị viên xét duyệt.",
+                  "Hệ thống kiểm tra an toàn và ảnh của phiên bản hiện tại trước khi chuyển phiếu cho quản trị viên xét duyệt.",
                 ),
                 onConfirm: async ({ close }) => {
-                  const updated = await api.submitDonation(form.id, { signal });
+                  let updated; try { updated = await api.submitDonation(form.id, { signal }); } catch (err) { throw new Error(formatApiErrorVi(err)); }
                   close();
                   clear(bannerBox);
                   bannerBox.appendChild(
@@ -379,7 +380,7 @@ function renderDonorDonationDetail({ formId, signal }) {
                 signal,
                 bodyNode: el("p", { style: "margin:0" }, "Phiếu sẽ chuyển sang trạng thái Đã hủy và không thể gửi xét duyệt nữa."),
                 onConfirm: async ({ close }) => {
-                  await api.cancelDonation(form.id, { signal });
+                  try { await api.cancelDonation(form.id, { signal }); } catch (err) { throw new Error(formatApiErrorVi(err)); }
                   close();
                   clear(bannerBox);
                   bannerBox.appendChild(createAlert("info", null, `Đã hủy phiếu #${form.id}.`));
@@ -401,7 +402,7 @@ function renderDonorDonationDetail({ formId, signal }) {
               retryBtn.disabled = true;
               clear(bannerBox);
               try {
-                const updated = await api.submitDonation(form.id, { signal });
+                let updated; try { updated = await api.submitDonation(form.id, { signal }); } catch (err) { throw new Error(formatApiErrorVi(err)); }
                 bannerBox.appendChild(createAlert("success", null, `Đã gửi lại. Trạng thái: ${getStatusLabel("donor_form", updated.status)}.`));
                 await reload();
               } catch (err) {
@@ -425,15 +426,17 @@ function renderDonorDonationDetail({ formId, signal }) {
           el(
             "div",
             { className: "inline-row" },
-            el("h2", { style: "margin:0" }, `Phiếu #${form.id} · Phiên bản ${form.revision}`),
+            el("div", { className: "stacked-title-group" }, el("h2", { style: "margin:0" }, `Phiếu #${form.id}`), el("span", { className: "badge" }, `Phiên bản ${form.revision}`)),
             renderStatusBadge("donor_form", form.status),
           ),
           el("div", { className: "inline-row" }, actionButtons),
         ),
         el(
-          "p",
-          { className: "small muted", style: "margin:0" },
-          `Tạo lúc: ${formatDateTimeVN(form.created_at)} · Cập nhật: ${formatDateTimeVN(form.updated_at)}${form.approved_at ? ` · Duyệt lúc: ${formatDateTimeVN(form.approved_at)}` : ""}`,
+          "div",
+          { className: "small muted meta-lines" },
+          el("span", {}, `Tạo lúc: ${formatDateTimeVN(form.created_at)}`),
+          el("span", {}, `Cập nhật: ${formatDateTimeVN(form.updated_at)}`),
+          form.approved_at ? el("span", {}, `Duyệt lúc: ${formatDateTimeVN(form.approved_at)}`) : null,
         ),
         isEditable
           ? createAlert(
@@ -472,7 +475,7 @@ function renderDonorDonationDetail({ formId, signal }) {
                 imgEl.addEventListener("load", () => URL.revokeObjectURL(url), { once: true });
                 imgEl.addEventListener("error", () => URL.revokeObjectURL(url), { once: true });
                 thumbCard.appendChild(imgEl);
-                thumbCard.appendChild(el("div", { className: "small muted", style: "margin-top: 4px;" }, `Ảnh #${imgId} · Phiên bản ${form.revision}`));
+                thumbCard.appendChild(el("div", { className: "small muted meta-lines", style: "margin-top: 4px;" }, el("span", {}, `Ảnh #${imgId}`), el("span", {}, `Phiên bản ${form.revision}`)));
               })
               .catch((err) => {
                 if (err instanceof ApiError && err.code === "ABORTED") return;
@@ -800,12 +803,13 @@ function renderDonorResults({ user, signal }) {
           return el(
             "tr",
             {},
-            el("td", {}, el("strong", {}, `#${r.commitment_id}`), el("div", { className: "small muted" }, `Đợt #${r.run_id} · Lô #${r.lot_id}`)),
+            el("td", {}, el("strong", {}, `#${r.commitment_id}`), el("div", { className: "small muted meta-lines" }, el("span", {}, `Đợt #${r.run_id}`), el("span", {}, `Lô #${r.lot_id}`))),
             el("td", {}, el("strong", {}, itemLabel)),
             el(
               "td",
               { className: "tabular-nums" },
-              `Đã ghép: ${r.quantity} · Đã nhận: ${r.received_quantity} · Đã hủy: ${r.cancelled_quantity} · Đang giữ: ${r.reserved_quantity}`,
+              el("div", { className: "meta-lines small" }, el("span", {}, `Đã ghép: ${r.quantity}`), el("span", {}, `Đã nhận: ${r.received_quantity}`), el("span", {}, `Đã hủy: ${r.cancelled_quantity}`), el("span", {}, `Đang giữ: ${r.reserved_quantity}`)),
+              renderHandoverProgressBar(r),
             ),
             el("td", {}, renderStatusBadge("commitment_derived", derived)),
             actionCell,

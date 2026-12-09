@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ kỹ thuật Bút bi bấm">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <!-- Subtle technical drafting ground line -->
+  <ellipse cx="148" cy="216" rx="84" ry="8" fill="#EFE7DA" opacity="0.7"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <g transform="rotate(-24 148 122)">
+          <rect x="44" y="113" width="18" height="9" rx="2.5" fill="#FFF7E6" stroke="#231B16" stroke-width="1.9"/>
+          <rect x="62" y="109" width="92" height="17" rx="5" fill="#FFFFFF" stroke="#231B16" stroke-width="2.1"/>
+          <path d="M 68 109 L 112 109 L 112 103 L 72 103" fill="none" stroke="#9E302A" stroke-width="2.2"/>
+          <rect x="154" y="109" width="32" height="17" rx="2" fill="#F5EFE6" stroke="#231B16" stroke-width="1.9"/>
+          <line x1="162" y1="110" x2="162" y2="125" stroke="#6E5E52" stroke-width="1.1"/>
+          <line x1="170" y1="110" x2="170" y2="125" stroke="#6E5E52" stroke-width="1.1"/>
+          <line x1="178" y1="110" x2="178" y2="125" stroke="#6E5E52" stroke-width="1.1"/>
+          <polygon points="186,110 212,117.5 186,125" fill="#F5EFE6" stroke="#231B16" stroke-width="1.9"/>
+          <line x1="212" y1="117.5" x2="219" y2="117.5" stroke="#231B16" stroke-width="2"/>
+        </g>
+        <polyline points="64,156 132.9,174 228.0,174" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="64" cy="156" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.0" y="163.0" width="107.2" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="281.6" y="177.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Cơ chế bấm lò xo</text><polyline points="134,118 173.5,62 228.0,62" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="134" cy="118" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.0" y="51.0" width="107.2" height="22" rx="11" fill="#EDF4FC" stroke="#B9D4F2" stroke-width="1.15"/><text x="281.6" y="65.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#32649B">Mực: Xanh/Đen/Đỏ</text><polyline points="198,94 210.6,118 228.0,118" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="198" cy="94" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.0" y="107.0" width="90.1" height="22" rx="11" fill="#EBF7F0" stroke="#B3DEC6" stroke-width="1.15"/><text x="273.1" y="121.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#1F6B46">Hoạt động tốt</text>
+  </g>
+</svg>

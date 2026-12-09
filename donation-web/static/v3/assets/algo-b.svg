@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 96" role="img" aria-label="Minh họa Phương án B — Cân bằng công bằng">
+  <rect x="2" y="2" width="176" height="92" rx="14" fill="#EBF7F0" stroke="#B3DEC6" stroke-width="1.6"/>
+  <g stroke="#231B16" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="66" y="12" width="48" height="22" rx="7" fill="#2A7B6F"/>
+    <path d="M 78 34 L 40 58 M 90 34 L 90 58 M 102 34 L 140 58" fill="none" stroke="#2A7B6F" stroke-width="2"/>
+    <rect x="20" y="58" width="40" height="24" rx="7" fill="#FFFFFF" stroke="#2A7B6F"/>
+    <rect x="70" y="58" width="40" height="24" rx="7" fill="#FFFFFF" stroke="#2A7B6F"/>
+    <rect x="120" y="58" width="40" height="24" rx="7" fill="#FFFFFF" stroke="#2A7B6F"/>
+    <rect x="26" y="66" width="28" height="8" rx="4" fill="#2A7B6F" stroke="none"/>
+    <rect x="76" y="66" width="28" height="8" rx="4" fill="#2A7B6F" stroke="none"/>
+    <rect x="126" y="66" width="28" height="8" rx="4" fill="#2A7B6F" stroke="none"/>
+  </g>
+</svg>

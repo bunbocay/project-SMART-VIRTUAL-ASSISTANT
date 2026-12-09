@@ -3,38 +3,51 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>G3 — Kho (Admin, tạm)</title>
+<title>Xiu Nhiều "Tráo" · Kho nguồn cung</title>
+<link rel="icon" type="image/svg+xml" href="/static/v3/assets/logo-mark.svg">
+<link rel="stylesheet" href="/static/v3/styles.css">
 <style>
-  body { font-family: system-ui, sans-serif; margin: 16px; max-width: 900px; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { border: 1px solid #ccc; padding: 6px; text-align: left; font-size: 14px; }
-  .note { color: #666; font-size: 12px; }
-  .err { color: #b00020; }
-  input { padding: 4px; margin: 2px 0; box-sizing: border-box; }
-  button { padding: 4px 8px; }
+  main { max-width: 980px; margin: 20px auto; padding: 0 16px 40px; }
+  .err { color: var(--danger); }
 </style>
 </head>
 <body>
-<h1>Kho hàng (Admin)</h1>
-<p class="note">Giao diện G3 tạm thời để kiểm thử. Layout cuối cùng sẽ theo G1.</p>
-
-<section id="login-box">
-  <label>Tên đăng nhập <input id="username" autocomplete="username"></label>
-  <label>Mật khẩu <input id="password" type="password" autocomplete="current-password"></label>
-  <button id="login-btn" type="button">Đăng nhập</button>
+  <header class="standalone-topbar">
+    <div class="standalone-topbar-inner">
+      <a class="brand-link" href="/#/" aria-label='Xiu Nhiều "Tráo" — Về trang chủ'>
+        <img src="/static/v3/assets/logo-xiu-nhieu-trao.svg" alt='Xiu Nhiều "Tráo"' class="brand-logo-full" height="46">
+        <img src="/static/v3/assets/logo-mark.svg" alt="" aria-hidden="true" class="brand-logo-mark" width="40" height="40">
+        <span class="brand-text-mobile">Xiu Nhiều "Tráo"</span>
+      </a>
+      <nav class="nav-btn-group" aria-label="Điều hướng nhanh">
+        <a class="btn btn-secondary btn-sm" href="/#/">Trang chủ</a>
+        <a class="btn btn-secondary btn-sm" href="/static/v3/admin/index.html">Cổng quản trị</a>
+      </nav>
+    </div>
+  </header>
+<main class="stack">
+<h1>Kho nguồn cung</h1>
+<section id="login-box" class="card stack">
+  <label>Tên đăng nhập <input id="username" class="input" autocomplete="username"></label>
+  <label>Mật khẩu <input id="password" class="input" type="password" autocomplete="current-password"></label>
+  <div><button id="login-btn" class="btn btn-primary" type="button">Đăng nhập</button></div>
   <p id="login-msg" class="err"></p>
 </section>
-
-<section id="app-box" hidden>
-  <p>Đang đăng nhập: <span id="who"></span> <button id="logout-btn" type="button">Đăng xuất</button></p>
+<section id="app-box" hidden class="stack">
+  <div class="inline-between card">
+    <span>Đang đăng nhập: <strong id="who"></strong></span>
+    <button id="logout-btn" class="btn btn-secondary btn-sm" type="button">Đăng xuất</button>
+  </div>
   <p id="msg" class="err"></p>
   <p id="lot-detail" role="status"></p>
-  <table>
-    <thead><tr><th>Lot</th><th>Loại</th><th>Đã duyệt</th><th>Đã rút</th><th>Trạng thái</th><th>Rút kho</th><th>Khóa</th></tr></thead>
+  <div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Mã lô</th><th>Vật phẩm</th><th>Đã duyệt</th><th>Đã rút</th><th>Trạng thái</th><th>Rút kho</th><th>Thao tác</th></tr></thead>
     <tbody id="rows"></tbody>
   </table>
+  </div>
 </section>
-
-<script src="inventory.js"></script>
+</main>
+<script type="module" src="inventory.js"></script>
 </body>
 </html>
