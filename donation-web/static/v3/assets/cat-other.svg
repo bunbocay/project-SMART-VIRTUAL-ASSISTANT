@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 112" role="img" aria-label="Đồ sinh hoạt thiết yếu">
+  <rect x="2" y="2" width="156" height="108" rx="16" fill="#F6EFE3" stroke="#DFC8A4" stroke-width="2"/>
+  <g stroke="#2B211B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <polygon points="24,62 68,44 106,60 62,78" fill="#FBECEB"/>
+    <polygon points="24,62 62,78 62,92 24,76" fill="#C84B44"/>
+    <polygon points="62,78 106,60 106,74 62,92" fill="#F5D5D2"/>
+    <ellipse cx="118" cy="76" rx="24" ry="12" fill="#E5F4F0"/>
+    <path d="M 94 76 L 94 86 A 24 12 0 0 0 142 86 L 142 76" fill="#FFFFFF"/>
+  </g>
+</svg>

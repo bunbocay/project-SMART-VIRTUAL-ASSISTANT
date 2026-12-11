@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Xiu Nhiều "Tráo" · Hàng chờ nhu cầu</title>
+  <link rel="icon" type="image/svg+xml" href="/static/v3/assets/logo-mark.svg">
+  <link rel="stylesheet" href="/static/v3/styles.css">
+  <style>
+    .row { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; }
+    table { width: 100%; border-collapse: collapse; margin-top: .75rem; font-size: .92rem; }
+    th, td { border-bottom: 1px solid var(--border); text-align: left; padding: .5rem; }
+  </style>
+</head>
+<body>
+  <header class="standalone-topbar">
+    <div class="standalone-topbar-inner">
+      <a class="brand-link" href="/#/" aria-label='Xiu Nhiều "Tráo" — Về trang chủ'>
+        <img src="/static/v3/assets/logo-xiu-nhieu-trao.svg" alt='Xiu Nhiều "Tráo"' class="brand-logo-full" height="46">
+        <img src="/static/v3/assets/logo-mark.svg" alt="" aria-hidden="true" class="brand-logo-mark" width="40" height="40">
+        <span class="brand-text-mobile">Xiu Nhiều "Tráo"</span>
+      </a>
+      <nav class="nav-btn-group" aria-label="Điều hướng nhanh">
+        <a class="btn btn-secondary btn-sm" href="/#/">Trang chủ</a>
+        <a class="btn btn-secondary btn-sm" href="/static/v3/recipient/index.html">Cổng người nhận</a>
+        <a class="btn btn-secondary btn-sm" href="/static/v3/admin/index.html">Cổng quản trị</a>
+      </nav>
+    </div>
+  </header>
+<main>
+  <h1>Hàng chờ nhu cầu</h1>
+  <section>
+    <h2>Đăng nhập Quản trị viên</h2>
+    <div id="auth-status" class="muted">Chưa đăng nhập.</div>
+    <form id="login-form" class="row" style="margin-top:.75rem">
+      <input id="username" class="input" style="max-width:220px" placeholder="Tên đăng nhập quản trị" required>
+      <input id="password" class="input" style="max-width:220px" type="password" placeholder="Mật khẩu" required>
+      <button type="submit" class="btn btn-primary btn-sm">Đăng nhập</button>
+      <button type="button" id="logout-btn" class="btn btn-secondary btn-sm" hidden>Đăng xuất</button>
+    </form>
+  </section>
+  <section>
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Nhu cầu đã duyệt đang chờ phân bổ</h2>
+      <button type="button" id="refresh-queue" class="btn btn-secondary btn-sm">Làm mới</button>
+    </div>
+    <div id="queue-container" class="muted" style="margin-top:.75rem">Đăng nhập Quản trị viên để xem hàng chờ.</div>
+  </section>
+</main>
+<script type="module" src="/static/v3/queue/queue.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ kỹ thuật 3/4 Balo thông dụng đa ngăn có dây rút và đai nén">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <!-- Subtle technical drafting ground line -->
+  <ellipse cx="148" cy="216" rx="84" ry="8" fill="#EFE7DA" opacity="0.7"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+            <path d="M 122 44 C 124 32, 144 32, 146 44" fill="#FFFFFF" stroke="#231B16" stroke-width="2"/>
+            <!-- 3/4 Left Gusset with twin side compression buckles -->
+            <path d="M 82 70 C 84 50, 104 42, 132 42 L 132 204 L 94 194 C 84 190, 80 176, 82 70 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="2.1"/>
+            <rect x="82" y="100" width="38" height="9" rx="2" fill="#FFF7E6" stroke="#231B16" stroke-width="1.5"/>
+            <rect x="96" y="99" width="10" height="11" rx="2" fill="#77512F" stroke="#231B16" stroke-width="1.2"/>
+            <rect x="83" y="142" width="37" height="9" rx="2" fill="#FFF7E6" stroke="#231B16" stroke-width="1.5"/>
+            <rect x="96" y="141" width="10" height="11" rx="2" fill="#77512F" stroke="#231B16" stroke-width="1.2"/>
+            <!-- Waist hip belt buckle at bottom left -->
+            <path d="M 74 176 L 106 184 L 104 198 L 72 190 Z" fill="#E8DEC9" stroke="#231B16" stroke-width="1.7"/>
+            <!-- Main dynamic curved front -->
+            <path d="M 120 44 C 156 40, 194 52, 200 84 L 204 184 C 204 196, 192 204, 162 206 C 134 208, 120 202, 120 192 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+            <!-- Top quick-access zip pocket -->
+            <path d="M 130 74 Q 162 68 192 78" fill="none" stroke="#231B16" stroke-width="1.8"/>
+            <path d="M 130 79 Q 162 73 192 83" fill="none" stroke="#6E5E52" stroke-width="1" stroke-dasharray="3 2"/>
+            <!-- Diagonal front zip pocket -->
+            <path d="M 132 104 L 194 118" stroke="#2A7B6F" stroke-width="2.1"/>
+            <circle cx="192" cy="118" r="3" fill="#2A7B6F"/>
+            <!-- Elastic criss-cross bungee cord + toggle stopper -->
+            <path d="M 136 126 L 190 144 M 190 126 L 136 144 M 136 144 L 190 162 M 190 144 L 136 162" fill="none" stroke="#9E302A" stroke-width="1.6"/>
+            <circle cx="163" cy="153" r="4" fill="#E6A844" stroke="#231B16" stroke-width="1.3"/>
+            <!-- Bottom horizontal compartment seam -->
+            <path d="M 124 174 Q 164 178 202 170" fill="none" stroke="#231B16" stroke-width="1.7" stroke-dasharray="4 2"/>
+            <g stroke="#7B6B5F" stroke-width="1.2"><line x1="58" y1="44" x2="58" y2="206"/><line x1="54.5" y1="44" x2="61.5" y2="44"/><line x1="54.5" y1="206" x2="61.5" y2="206"/></g><text x="51" y="128.5" text-anchor="end" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10.5" font-weight="700" fill="#231B16">1–100L</text><polyline points="192,118 205.4,54 224.0,54" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="192" cy="118" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="43.0" width="124.3" height="22" rx="11" fill="#E8F5F1" stroke="#B3DEC6" stroke-width="1.15"/><text x="286.1" y="57.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#2A7B6F">Nhiều ngăn khóa kéo</text><polyline points="163,153 188.6,116 224.0,116" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="163" cy="153" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="105.0" width="141.4" height="22" rx="11" fill="#FBECEB" stroke="#E8BCB8" stroke-width="1.15"/><text x="294.7" y="119.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#9E302A">Dây rút &amp; đai nén hông</text><polyline points="88,188 145.1,178 224.0,178" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="88" cy="188" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="167.0" width="135.7" height="22" rx="11" fill="#EDF4FC" stroke="#B9D4F2" stroke-width="1.15"/><text x="291.9" y="181.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#32649B">Đai hông / chống nước</text>
+  </g>
+</svg>

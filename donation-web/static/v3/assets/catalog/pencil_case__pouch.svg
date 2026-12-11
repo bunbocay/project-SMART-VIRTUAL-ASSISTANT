@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ kỹ thuật 3/4 Túi bút mềm">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <!-- Subtle technical drafting ground line -->
+  <ellipse cx="148" cy="216" rx="84" ry="8" fill="#EFE7DA" opacity="0.7"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <path d="M 68 116 C 68 94, 92 84, 146 84 L 210 90 C 230 92, 238 112, 236 140 C 234 164, 218 176, 196 176 L 96 172 C 72 170, 66 146, 68 116 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+        <ellipse cx="92" cy="130" rx="22" ry="42" fill="#F5EFE6" stroke="#231B16" stroke-width="2"/>
+        <path d="M 96 90 C 142 88, 184 92, 218 100" fill="none" stroke="#9E302A" stroke-width="2.2" stroke-dasharray="4 3"/>
+        <path d="M 216 100 L 232 110 L 226 118 L 212 106 Z" fill="#FFF7E6" stroke="#231B16" stroke-width="1.6"/>
+        <path d="M 128 118 Q 168 126 214 118 M 122 146 Q 168 154 218 144" fill="none" stroke="#6E5E52" stroke-width="1.1"/>
+        <g stroke="#7B6B5F" stroke-width="1.2"><line x1="76" y1="198" x2="234" y2="198"/><line x1="76" y1="194.5" x2="76" y2="201.5"/><line x1="234" y1="194.5" x2="234" y2="201.5"/></g><text x="155.0" y="213" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10.5" font-weight="700" fill="#231B16">Cỡ: Nhỏ · Vừa · Lớn</text><polyline points="222,108 230.4,62 242.0,62" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="222" cy="108" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="242.0" y="51.0" width="90.1" height="22" rx="11" fill="#FBECEB" stroke="#E8BCB8" stroke-width="1.15"/><text x="287.1" y="65.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#9E302A">Khóa kéo mượt</text><polyline points="168,148 199.1,150 242.0,150" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="168" cy="148" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="242.0" y="139.0" width="101.5" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="292.8" y="153.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Túi vải mềm gọn</text>
+  </g>
+</svg>

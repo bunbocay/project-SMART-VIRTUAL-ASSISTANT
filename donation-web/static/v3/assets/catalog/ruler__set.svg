@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ kỹ thuật Bộ thước học sinh">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <!-- Subtle technical drafting ground line -->
+  <ellipse cx="148" cy="216" rx="84" ry="8" fill="#EFE7DA" opacity="0.7"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <polygon points="48,154 228,154 236,172 56,172" fill="#FFF7E6" stroke="#231B16" stroke-width="2"/>
+        <polygon points="68,150 68,54 162,150" fill="#FFFFFF" stroke="#231B16" stroke-width="2.1"/>
+        <polygon points="84,136 84,88 130,136" fill="#FFFDF9" stroke="#32649B" stroke-width="1.5"/>
+        <path d="M 148 150 A 46 46 0 0 1 240 150 Z" fill="#E8F5F1" stroke="#231B16" stroke-width="2"/>
+        <path d="M 168 150 A 26 26 0 0 1 220 150 Z" fill="#FFFDF9" stroke="#2A7B6F" stroke-width="1.4"/>
+        <g stroke="#7B6B5F" stroke-width="1.2"><line x1="56" y1="194" x2="236" y2="194"/><line x1="56" y1="190.5" x2="56" y2="197.5"/><line x1="236" y1="190.5" x2="236" y2="197.5"/></g><text x="146.0" y="209" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10.5" font-weight="700" fill="#231B16">Chiều dài (1–100 cm)</text><polyline points="116,102 163.0,62 228.0,62" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="116" cy="102" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.0" y="51.0" width="142.0" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="299.0" y="65.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Thước thẳng, ê-ke, đo độ</text>
+  </g>
+</svg>

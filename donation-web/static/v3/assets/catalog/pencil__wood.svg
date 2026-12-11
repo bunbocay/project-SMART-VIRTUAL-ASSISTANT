@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ kỹ thuật Bút chì gỗ lục giác">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <!-- Subtle technical drafting ground line -->
+  <ellipse cx="148" cy="216" rx="84" ry="8" fill="#EFE7DA" opacity="0.7"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+            <g transform="rotate(-22 146 122)">
+              <rect x="44" y="110" width="16" height="17" rx="4" fill="#FBECEB" stroke="#231B16" stroke-width="1.9"/>
+              <rect x="60" y="110" width="14" height="17" fill="#F5EFE6" stroke="#231B16" stroke-width="1.8"/>
+              <line x1="65" y1="110" x2="65" y2="127" stroke="#6E5E52" stroke-width="1"/>
+              <line x1="69" y1="110" x2="69" y2="127" stroke="#6E5E52" stroke-width="1"/>
+              <rect x="74" y="110" width="118" height="5.5" fill="#FFFFFF" stroke="#231B16" stroke-width="1.4"/>
+              <rect x="74" y="115.5" width="118" height="6" fill="#FFF7E6" stroke="#231B16" stroke-width="1.4"/>
+              <rect x="74" y="121.5" width="118" height="5.5" fill="#F5EFE6" stroke="#231B16" stroke-width="1.4"/>
+              <polygon points="192,110 222,118.5 192,127" fill="#FFFFFF" stroke="#231B16" stroke-width="1.9"/>
+              <polygon points="210,115 222,118.5 210,122" fill="#231B16"/>
+            </g>
+            <polyline points="132,118 172.3,62 228.0,62" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="132" cy="118" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.0" y="51.0" width="107.2" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="281.6" y="65.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Độ cứng: HB / 2B</text><polyline points="204,92 214.1,122 228.0,122" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="204" cy="92" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.0" y="111.0" width="107.2" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="281.6" y="125.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Thân gỗ lục giác</text><polyline points="168,130 193.2,180 228.0,180" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="168" cy="130" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.0" y="169.0" width="141.4" height="22" rx="11" fill="#FBECEB" stroke="#E8BCB8" stroke-width="1.15"/><text x="298.7" y="183.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#9E302A">Không dùng cỡ ngòi kim</text>
+  </g>
+</svg>

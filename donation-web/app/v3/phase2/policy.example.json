@@ -1,0 +1,12 @@
+{
+  "contract_version": "phase2-rc0-2026-12-02",
+  "status": "DRAFT_NOT_ACTIVE",
+  "legacy_lot_policy": null,
+  "backpack_capacity_size_ranges": null,
+  "adult_child_field_rule": "PROPOSED_EXCLUSIVE_IF_AGE_KNOWN",
+  "alert": {"enabled": false, "sample_unit": null, "sample_min": 10, "minimum_age_days": 7, "window_days": 30, "receipt_rate_lt": 0.25},
+  "ai": {"draft_calls_per_user_per_local_day": null, "provider_limits_by_model": {}, "draft_reserve_fraction": null, "max_attempts_per_operation": null},
+  "canonical_catalog_expansion": "NOT_APPROVED_KEEP_34",
+  "committed_ratio_denominator": "PROPOSED_NET_OF_CANCELLATIONS",
+  "intake_correction": "PENDING_REVIEW_NO_IN_PLACE_EDIT"
+}

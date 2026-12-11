@@ -1,0 +1,166 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 520" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Minh họa Xiu Nhiều Tráo — Gương phản chiếu tia nắng, hộp quà, balo và sách vở">
+  <defs>
+    <linearGradient id="bgWarm" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#8A2520"/>
+      <stop offset="48%" stop-color="#A83830"/>
+      <stop offset="72%" stop-color="#E7C9A4"/>
+      <stop offset="100%" stop-color="#FAF7F2"/>
+    </linearGradient>
+    <radialGradient id="sunHalo" cx="0.78" cy="0.48" r="0.44">
+      <stop offset="0%" stop-color="#FFF4D2" stop-opacity="0.98"/>
+      <stop offset="55%" stop-color="#F6DFBA" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#F3E5CF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mirrorSurf" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFDF9"/>
+      <stop offset="65%" stop-color="#FFF3D8"/>
+      <stop offset="100%" stop-color="#F6D8A8"/>
+    </linearGradient>
+    <linearGradient id="leftScrim" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6B1B17" stop-opacity="0.92"/>
+      <stop offset="52%" stop-color="#8C2822" stop-opacity="0.72"/>
+      <stop offset="76%" stop-color="#8C2822" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#8C2822" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Base Warm Canvas -->
+  <rect width="1440" height="520" fill="url(#bgWarm)"/>
+
+  <!-- Decorative Soft Organic Shapes -->
+  <path d="M720,0 C820,120 790,390 690,520 L1440,520 L1440,0 Z" fill="#F3E5CF"/>
+  <circle cx="1125" cy="255" r="245" fill="url(#sunHalo)"/>
+
+  <!-- Sunbeams radiating from behind the mirror -->
+  <g stroke="#F6C46A" stroke-width="5" stroke-linecap="round" opacity="0.75">
+    <line x1="1140" y1="30" x2="1140" y2="66"/>
+    <line x1="1265" y1="68" x2="1244" y2="96"/>
+    <line x1="1352" y1="158" x2="1320" y2="176"/>
+    <line x1="1378" y1="274" x2="1342" y2="274"/>
+    <line x1="1015" y1="66" x2="1036" y2="94"/>
+    <line x1="930" y1="145" x2="962" y2="164"/>
+  </g>
+
+  <!-- Soft floor hill -->
+  <ellipse cx="1130" cy="448" rx="285" ry="38" fill="#E6D2B5"/>
+
+  <!-- Cute Backpack (bottom left of illustration cluster) -->
+  <g transform="translate(865, 315) rotate(-5)">
+    <rect x="0" y="18" width="96" height="106" rx="34" fill="#9E302A" stroke="#5A1A16" stroke-width="4"/>
+    <path d="M30,18 C30,-4 66,-4 66,18" fill="none" stroke="#5A1A16" stroke-width="5" stroke-linecap="round"/>
+    <rect x="14" y="64" width="68" height="44" rx="16" fill="#F3E5CF" stroke="#5A1A16" stroke-width="3.5"/>
+    <line x1="22" y1="78" x2="74" y2="78" stroke="#77512F" stroke-width="3" stroke-linecap="round"/>
+    <circle cx="48" cy="78" r="5" fill="#F6C46A" stroke="#5A1A16" stroke-width="2.5"/>
+    <!-- Cute pocket badge -->
+    <circle cx="48" cy="40" r="11" fill="#F6C46A" stroke="#5A1A16" stroke-width="2.5"/>
+    <path d="M48,35 L50,39 L54,40 L50,42 L48,46 L46,42 L42,40 L46,39 Z" fill="#9E302A"/>
+  </g>
+
+  <!-- Stacked Notebooks & Pencil (bottom right) -->
+  <g transform="translate(1255, 340)">
+    <!-- Bottom notebook -->
+    <rect x="0" y="42" width="114" height="32" rx="8" fill="#77512F" stroke="#30251F" stroke-width="3.5"/>
+    <rect x="12" y="48" width="94" height="20" rx="4" fill="#FAF7F2"/>
+    <line x1="22" y1="54" x2="96" y2="54" stroke="#D5C4B0" stroke-width="2"/>
+    <line x1="22" y1="62" x2="96" y2="62" stroke="#D5C4B0" stroke-width="2"/>
+    <!-- Top notebook -->
+    <rect x="-10" y="10" width="110" height="32" rx="8" fill="#F6C46A" stroke="#30251F" stroke-width="3.5"/>
+    <rect x="4" y="16" width="88" height="20" rx="4" fill="#FFFDF8"/>
+    <line x1="16" y1="26" x2="78" y2="26" stroke="#E0C9A6" stroke-width="2"/>
+    <!-- Cute pencil resting on top -->
+    <g transform="translate(16, -6) rotate(-8)">
+      <rect x="0" y="0" width="74" height="14" rx="5" fill="#C94A3E" stroke="#30251F" stroke-width="3"/>
+      <polygon points="74,0 90,7 74,14" fill="#F3E5CF" stroke="#30251F" stroke-width="3" stroke-linejoin="round"/>
+      <polygon points="84,4.5 90,7 84,9.5" fill="#30251F"/>
+      <rect x="-8" y="0" width="12" height="14" rx="4" fill="#F29E96" stroke="#30251F" stroke-width="3"/>
+    </g>
+  </g>
+
+  <!-- Folded Cozy Jacket (top right floating) -->
+  <g transform="translate(1272, 165) rotate(8)">
+    <rect x="0" y="14" width="96" height="72" rx="18" fill="#467A6E" stroke="#24433C" stroke-width="3.5"/>
+    <path d="M24,14 L48,34 L72,14" fill="#F3E5CF" stroke="#24433C" stroke-width="3.5" stroke-linejoin="round"/>
+    <line x1="48" y1="34" x2="48" y2="86" stroke="#24433C" stroke-width="3"/>
+    <circle cx="38" cy="48" r="3.5" fill="#F6C46A"/>
+    <circle cx="38" cy="64" r="3.5" fill="#F6C46A"/>
+  </g>
+
+  <!-- CENTERPIECE: Giant Arched Mirror with Kind Mascot Reflection + Cool Mascot Outside -->
+  <g transform="translate(995, 84)">
+    <!-- Mirror Arch Frame -->
+    <rect x="64" y="0" width="212" height="320" rx="106" fill="#9E302A" stroke="#5A1A16" stroke-width="5"/>
+    <rect x="82" y="18" width="176" height="284" rx="88" fill="url(#mirrorSurf)" stroke="#F6C46A" stroke-width="5"/>
+    <!-- Mirror Pedestal -->
+    <rect x="96" y="318" width="148" height="22" rx="11" fill="#77512F" stroke="#30251F" stroke-width="4"/>
+
+    <!-- Diagonal glass reflection highlights -->
+    <line x1="112" y1="64" x2="146" y2="38" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" opacity="0.85"/>
+    <line x1="106" y1="90" x2="124" y2="76" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" opacity="0.7"/>
+
+    <!-- INSIDE MIRROR: Happy Radiant Mascot holding Gift Box + Heart -->
+    <g transform="translate(170, 178)">
+      <!-- Sun sparkle aura -->
+      <circle cx="0" cy="-16" r="64" fill="#FFE7A8" opacity="0.5"/>
+      <!-- Ears -->
+      <circle cx="-36" cy="-54" r="19" fill="#F4CFA5" stroke="#77512F" stroke-width="4"/>
+      <circle cx="36" cy="-54" r="19" fill="#F4CFA5" stroke="#77512F" stroke-width="4"/>
+      <circle cx="-36" cy="-54" r="9" fill="#F7B3A8"/>
+      <circle cx="36" cy="-54" r="9" fill="#F7B3A8"/>
+      <!-- Soft round body -->
+      <circle cx="0" cy="-10" r="52" fill="#FFFDF8" stroke="#77512F" stroke-width="4.5"/>
+      <!-- Joyful smiling eyes -->
+      <path d="M-24,-18 Q-16,-30 -8,-18" fill="none" stroke="#30251F" stroke-width="4.5" stroke-linecap="round"/>
+      <path d="M8,-18 Q16,-30 24,-18" fill="none" stroke="#30251F" stroke-width="4.5" stroke-linecap="round"/>
+      <!-- Rosy cheeks -->
+      <ellipse cx="-29" cy="-6" rx="9" ry="5.5" fill="#F29E96" opacity="0.85"/>
+      <ellipse cx="29" cy="-6" rx="9" ry="5.5" fill="#F29E96" opacity="0.85"/>
+      <!-- Gentle open smile -->
+      <path d="M-11,-4 Q0,10 11,-4" fill="none" stroke="#9E302A" stroke-width="4" stroke-linecap="round"/>
+      <!-- Gift box hugged tightly -->
+      <rect x="-36" y="16" width="72" height="54" rx="10" fill="#F6C46A" stroke="#77512F" stroke-width="4"/>
+      <rect x="-41" y="8" width="82" height="16" rx="6" fill="#FFD984" stroke="#77512F" stroke-width="3.5"/>
+      <rect x="-7" y="8" width="14" height="62" fill="#9E302A"/>
+      <rect x="-36" y="37" width="72" height="12" fill="#9E302A"/>
+      <!-- Cute paws holding gift -->
+      <circle cx="-38" cy="40" r="11" fill="#FFFDF8" stroke="#77512F" stroke-width="3.5"/>
+      <circle cx="38" cy="40" r="11" fill="#FFFDF8" stroke="#77512F" stroke-width="3.5"/>
+      <!-- Floating warm heart -->
+      <path d="M0,-88 C-10,-102 -28,-94 -20,-78 L0,-58 L20,-78 C28,-94 10,-102 0,-88 Z" fill="#C93B33" stroke="#7E2521" stroke-width="2.5"/>
+    </g>
+
+    <!-- OUTSIDE MIRROR (Left foreground): Cool Grumpy Mascot -->
+    <g transform="translate(42, 224)">
+      <!-- Ears -->
+      <circle cx="-32" cy="-52" r="17" fill="#77512F" stroke="#30251F" stroke-width="4"/>
+      <circle cx="32" cy="-52" r="17" fill="#77512F" stroke="#30251F" stroke-width="4"/>
+      <!-- Body -->
+      <rect x="-48" y="-52" width="96" height="106" rx="44" fill="#E8C69E" stroke="#30251F" stroke-width="4.5"/>
+      <!-- Cool shades -->
+      <rect x="-38" y="-22" width="32" height="20" rx="6" fill="#2A1F1B"/>
+      <rect x="6" y="-22" width="32" height="20" rx="6" fill="#2A1F1B"/>
+      <line x1="-6" y1="-13" x2="6" y2="-13" stroke="#2A1F1B" stroke-width="5"/>
+      <line x1="-30" y1="-16" x2="-20" y2="-6" stroke="#FAF7F2" stroke-width="3" stroke-linecap="round"/>
+      <line x1="14" y1="-16" x2="24" y2="-6" stroke="#FAF7F2" stroke-width="3" stroke-linecap="round"/>
+      <!-- Grumpy-cool furrowed brows -->
+      <path d="M-36,-33 L-8,-25" stroke="#30251F" stroke-width="5" stroke-linecap="round"/>
+      <path d="M36,-33 L8,-25" stroke="#30251F" stroke-width="5" stroke-linecap="round"/>
+      <!-- Cool little smirk -->
+      <path d="M-12,12 Q0,6 14,14" fill="none" stroke="#30251F" stroke-width="4" stroke-linecap="round"/>
+      <!-- Crossed cool arms -->
+      <path d="M-34,32 Q0,48 34,32" fill="none" stroke="#30251F" stroke-width="5.5" stroke-linecap="round"/>
+      <!-- Tiny secret heart badge on chest -->
+      <path d="M22,22 C19,18 14,20 16,24 L22,29 L28,24 C30,20 25,18 22,22 Z" fill="#C93B33"/>
+    </g>
+  </g>
+
+  <!-- Floating Sparkles -->
+  <g fill="#F6C46A">
+    <path d="M900,110 L905,123 L918,128 L905,133 L900,146 L895,133 L882,128 L895,123 Z"/>
+    <path d="M1355,100 L1359,110 L1369,114 L1359,118 L1355,128 L1351,118 L1341,114 L1351,110 Z"/>
+    <circle cx="845" cy="220" r="6" opacity="0.85"/>
+    <circle cx="1392" cy="296" r="7" opacity="0.8"/>
+  </g>
+
+  <!-- Left Contrast Scrim (guarantees >= 7:1 contrast for hero typography) -->
+  <rect width="1100" height="520" fill="url(#leftScrim)"/>
+</svg>

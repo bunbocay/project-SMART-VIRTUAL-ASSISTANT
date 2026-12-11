@@ -1,0 +1,22 @@
+[
+  "record_type",
+  "as_of",
+  "window_start",
+  "window_end",
+  "alert_status",
+  "item_type_id",
+  "unit",
+  "lot_count",
+  "approved",
+  "available",
+  "blocked_free",
+  "reserved",
+  "received",
+  "withdrawn",
+  "committed_net",
+  "received_over_approved",
+  "received_over_committed",
+  "cohort_count",
+  "sample_unit",
+  "message"
+]

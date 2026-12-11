@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ 3/4 Chăn mỏng">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <ellipse cx="136" cy="212" rx="88" ry="9" fill="#EFE7DA" opacity="0.72"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+            <!-- Bottom layer -->
+            <path d="M 48 134 L 136 164 L 228 124 C 234 128, 234 142, 226 146 L 136 186 L 48 156 C 40 152, 42 138, 48 134 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="2"/>
+            <!-- Upper folded layer -->
+            <path d="M 48 112 L 138 76 L 228 106 L 136 144 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+            <path d="M 48 112 L 136 144 L 136 164 L 48 134 C 42 128, 42 116, 48 112 Z" fill="#E5F4F0" stroke="#231B16" stroke-width="2"/>
+            <path d="M 136 144 L 228 106 C 234 110, 234 122, 228 126 L 136 164 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2"/>
+            <!-- Soft woven border stripe & edge stitch -->
+            <path d="M 62 112 L 138 82 L 214 106" fill="none" stroke="#2A7B6F" stroke-width="2"/>
+            <path d="M 136 154 L 226 116 M 136 175 L 226 135" stroke="#6E5E52" stroke-width="1.2"/>
+            <g stroke="#7B6B5F" stroke-width="1.2"><line x1="52" y1="212" x2="226" y2="212"/><line x1="52" y1="208.5" x2="52" y2="215.5"/><line x1="226" y1="208.5" x2="226" y2="215.5"/></g><text x="139.0" y="227" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Cỡ: Trẻ em · Đơn · Đôi</text><polyline points="194,102 214.7,58 240.0,58" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="194" cy="102" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="240.0" y="47.0" width="96.0" height="22" rx="11" fill="#E5F4F0" stroke="#B3DEC6" stroke-width="1.15"/><text x="288.0" y="61.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#2A7B6F">Chăn mỏng nhẹ</text>
+  </g>
+</svg>

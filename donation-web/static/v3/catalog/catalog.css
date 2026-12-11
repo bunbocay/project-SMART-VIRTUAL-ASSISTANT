@@ -1,0 +1,81 @@
+.g2-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: flex-end;
+}
+.g2-grow {
+  flex: 1 1 280px;
+}
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+input, select, button {
+  font: inherit;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid #c6d4e0;
+  border-radius: 8px;
+  background: #fff;
+}
+button:not(.btn) {
+  cursor: pointer;
+  background: var(--brand);
+  color: #fff;
+  border-color: var(--brand);
+  font-weight: 600;
+}
+button:not(.btn):hover {
+  background: var(--brand-hover);
+}
+.g2-hint {
+  color: #486277;
+  font-size: 0.9rem;
+  margin: 0.75rem 0 0;
+}
+.g2-candidates {
+  display: grid;
+  gap: 0.6rem;
+  margin-top: 0.8rem;
+}
+.g2-cand {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid #dce4eb;
+  border-radius: 8px;
+  background: #f9fbfd;
+}
+.g2-cand-meta {
+  font-size: 0.85rem;
+  color: #486277;
+}
+.g2-banner {
+  padding: 0.75rem 1rem;
+  border-left: 4px solid #346b72;
+  background: #eef6f8;
+  border-radius: 6px;
+  margin-bottom: 1rem;
+}
+.g2-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.9rem;
+  margin-bottom: 1rem;
+}
+.g2-actions {
+  margin: 1rem 0;
+}
+.g2-output {
+  background: #14283a;
+  color: #e6f0f7;
+  padding: 1rem;
+  border-radius: 8px;
+  overflow-x: auto;
+  font-size: 0.85rem;
+}

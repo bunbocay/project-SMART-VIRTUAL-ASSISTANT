@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 96" role="img" aria-label="Minh họa Phương án A — Thứ tự gửi trước">
+  <rect x="2" y="2" width="176" height="92" rx="14" fill="#FFF8EC" stroke="#E5C17B" stroke-width="1.6"/>
+  <g stroke-linecap="round" stroke-linejoin="round" font-family="-apple-system,Segoe UI,Arial,sans-serif">
+    <rect x="16" y="26" width="38" height="44" rx="9" fill="#9E302A" stroke="#231B16" stroke-width="1.8"/>
+    <text x="35" y="53" text-anchor="middle" font-size="16" font-weight="800" fill="#FFFDF9">1</text>
+    <path d="M 58 48 L 68 48 M 64 43 L 69 48 L 64 53" fill="none" stroke="#9E302A" stroke-width="2.2"/>
+    <rect x="72" y="26" width="38" height="44" rx="9" fill="#FBECEB" stroke="#9E302A" stroke-width="1.8"/>
+    <text x="91" y="53" text-anchor="middle" font-size="16" font-weight="800" fill="#9E302A">2</text>
+    <path d="M 114 48 L 124 48 M 120 43 L 125 48 L 120 53" fill="none" stroke="#77512F" stroke-width="2.2"/>
+    <rect x="128" y="26" width="36" height="44" rx="9" fill="#FFFFFF" stroke="#D5C9BC" stroke-width="1.6"/>
+    <text x="146" y="53" text-anchor="middle" font-size="16" font-weight="800" fill="#77512F">3</text>
+  </g>
+</svg>

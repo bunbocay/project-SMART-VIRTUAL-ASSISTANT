@@ -1,0 +1,76 @@
+{
+  "as_of": "2026-11-25T11:00:00+00:00",
+  "items": [
+    {
+      "lot_id": 1,
+      "item_type_id": "BACKPACK",
+      "subtype": "SCHOOL",
+      "attributes": {
+        "water_resistance": "WATERPROOF"
+      },
+      "condition": "GOOD",
+      "expiry_date": null,
+      "quantity": 2
+    },
+    {
+      "lot_id": 2,
+      "item_type_id": "BACKPACK",
+      "subtype": "GENERAL",
+      "attributes": {
+        "water_resistance": "NONE"
+      },
+      "condition": "USABLE",
+      "expiry_date": null,
+      "quantity": 1
+    },
+    {
+      "lot_id": 3,
+      "item_type_id": "NOTEBOOK",
+      "subtype": "GRID",
+      "attributes": {
+        "pages": 100,
+        "blank_pages": 100
+      },
+      "condition": "GOOD",
+      "expiry_date": null,
+      "quantity": 4
+    }
+  ],
+  "requests": [
+    {
+      "request_id": 1,
+      "request_line_id": 1,
+      "line_order": 1,
+      "approved_at": "2026-11-25T01:00:00.000Z",
+      "item_type_id": "BACKPACK",
+      "subtype": null,
+      "requirements": {},
+      "min_condition": "USABLE",
+      "quantity": 1
+    },
+    {
+      "request_id": 2,
+      "request_line_id": 2,
+      "line_order": 1,
+      "approved_at": "2026-11-25T02:00:00.000Z",
+      "item_type_id": "BACKPACK",
+      "subtype": null,
+      "requirements": {
+        "water_resistance": "WATERPROOF"
+      },
+      "min_condition": "GOOD",
+      "quantity": 1
+    },
+    {
+      "request_id": 2,
+      "request_line_id": 3,
+      "line_order": 2,
+      "approved_at": "2026-11-25T02:00:00.000Z",
+      "item_type_id": "NOTEBOOK",
+      "subtype": "GRID",
+      "requirements": {},
+      "min_condition": "GOOD",
+      "quantity": 5
+    }
+  ]
+}

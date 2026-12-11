@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ 3/4 Chai nước tinh khiết 500 ml">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <ellipse cx="136" cy="212" rx="88" ry="9" fill="#EFE7DA" opacity="0.72"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <!-- Ribbed screw cap & tamper ring -->
+        <rect x="118" y="30" width="34" height="14" rx="4" fill="#EAF3FC" stroke="#32649B" stroke-width="1.9"/>
+        <line x1="125" y1="31" x2="125" y2="43" stroke="#32649B" stroke-width="1.1"/>
+        <line x1="135" y1="31" x2="135" y2="43" stroke="#32649B" stroke-width="1.1"/>
+        <line x1="145" y1="31" x2="145" y2="43" stroke="#32649B" stroke-width="1.1"/>
+        <rect x="116" y="45" width="38" height="4" rx="2" fill="#32649B"/>
+        <!-- Contoured PET bottle silhouette -->
+        <path d="M 120 49 L 150 49 C 156 62, 170 70, 170 86 L 170 112 C 165 118, 165 138, 170 144 L 170 190 C 170 200, 158 204, 135 204 C 112 204, 100 200, 100 190 L 100 144 C 105 138, 105 118, 100 112 L 100 86 C 100 70, 114 62, 120 49 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+        <!-- Glossy highlight & horizontal bottle ribs -->
+        <path d="M 108 86 L 108 188" stroke="#EAF3FC" stroke-width="4"/>
+        <path d="M 102 90 Q 135 96 168 90 M 102 158 Q 135 164 168 158 M 102 172 Q 135 178 168 172 M 102 186 Q 135 192 168 186" fill="none" stroke="#5D92C9" stroke-width="1.2"/>
+        <!-- Wrap label with droplet -->
+        <rect x="103" y="102" width="64" height="46" rx="3" fill="#EAF3FC" stroke="#32649B" stroke-width="1.6"/>
+        <path d="M 127 130 C 127 122, 135 112, 135 112 C 135 112, 143 122, 143 130 A 8 8 0 0 1 127 130 Z" fill="#32649B"/>
+        <polyline points="152,42 182.6,56 220.0,56" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="152" cy="42" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="220.0" y="45.0" width="120.0" height="22" rx="11" fill="#EBF7F0" stroke="#B3DEC6" stroke-width="1.15"/><text x="280.0" y="59.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#1F6B46">Nguyên nắp niêm *</text><polyline points="168,124 191.4,120 220.0,120" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="168" cy="124" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="220.0" y="109.0" width="78.0" height="22" rx="11" fill="#EAF3FC" stroke="#B9D4F2" stroke-width="1.15"/><text x="259.0" y="123.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#32649B">500 ml *</text><polyline points="168,184 191.4,184 220.0,184" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="168" cy="184" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="220.0" y="173.0" width="96.0" height="22" rx="11" fill="#FBECEB" stroke="#E8BCB8" stroke-width="1.15"/><text x="268.0" y="187.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#9E302A">Hạn sử dụng *</text>
+  </g>
+</svg>

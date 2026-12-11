@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ 3/4 đôi Giày thông dụng">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <ellipse cx="136" cy="212" rx="88" ry="9" fill="#EFE7DA" opacity="0.72"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(24,34) scale(0.96)">
+          <!-- Rubber outsole base -->
+          <path d="M 6 76 C 4 88, 18 98, 42 96 L 114 68 L 116 56 L 44 82 C 20 86, 8 82, 6 76 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2"/>
+          <path d="M 8 84 C 14 91, 28 94, 44 92 L 114 64" fill="none" stroke="#6E5E52" stroke-width="1.1"/>
+          <!-- Main 3/4 upper body -->
+          <path d="M 6 76 C 6 58, 22 44, 42 40 L 52 24 C 58 22, 68 24, 72 32 L 78 40 C 90 36, 98 22, 106 18 C 114 18, 118 28, 116 56 L 44 82 C 22 86, 8 82, 6 76 Z" fill="#F3E6D6" stroke="#231B16" stroke-width="2.1"/>
+          <!-- Inner ankle opening & padded lining -->
+          <path d="M 74 36 C 84 44, 102 36, 110 24 C 102 18, 92 24, 74 36 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="1.8"/>
+          <path d="M 80 38 C 88 38, 98 34, 105 26" fill="none" stroke="#6E5E52" stroke-width="1.1"/>
+          <!-- Heel counter overlay -->
+          <path d="M 102 44 C 106 36, 112 32, 116 34 L 116 56 L 100 62 Z" fill="#E5D3BC" stroke="#231B16" stroke-width="1.5"/>
+          <!-- Rounded toe cap + highlight -->
+          <path d="M 6 76 C 6 60, 18 48, 34 46 C 42 54, 44 68, 40 82 C 22 85, 8 82, 6 76 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="1.7"/>
+          <circle cx="17" cy="64" r="3" fill="#FFFFFF" opacity="0.9"/>
+          <circle cx="24" cy="58" r="1.6" fill="#FFFFFF" opacity="0.9"/>
+          <!-- Tongue ridge -->
+          <path d="M 42 40 L 52 24 C 58 22, 66 24, 70 30 L 56 46" fill="#E5D3BC" stroke="#231B16" stroke-width="1.6"/>
+          <!-- 4 crisp overlapping laces (like image_2b5db7.png) -->
+          <rect x="44" y="33" width="22" height="5.5" rx="2.7" transform="rotate(28 55 36)" fill="#FFFFFF" stroke="#231B16" stroke-width="1.5"/>
+          <rect x="37" y="40" width="22" height="5.5" rx="2.7" transform="rotate(28 48 43)" fill="#FFFFFF" stroke="#231B16" stroke-width="1.5"/>
+          <rect x="30" y="47" width="22" height="5.5" rx="2.7" transform="rotate(28 41 50)" fill="#FFFFFF" stroke="#231B16" stroke-width="1.5"/>
+          <rect x="24" y="54" width="20" height="5.5" rx="2.7" transform="rotate(28 34 57)" fill="#FFFFFF" stroke="#231B16" stroke-width="1.5"/>
+          <line x1="12" y1="88" x2="112" y2="62" stroke="#6E5E52" stroke-width="1.2" stroke-dasharray="3 2"/>
+        </g><g transform="translate(84,92) scale(1.0)">
+          <!-- Rubber outsole base -->
+          <path d="M 6 76 C 4 88, 18 98, 42 96 L 114 68 L 116 56 L 44 82 C 20 86, 8 82, 6 76 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2"/>
+          <path d="M 8 84 C 14 91, 28 94, 44 92 L 114 64" fill="none" stroke="#6E5E52" stroke-width="1.1"/>
+          <!-- Main 3/4 upper body -->
+          <path d="M 6 76 C 6 58, 22 44, 42 40 L 52 24 C 58 22, 68 24, 72 32 L 78 40 C 90 36, 98 22, 106 18 C 114 18, 118 28, 116 56 L 44 82 C 22 86, 8 82, 6 76 Z" fill="#F3E6D6" stroke="#231B16" stroke-width="2.1"/>
+          <!-- Inner ankle opening & padded lining -->
+          <path d="M 74 36 C 84 44, 102 36, 110 24 C 102 18, 92 24, 74 36 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="1.8"/>
+          <path d="M 80 38 C 88 38, 98 34, 105 26" fill="none" stroke="#6E5E52" stroke-width="1.1"/>
+          <!-- Heel counter overlay -->
+          <path d="M 102 44 C 106 36, 112 32, 116 34 L 116 56 L 100 62 Z" fill="#E5D3BC" stroke="#231B16" stroke-width="1.5"/>
+          <!-- Rounded toe cap + highlight -->
+          <path d="M 6 76 C 6 60, 18 48, 34 46 C 42 54, 44 68, 40 82 C 22 85, 8 82, 6 76 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="1.7"/>
+          <circle cx="17" cy="64" r="3" fill="#FFFFFF" opacity="0.9"/>
+          <circle cx="24" cy="58" r="1.6" fill="#FFFFFF" opacity="0.9"/>
+          <!-- Tongue ridge -->
+          <path d="M 42 40 L 52 24 C 58 22, 66 24, 70 30 L 56 46" fill="#E5D3BC" stroke="#231B16" stroke-width="1.6"/>
+          <!-- 4 crisp overlapping laces (like image_2b5db7.png) -->
+          <rect x="44" y="33" width="22" height="5.5" rx="2.7" transform="rotate(28 55 36)" fill="#FFFFFF" stroke="#231B16" stroke-width="1.5"/>
+          <rect x="37" y="40" width="22" height="5.5" rx="2.7" transform="rotate(28 48 43)" fill="#FFFFFF" stroke="#231B16" stroke-width="1.5"/>
+          <rect x="30" y="47" width="22" height="5.5" rx="2.7" transform="rotate(28 41 50)" fill="#FFFFFF" stroke="#231B16" stroke-width="1.5"/>
+          <rect x="24" y="54" width="20" height="5.5" rx="2.7" transform="rotate(28 34 57)" fill="#FFFFFF" stroke="#231B16" stroke-width="1.5"/>
+          <line x1="12" y1="88" x2="112" y2="62" stroke="#6E5E52" stroke-width="1.2" stroke-dasharray="3 2"/>
+        </g><g stroke="#7B6B5F" stroke-width="1.2"><line x1="90" y1="206" x2="200" y2="206"/><line x1="90" y1="202.5" x2="90" y2="209.5"/><line x1="200" y1="202.5" x2="200" y2="209.5"/></g><text x="145.0" y="221" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Cỡ EU (15–50) *</text><polyline points="138,126 180.3,60 232.0,60" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="138" cy="126" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="232.0" y="49.0" width="132.0" height="22" rx="11" fill="#EBF7F0" stroke="#B3DEC6" stroke-width="1.15"/><text x="298.0" y="63.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#1F6B46">Đủ đôi (bắt buộc) *</text><polyline points="168,152 196.8,118 232.0,118" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="168" cy="152" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="232.0" y="107.0" width="138.0" height="22" rx="11" fill="#FFF7E6" stroke="#E5C17B" stroke-width="1.15"/><text x="301.0" y="121.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#77512F">Đế bằng đi hằng ngày</text>
+  </g>
+</svg>

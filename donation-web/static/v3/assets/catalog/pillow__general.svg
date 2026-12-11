@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ 3/4 Gối nằm êm có viền may">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <ellipse cx="136" cy="212" rx="88" ry="9" fill="#EFE7DA" opacity="0.72"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <!-- Outer flange edge -->
+        <path d="M 42 114 Q 134 60 226 92 C 238 116, 236 148, 222 164 Q 134 198 46 158 C 34 142, 34 124, 42 114 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="2.1"/>
+        <!-- Plump inner pillow body with corded piping -->
+        <path d="M 52 116 Q 134 70 216 98 C 226 118, 224 142, 212 154 Q 134 184 56 150 C 46 138, 46 124, 52 116 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2"/>
+        <!-- Soft fabric drape creases & corner tucks -->
+        <path d="M 60 122 Q 86 114 102 120 M 170 112 Q 194 114 208 106 M 86 152 Q 136 164 194 146" fill="none" stroke="#6E5E52" stroke-width="1.2"/>
+        <path d="M 56 118 L 68 126 M 212 102 L 200 110 M 208 150 L 196 142 M 60 148 L 72 140" stroke="#6E5E52" stroke-width="1.2"/>
+        <g stroke="#7B6B5F" stroke-width="1.2"><line x1="48" y1="200" x2="226" y2="200"/><line x1="48" y1="196.5" x2="48" y2="203.5"/><line x1="226" y1="196.5" x2="226" y2="203.5"/></g><text x="137.0" y="215" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Cỡ: Nhỏ · Vừa · Lớn</text><polyline points="214,102 225.7,62 240.0,62" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="214" cy="102" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="240.0" y="51.0" width="126.0" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="303.0" y="65.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#231B16">Viền may êm thoáng</text>
+  </g>
+</svg>

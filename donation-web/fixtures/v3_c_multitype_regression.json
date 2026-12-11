@@ -1,0 +1,144 @@
+{
+  "as_of": "2026-11-30T09:35:51.304877+00:00",
+  "items": [
+    {
+      "lot_id": 1,
+      "item_type_id": "BACKPACK",
+      "subtype": "SCHOOL",
+      "attributes": {
+        "capacity_l": 25,
+        "straps_intact": "YES",
+        "zipper_works": "YES"
+      },
+      "condition": "GOOD",
+      "expiry_date": null,
+      "quantity": 1
+    },
+    {
+      "lot_id": 2,
+      "item_type_id": "BACKPACK",
+      "subtype": "SCHOOL",
+      "attributes": {
+        "capacity_l": 15,
+        "straps_intact": "YES",
+        "zipper_works": "YES"
+      },
+      "condition": "GOOD",
+      "expiry_date": null,
+      "quantity": 1
+    },
+    {
+      "lot_id": 3,
+      "item_type_id": "NOTEBOOK",
+      "subtype": "GRID",
+      "attributes": {
+        "blank_pages": 100,
+        "pages": 100
+      },
+      "condition": "GOOD",
+      "expiry_date": null,
+      "quantity": 4
+    },
+    {
+      "lot_id": 4,
+      "item_type_id": "INSTANT_NOODLES",
+      "subtype": "GENERAL",
+      "attributes": {
+        "net_g": "75",
+        "sealed": "YES"
+      },
+      "condition": "GOOD",
+      "expiry_date": "2026-12-31",
+      "quantity": 4
+    },
+    {
+      "lot_id": 5,
+      "item_type_id": "JACKET",
+      "subtype": "WARM",
+      "attributes": {
+        "size": "M"
+      },
+      "condition": "GOOD",
+      "expiry_date": null,
+      "quantity": 1
+    }
+  ],
+  "requests": [
+    {
+      "request_id": 1,
+      "request_line_id": 1,
+      "line_order": 1,
+      "approved_at": "2026-11-30T09:35:51.179011Z",
+      "item_type_id": "BACKPACK",
+      "subtype": null,
+      "requirements": {},
+      "min_condition": "USABLE",
+      "quantity": 1
+    },
+    {
+      "request_id": 1,
+      "request_line_id": 2,
+      "line_order": 2,
+      "approved_at": "2026-11-30T09:35:51.179011Z",
+      "item_type_id": "NOTEBOOK",
+      "subtype": null,
+      "requirements": {
+        "blank_pages": 50
+      },
+      "min_condition": "USABLE",
+      "quantity": 4
+    },
+    {
+      "request_id": 2,
+      "request_line_id": 3,
+      "line_order": 1,
+      "approved_at": "2026-11-30T09:35:51.216970Z",
+      "item_type_id": "BACKPACK",
+      "subtype": null,
+      "requirements": {
+        "capacity_l": 20
+      },
+      "min_condition": "USABLE",
+      "quantity": 1
+    },
+    {
+      "request_id": 2,
+      "request_line_id": 4,
+      "line_order": 2,
+      "approved_at": "2026-11-30T09:35:51.216970Z",
+      "item_type_id": "NOTEBOOK",
+      "subtype": null,
+      "requirements": {
+        "blank_pages": 50
+      },
+      "min_condition": "USABLE",
+      "quantity": 4
+    },
+    {
+      "request_id": 3,
+      "request_line_id": 5,
+      "line_order": 1,
+      "approved_at": "2026-11-30T09:35:51.253542Z",
+      "item_type_id": "INSTANT_NOODLES",
+      "subtype": null,
+      "requirements": {
+        "net_g": "75"
+      },
+      "min_condition": "USABLE",
+      "quantity": 3
+    },
+    {
+      "request_id": 3,
+      "request_line_id": 6,
+      "line_order": 2,
+      "approved_at": "2026-11-30T09:35:51.253542Z",
+      "item_type_id": "JACKET",
+      "subtype": null,
+      "requirements": {
+        "size": "M"
+      },
+      "min_condition": "USABLE",
+      "quantity": 1
+    }
+  ]
+}

@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phiếu quyên góp — F6U Donation Allocation Assistant</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-page="donations">
+  <header id="app-header"></header>
+  <div class="app-body">
+    <aside id="app-sidebar"></aside>
+    <main class="main-content">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Phiếu quyên góp</h1>
+        </div>
+      </div>
+
+      <section class="card">
+        <div class="mode-switch" role="tablist">
+          <button type="button" class="mode-btn active" data-mode="manual">Nhập thủ công</button>
+          <button type="button" class="mode-btn" data-mode="ai">AI hỗ trợ nhập phiếu</button>
+        </div>
+
+        <!-- Khu vực AI (ẩn mặc định khi chọn Nhập thủ công) -->
+        <div id="ai-panel" class="card card-soft hidden" style="margin-bottom:16px;">
+          <div class="form-group">
+            <label for="ai-input-text">Dán nội dung người quyên góp gửi từ bên ngoài (1–4000 ký tự)</label>
+            <textarea id="ai-input-text" maxlength="4000"
+              placeholder="VD: Tôi tên Nguyễn Văn A, muốn gửi 10 balo và 5 áo còn tốt..."></textarea>
+          </div>
+          <div class="btn-group" style="margin-top:10px; justify-content:flex-end; align-items:center;">
+            <button type="button" class="btn btn-primary" id="btn-ai-parse">Phân tích bằng AI</button>
+          </div>
+          <div id="ai-feedback" class="alert hidden" style="margin-top:12px; margin-bottom:0;"></div>
+        </div>
+
+        <!-- Biểu mẫu dự thảo / nhập tay dùng chung -->
+        <form id="donation-form" novalidate>
+          <div id="donation-form-alert" class="alert hidden"></div>
+
+          <div class="form-grid">
+            <div class="form-group">
+              <label for="donor-name">Tên người quyên góp * (1–100 ký tự)</label>
+              <input type="text" id="donor-name" name="donor_name" maxlength="100" placeholder="VD: Nguyễn Văn A" />
+              <div class="field-error" data-err="donor_name"></div>
+            </div>
+          </div>
+
+          <div class="card-header" style="margin-top:8px;">
+            <h2 class="card-title">Danh sách dòng món quyên góp</h2>
+            <button type="button" class="btn btn-sm" id="btn-add-donation-line">+ Thêm dòng món</button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Tên món *</th>
+                  <th>Danh mục *</th>
+                  <th>Số lượng *</th>
+                  <th>Tình trạng *</th>
+                  <th>Hạn dùng</th>
+                  <th>Xóa</th>
+                </tr>
+              </thead>
+              <tbody id="donation-lines-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="btn-group" style="justify-content:flex-end; align-items:center; margin-top:16px;">
+            <button type="submit" class="btn btn-primary" id="btn-submit-donation">Kiểm tra &amp; xác nhận gửi phiếu</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Danh sách phiếu đã tiếp nhận -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Danh sách phiếu quyên góp đã tiếp nhận</h2>
+          <button type="button" class="btn btn-sm" id="btn-reload-donations">Tải lại</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Mã phiếu</th>
+                <th>Người quyên góp</th>
+                <th>Số dòng món</th>
+                <th>Thời gian tiếp nhận</th>
+                <th>Chi tiết</th>
+              </tr>
+            </thead>
+            <tbody id="donations-list-tbody">
+              <tr><td colspan="5" class="empty-state">Chưa có phiếu quyên góp nào.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Chi tiết phiếu -->
+      <section id="donation-detail-card" class="card card-soft hidden">
+        <div class="card-header">
+          <h2 class="card-title" id="donation-detail-title">Chi tiết phiếu quyên góp</h2>
+          <button type="button" class="btn btn-sm" id="btn-close-donation-detail">Đóng</button>
+        </div>
+        <div id="donation-detail-body"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="js/constants.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/api-client.js"></script>
+  <script src="js/form-lines.js"></script>
+  <script src="js/donations.js"></script>
+</body>
+</html>

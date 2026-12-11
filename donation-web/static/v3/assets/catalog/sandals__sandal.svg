@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ 3/4 đôi Dép có quai">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <ellipse cx="136" cy="212" rx="88" ry="9" fill="#EFE7DA" opacity="0.72"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(28,38)">
+          <!-- Contoured outsole + footbed -->
+          <path d="M 8 66 C 6 78, 22 86, 48 82 L 116 58 L 118 48 L 48 74 C 22 78, 8 72, 8 66 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="1.9"/>
+          <path d="M 8 66 C 10 54, 30 44, 62 36 L 106 28 C 122 28, 126 42, 114 48 L 48 74 C 22 78, 8 72, 8 66 Z" fill="#F3E6D6" stroke="#231B16" stroke-width="2"/>
+          <!-- Front toe strap -->
+          <path d="M 28 56 C 32 38, 56 32, 66 46 L 74 56 C 58 50, 42 54, 36 66 Z" fill="#FBECEB" stroke="#231B16" stroke-width="1.9"/>
+          <!-- Ankle + heel strap with side buckle -->
+          <path d="M 68 42 C 76 18, 104 14, 114 34 L 112 46 C 102 32, 86 30, 78 52 Z" fill="#FBECEB" stroke="#231B16" stroke-width="2"/>
+          <path d="M 96 22 L 108 32" stroke="#9E302A" stroke-width="2.6"/>
+          <rect x="74" y="28" width="12" height="9" rx="2.5" fill="#FFF7E6" stroke="#9E302A" stroke-width="1.5"/>
+        </g><g transform="translate(82,98)">
+          <!-- Contoured outsole + footbed -->
+          <path d="M 8 66 C 6 78, 22 86, 48 82 L 116 58 L 118 48 L 48 74 C 22 78, 8 72, 8 66 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="1.9"/>
+          <path d="M 8 66 C 10 54, 30 44, 62 36 L 106 28 C 122 28, 126 42, 114 48 L 48 74 C 22 78, 8 72, 8 66 Z" fill="#F3E6D6" stroke="#231B16" stroke-width="2"/>
+          <!-- Front toe strap -->
+          <path d="M 28 56 C 32 38, 56 32, 66 46 L 74 56 C 58 50, 42 54, 36 66 Z" fill="#FBECEB" stroke="#231B16" stroke-width="1.9"/>
+          <!-- Ankle + heel strap with side buckle -->
+          <path d="M 68 42 C 76 18, 104 14, 114 34 L 112 46 C 102 32, 86 30, 78 52 Z" fill="#FBECEB" stroke="#231B16" stroke-width="2"/>
+          <path d="M 96 22 L 108 32" stroke="#9E302A" stroke-width="2.6"/>
+          <rect x="74" y="28" width="12" height="9" rx="2.5" fill="#FFF7E6" stroke="#9E302A" stroke-width="1.5"/>
+        </g><g stroke="#7B6B5F" stroke-width="1.2"><line x1="88" y1="202" x2="200" y2="202"/><line x1="88" y1="198.5" x2="88" y2="205.5"/><line x1="200" y1="198.5" x2="200" y2="205.5"/></g><text x="144.0" y="217" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Cỡ EU (15–50) *</text><polyline points="152,126 188.0,62 232.0,62" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="152" cy="126" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="232.0" y="51.0" width="132.0" height="22" rx="11" fill="#EBF7F0" stroke="#B3DEC6" stroke-width="1.15"/><text x="298.0" y="65.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#1F6B46">Đủ đôi (bắt buộc) *</text><polyline points="174,134 200.1,122 232.0,122" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="174" cy="134" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="232.0" y="111.0" width="138.0" height="22" rx="11" fill="#FBECEB" stroke="#E8BCB8" stroke-width="1.15"/><text x="301.0" y="125.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#9E302A">Quai hậu có khóa gài</text>
+  </g>
+</svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Tôn trọng quyền riêng tư hai phía">
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="#EEF5FC" stroke="#B9D4F2" stroke-width="2"/>
+  <g stroke="#1E4E8C" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 32 12 L 48 19 L 48 32 C 48 43, 41 49, 32 53 C 23 49, 16 43, 16 32 L 16 19 Z" fill="#FFFFFF"/>
+    <rect x="25" y="30" width="14" height="11" rx="3" fill="#EEF5FC"/>
+    <path d="M 28 30 L 28 26 A 4 4 0 0 1 36 26 L 36 30"/>
+  </g>
+</svg>
