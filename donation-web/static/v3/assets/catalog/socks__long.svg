@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ 3/4 đôi Tất cổ dài">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <ellipse cx="136" cy="212" rx="88" ry="9" fill="#EFE7DA" opacity="0.72"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(90,4)">
+          <path d="M 22 34 L 62 34 L 62 128 L 106 146 C 122 152, 118 176, 98 176 L 30 176 C 16 176, 14 162, 20 144 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="2.1"/>
+          <!-- Ribbed cuff -->
+          <rect x="22" y="34" width="40" height="16" rx="3" fill="#FFF7E6" stroke="#231B16" stroke-width="1.7"/>
+          <line x1="28" y1="36" x2="28" y2="48" stroke="#6E5E52" stroke-width="0.9"/><line x1="34" y1="36" x2="34" y2="48" stroke="#6E5E52" stroke-width="0.9"/><line x1="40" y1="36" x2="40" y2="48" stroke="#6E5E52" stroke-width="0.9"/><line x1="46" y1="36" x2="46" y2="48" stroke="#6E5E52" stroke-width="0.9"/><line x1="52" y1="36" x2="52" y2="48" stroke="#6E5E52" stroke-width="0.9"/><line x1="58" y1="36" x2="58" y2="48" stroke="#6E5E52" stroke-width="0.9"/>
+          <line x1="22" y1="56" x2="62" y2="56" stroke="#9E302A" stroke-width="3.2"/><line x1="22" y1="64" x2="62" y2="64" stroke="#2A7B6F" stroke-width="2.6"/>
+          <!-- Anatomical curved heel & reinforced toe -->
+          <path d="M 20 142 C 36 144, 42 158, 38 176 L 28 176 C 16 176, 14 162, 20 142 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="1.6"/>
+          <path d="M 92 140 L 106 146 C 122 152, 118 176, 98 176 L 92 176 Z" fill="#E6DAC7" stroke="#231B16" stroke-width="1.7"/>
+          <path d="M 46 138 Q 68 144 86 150" fill="none" stroke="#6E5E52" stroke-width="1.1" stroke-dasharray="3 2"/>
+        </g><g transform="translate(42,16)">
+          <path d="M 22 34 L 62 34 L 62 128 L 106 146 C 122 152, 118 176, 98 176 L 30 176 C 16 176, 14 162, 20 144 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2.1"/>
+          <!-- Ribbed cuff -->
+          <rect x="22" y="34" width="40" height="16" rx="3" fill="#FFF7E6" stroke="#231B16" stroke-width="1.7"/>
+          <line x1="28" y1="36" x2="28" y2="48" stroke="#6E5E52" stroke-width="0.9"/><line x1="34" y1="36" x2="34" y2="48" stroke="#6E5E52" stroke-width="0.9"/><line x1="40" y1="36" x2="40" y2="48" stroke="#6E5E52" stroke-width="0.9"/><line x1="46" y1="36" x2="46" y2="48" stroke="#6E5E52" stroke-width="0.9"/><line x1="52" y1="36" x2="52" y2="48" stroke="#6E5E52" stroke-width="0.9"/><line x1="58" y1="36" x2="58" y2="48" stroke="#6E5E52" stroke-width="0.9"/>
+          <line x1="22" y1="56" x2="62" y2="56" stroke="#9E302A" stroke-width="3.2"/><line x1="22" y1="64" x2="62" y2="64" stroke="#2A7B6F" stroke-width="2.6"/>
+          <!-- Anatomical curved heel & reinforced toe -->
+          <path d="M 20 142 C 36 144, 42 158, 38 176 L 28 176 C 16 176, 14 162, 20 142 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="1.6"/>
+          <path d="M 92 140 L 106 146 C 122 152, 118 176, 98 176 L 92 176 Z" fill="#FBECEB" stroke="#231B16" stroke-width="1.7"/>
+          <path d="M 46 138 Q 68 144 86 150" fill="none" stroke="#6E5E52" stroke-width="1.1" stroke-dasharray="3 2"/>
+        </g><polyline points="104,58 159.8,62 228.0,62" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="104" cy="58" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.0" y="51.0" width="132.0" height="22" rx="11" fill="#EBF7F0" stroke="#B3DEC6" stroke-width="1.15"/><text x="294.0" y="65.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#1F6B46">Đủ đôi (bắt buộc) *</text><polyline points="144,174 181.8,128 228.0,128" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="144" cy="174" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.0" y="117.0" width="140.0" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="298.0" y="131.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#231B16">Cổ dài có sọc co giãn</text><polyline points="110,188 163.1,184 228.0,184" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="110" cy="188" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.0" y="173.0" width="126.0" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="291.0" y="187.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#231B16">Trẻ em / Người lớn</text>
+  </g>
+</svg>

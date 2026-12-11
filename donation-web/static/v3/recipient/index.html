@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Xiu Nhiều "Tráo" · Phiếu yêu cầu &amp; Điểm yêu cầu vật phẩm</title>
+  <link rel="icon" type="image/svg+xml" href="/static/v3/assets/logo-mark.svg">
+  <link rel="stylesheet" href="/static/v3/styles.css">
+  <style>
+    .row { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; }
+    .stack { display: grid; gap: .75rem; }
+    table { width: 100%; border-collapse: collapse; margin-top: .75rem; font-size: .92rem; }
+    th, td { border-bottom: 1px solid var(--border); text-align: left; padding: .5rem; vertical-align: top; }
+    .line-card { border: 1px solid var(--border); border-radius: 10px; padding: .85rem; background: var(--surface-warm); }
+  </style>
+</head>
+<body>
+  <header class="standalone-topbar">
+    <div class="standalone-topbar-inner">
+      <a class="brand-link" href="/#/" aria-label='Xiu Nhiều "Tráo" — Về trang chủ'>
+        <img src="/static/v3/assets/logo-xiu-nhieu-trao.svg" alt='Xiu Nhiều "Tráo"' class="brand-logo-full" height="46">
+        <img src="/static/v3/assets/logo-mark.svg" alt="" aria-hidden="true" class="brand-logo-mark" width="40" height="40">
+        <span class="brand-text-mobile">Xiu Nhiều "Tráo"</span>
+      </a>
+      <nav class="nav-btn-group" aria-label="Điều hướng nhanh">
+        <a class="btn btn-secondary btn-sm" href="/#/">Trang chủ</a>
+        <a class="btn btn-secondary btn-sm" href="/static/v3/queue/index.html">Hàng chờ nhu cầu</a>
+        <a class="btn btn-secondary btn-sm" href="/static/v3/results/index.html">Kết quả trao nhận</a>
+      </nav>
+    </div>
+  </header>
+<main>
+  <h1>Phiếu yêu cầu &amp; Điểm yêu cầu vật phẩm</h1>
+  <section id="auth-section">
+    <h2>Đăng nhập Người nhận hỗ trợ</h2>
+    <div id="auth-status" class="muted">Chưa đăng nhập.</div>
+    <form id="login-form" class="row" style="margin-top:.75rem">
+      <input id="username" class="input" style="max-width:220px" placeholder="Tên đăng nhập" required>
+      <input id="password" class="input" style="max-width:220px" type="password" placeholder="Mật khẩu" required>
+      <button type="submit" class="btn btn-primary btn-sm">Đăng nhập</button>
+      <button type="button" id="logout-btn" class="btn btn-secondary btn-sm" hidden>Đăng xuất</button>
+    </form>
+  </section>
+  <section>
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Điểm yêu cầu vật phẩm</h2>
+      <button type="button" id="refresh-tokens" class="btn btn-secondary btn-sm">Làm mới</button>
+    </div>
+    <p id="token-info" class="muted">Đăng nhập để xem số điểm yêu cầu vật phẩm của bạn.</p>
+  </section>
+  <section>
+    <h2>Trợ lý AI hỗ trợ nhập nhu cầu</h2>
+    <p class="muted">Trợ lý AI chỉ tạo bản nháp để bạn kiểm tra lại, không tự gửi phiếu và không trừ điểm yêu cầu.</p>
+    <label>Mô tả các món cần nhận<textarea id="ai-request-text" class="textarea" rows="3" maxlength="4000" style="width:100%"></textarea></label>
+    <div style="margin-top:8px"><button id="parse-request-btn" class="btn btn-earth btn-sm" type="button">Tạo bản nháp bằng AI</button></div>
+    <p id="ai-request-msg" role="status"></p>
+  </section>
+  <section>
+    <h2 id="form-title">Tạo phiếu yêu cầu mới</h2>
+    <form id="request-form" class="stack">
+      <input type="hidden" id="editing-form-id">
+      <label>
+        Mục đích sử dụng<br>
+        <textarea id="purpose" class="textarea" rows="2" style="width:100%" required placeholder="Ví dụ: Cần vở và balo cho học kỳ mới"></textarea>
+      </label>
+      <div id="lines-container" class="stack"></div>
+      <div class="row">
+        <button type="button" id="add-line-btn" class="btn btn-secondary btn-sm">+ Thêm vật phẩm</button>
+        <button type="submit" id="save-draft-btn" class="btn btn-primary btn-sm">Lưu bản nháp</button>
+        <button type="button" id="cancel-edit-btn" class="btn btn-secondary btn-sm" hidden>Hủy chỉnh sửa</button>
+      </div>
+      <p id="form-msg" class="muted"></p>
+    </form>
+  </section>
+  <section>
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Danh sách phiếu của tôi</h2>
+      <button type="button" id="refresh-requests" class="btn btn-secondary btn-sm">Làm mới</button>
+    </div>
+    <div id="requests-container" class="muted" style="margin-top:.75rem">Chưa có dữ liệu.</div>
+  </section>
+</main>
+<script type="module" src="/static/v3/recipient/recipient.js" defer></script>
+</body>
+</html>

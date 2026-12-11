@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ 3/4 Chăn ấm">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <ellipse cx="136" cy="212" rx="88" ry="9" fill="#EFE7DA" opacity="0.72"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+            <!-- Lower plump folded duvet layer -->
+            <path d="M 44 134 Q 136 176 228 132 C 238 142, 236 164, 224 170 L 136 202 L 46 166 C 36 158, 36 142, 44 134 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="2.1"/>
+            <!-- Upper plump duvet top -->
+            <path d="M 46 106 Q 136 62 226 98 C 236 112, 234 132, 224 138 Q 136 174 46 136 C 36 126, 36 112, 46 106 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+            <!-- Curved front fold lip -->
+            <path d="M 46 106 Q 136 146 226 98" fill="none" stroke="#231B16" stroke-width="1.9"/>
+            <!-- Diamond quilting stitches -->
+            <path d="M 88 98 L 134 124 M 126 84 L 176 110 M 100 120 L 154 88 M 142 126 L 194 96" stroke="#9E302A" stroke-width="1.35" stroke-dasharray="4 2"/>
+            <!-- Satin piped trim -->
+            <path d="M 44 136 Q 136 174 226 136" fill="none" stroke="#9E302A" stroke-width="2.2"/>
+            <g stroke="#7B6B5F" stroke-width="1.2"><line x1="52" y1="212" x2="226" y2="212"/><line x1="52" y1="208.5" x2="52" y2="215.5"/><line x1="226" y1="208.5" x2="226" y2="215.5"/></g><text x="139.0" y="227" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Cỡ: Trẻ em · Đơn · Đôi</text><polyline points="194,102 214.7,58 240.0,58" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="194" cy="102" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="240.0" y="47.0" width="114.0" height="22" rx="11" fill="#FBECEB" stroke="#E8BCB8" stroke-width="1.15"/><text x="297.0" y="61.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#9E302A">Chăn bông dày ấm</text>
+  </g>
+</svg>

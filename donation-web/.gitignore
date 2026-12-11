@@ -1,0 +1,6 @@
+data/*.db
+data/uploads_v3/
+.env
+.venv/
+__pycache__/
+.pytest_cache/

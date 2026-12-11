@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ 3/4 Đồ hộp thiếc có nắp bật">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <ellipse cx="136" cy="212" rx="88" ry="9" fill="#EFE7DA" opacity="0.72"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <!-- Cylinder body -->
+        <path d="M 80 68 L 80 182 A 58 15 0 0 0 196 182 L 196 68 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+        <!-- Metallic right-side cylindrical shading -->
+        <path d="M 164 78 L 164 192 C 184 190, 196 185, 196 180 L 196 68 C 196 73, 184 77, 164 78 Z" fill="#F5EFE6" opacity="0.8"/>
+        <!-- Corrugated top/bottom metal ribs -->
+        <path d="M 80 86 A 58 14 0 0 0 196 86 M 80 166 A 58 14 0 0 0 196 166" fill="none" stroke="#6E5E52" stroke-width="1.3"/>
+        <!-- Wrap-around label -->
+        <path d="M 80 96 A 58 14 0 0 0 196 96 L 196 156 A 58 14 0 0 1 80 156 Z" fill="#E5F4F0" stroke="#2A7B6F" stroke-width="1.6"/>
+        <ellipse cx="138" cy="134" rx="22" ry="14" fill="#FFFFFF" stroke="#2A7B6F" stroke-width="1.5"/>
+        <path d="M 124 134 Q 138 122 152 134 Q 138 146 124 134 Z" fill="#FFF7E6" stroke="#77512F" stroke-width="1.3"/>
+        <!-- Top rim + recessed lid + pull-tab ring -->
+        <ellipse cx="138" cy="68" rx="58" ry="15" fill="#F5EFE6" stroke="#231B16" stroke-width="2.1"/>
+        <ellipse cx="138" cy="68" rx="48" ry="10.5" fill="#FFFFFF" stroke="#6E5E52" stroke-width="1.2"/>
+        <ellipse cx="154" cy="68" rx="12" ry="5" fill="#F5EFE6" stroke="#231B16" stroke-width="1.7"/>
+        <circle cx="140" cy="68" r="2.6" fill="#231B16"/>
+        <polyline points="164,68 191.0,56 224.0,56" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="164" cy="68" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="45.0" width="114.0" height="22" rx="11" fill="#EBF7F0" stroke="#B3DEC6" stroke-width="1.15"/><text x="281.0" y="59.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#1F6B46">Nắp bật nguyên *</text><polyline points="194,126 207.5,120 224.0,120" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="194" cy="126" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="109.0" width="108.0" height="22" rx="11" fill="#FFF7E6" stroke="#E5C17B" stroke-width="1.15"/><text x="278.0" y="123.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#231B16">150/200/400 g *</text><polyline points="192,174 206.4,184 224.0,184" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="192" cy="174" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="173.0" width="96.0" height="22" rx="11" fill="#FBECEB" stroke="#E8BCB8" stroke-width="1.15"/><text x="272.0" y="187.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#9E302A">Hạn sử dụng *</text>
+  </g>
+</svg>

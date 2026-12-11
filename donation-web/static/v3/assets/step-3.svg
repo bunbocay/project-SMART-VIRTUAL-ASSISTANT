@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 124" role="img" aria-label="Minh họa bước 3: Ghép nối công bằng">
+  <rect x="8" y="8" width="164" height="108" rx="22" fill="#FFF7E6"/>
+  <circle cx="90" cy="64" r="42" fill="#F3E5CF"/>
+  <!-- Connecting ribbon -->
+  <path d="M58,64 C74,42 106,86 122,64" fill="none" stroke="#F3A64B" stroke-width="5" stroke-linecap="round"/>
+  <!-- Left item card (supply) -->
+  <rect x="26" y="34" width="46" height="58" rx="12" fill="#FFFFFF" stroke="#9E302A" stroke-width="3"/>
+  <rect x="37" y="45" width="24" height="26" rx="8" fill="#9E302A"/>
+  <line x1="36" y1="80" x2="62" y2="80" stroke="#D5C4B0" stroke-width="3" stroke-linecap="round"/>
+  <!-- Right item card (demand) -->
+  <rect x="108" y="34" width="46" height="58" rx="12" fill="#FFFFFF" stroke="#467A6E" stroke-width="3"/>
+  <rect x="119" y="46" width="24" height="24" rx="6" fill="#467A6E"/>
+  <line x1="118" y1="80" x2="144" y2="80" stroke="#D5C4B0" stroke-width="3" stroke-linecap="round"/>
+  <!-- Center heart badge -->
+  <circle cx="90" cy="62" r="17" fill="#F6C46A" stroke="#77512F" stroke-width="2.5"/>
+  <path d="M90,58 C87,53 80,55.5 83,61.5 L90,68.5 L97,61.5 C100,55.5 93,53 90,58 Z" fill="#9E302A"/>
+</svg>

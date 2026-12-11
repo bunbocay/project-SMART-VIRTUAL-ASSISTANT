@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ kỹ thuật Bút chì kim">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <!-- Subtle technical drafting ground line -->
+  <ellipse cx="148" cy="216" rx="84" ry="8" fill="#EFE7DA" opacity="0.7"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <g transform="rotate(-22 146 122)">
+          <rect x="46" y="113" width="16" height="9" rx="2" fill="#F5EFE6" stroke="#231B16" stroke-width="1.8"/>
+          <rect x="62" y="110" width="96" height="15" rx="4" fill="#FFFFFF" stroke="#231B16" stroke-width="2.1"/>
+          <path d="M 68 110 L 116 110 L 116 104 L 72 104" fill="none" stroke="#2A7B6F" stroke-width="2.1"/>
+          <rect x="158" y="110" width="32" height="15" fill="#E8F5F1" stroke="#231B16" stroke-width="1.9"/>
+          <path d="M 164 110 L 172 125 M 172 110 L 180 125 M 180 110 L 188 125 M 172 110 L 164 125 M 180 110 L 172 125" stroke="#2A7B6F" stroke-width="0.9"/>
+          <polygon points="190,111 212,117.5 190,124" fill="#FFFFFF" stroke="#231B16" stroke-width="1.8"/>
+          <line x1="212" y1="117.5" x2="226" y2="117.5" stroke="#231B16" stroke-width="2"/>
+        </g>
+        <polyline points="212,90 218.7,60 228.0,60" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="212" cy="90" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.0" y="49.0" width="135.7" height="22" rx="11" fill="#E8F5F1" stroke="#B3DEC6" stroke-width="1.15"/><text x="295.9" y="63.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#2A7B6F">Cỡ ngòi 0.5/0.7/0.9mm</text><polyline points="164,118 190.9,122 228.0,122" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="164" cy="118" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.0" y="111.0" width="124.3" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="290.1" y="125.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Tay cầm chống trượt</text><polyline points="118,130 164.2,180 228.0,180" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="118" cy="130" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.0" y="169.0" width="107.2" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="281.6" y="183.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Độ cứng ruột chì</text>
+  </g>
+</svg>

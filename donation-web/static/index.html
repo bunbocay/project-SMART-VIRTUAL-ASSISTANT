@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tổng quan — F6U Donation Allocation Assistant</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-page="dashboard">
+  <header id="app-header"></header>
+  <div class="app-body">
+    <aside id="app-sidebar"></aside>
+    <main class="main-content">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Tổng quan hệ thống</h1>
+        </div>
+        <button type="button" class="btn" id="btn-refresh-dashboard">Tải lại</button>
+      </div>
+
+      <div id="dashboard-alert" class="alert alert-info hidden"></div>
+
+      <section class="kpi-grid" aria-label="Chỉ số tổng quan">
+        <div class="kpi-card">
+          <div class="kpi-label">Số lô đồ trong kho</div>
+          <div class="kpi-value" id="kpi-items">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Số phiếu quyên góp</div>
+          <div class="kpi-value" id="kpi-donations">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Số phiếu yêu cầu</div>
+          <div class="kpi-value" id="kpi-requests">—</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Phương án phân bổ hiện hành</h2>
+          <a href="allocations.html" class="btn btn-primary">Mở trang phân bổ FCFS</a>
+        </div>
+        <div id="current-run-summary">
+          <p class="muted">Chưa có phương án phân bổ hiện hành.</p>
+        </div>
+      </section>
+
+      <section class="card card-soft">
+        <div class="card-header">
+          <h2 class="card-title">Thao tác nhanh</h2>
+        </div>
+        <div class="btn-group">
+          <a href="donations.html" class="btn">Tạo phiếu quyên góp</a>
+          <a href="requests.html" class="btn">Tạo phiếu yêu cầu</a>
+          <a href="inventory.html" class="btn">Xem kho ảo</a>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="js/constants.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/api-client.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

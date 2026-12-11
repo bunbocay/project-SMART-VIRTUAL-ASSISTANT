@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ kỹ thuật 3/4 Balo đựng máy tính dáng vuông có ngăn chống sốc">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <!-- Subtle technical drafting ground line -->
+  <ellipse cx="148" cy="216" rx="84" ry="8" fill="#EFE7DA" opacity="0.7"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <!-- Rigid top padded carry handle -->
+        <path d="M 122 44 L 122 34 C 122 30, 156 30, 156 34 L 156 44" fill="none" stroke="#231B16" stroke-width="3.6"/>
+        <!-- 3/4 Rigid rectangular left depth wall -->
+        <path d="M 88 52 C 88 46, 94 42, 102 42 L 126 42 L 126 204 L 96 196 C 90 194, 88 188, 88 182 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="2.1"/>
+        <!-- Side padded handle & USB pass-through port detail -->
+        <path d="M 96 92 L 96 138" stroke="#231B16" stroke-width="3.2"/>
+        <rect x="104" y="106" width="10" height="16" rx="2.5" fill="#FFF7E6" stroke="#231B16" stroke-width="1.4"/>
+        <line x1="107" y1="114" x2="111" y2="114" stroke="#231B16" stroke-width="1.4"/>
+        <!-- Crisp angular front shell -->
+        <path d="M 126 42 L 194 48 C 202 49, 206 54, 206 62 L 206 188 C 206 196, 200 200, 192 201 L 126 204 Z" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+        <!-- Inner technical dashed cutaway showing padded laptop compartment + laptop -->
+        <rect x="136" y="60" width="60" height="58" rx="4" fill="#EDF4FC" stroke="#32649B" stroke-width="1.5" stroke-dasharray="4 2"/>
+        <rect x="144" y="70" width="44" height="30" rx="2" fill="#FFFFFF" stroke="#231B16" stroke-width="1.5"/>
+        <line x1="140" y1="104" x2="192" y2="104" stroke="#231B16" stroke-width="2"/>
+        <!-- Sleek hidden vertical zip + reinforced bottom guard -->
+        <line x1="186" y1="126" x2="186" y2="174" stroke="#6E5E52" stroke-width="1.6" stroke-dasharray="3 2"/>
+        <path d="M 126 180 L 206 176 L 206 190 C 206 196, 200 200, 192 201 L 126 204 Z" fill="#E8DEC9" stroke="#231B16" stroke-width="1.8"/>
+        <g stroke="#7B6B5F" stroke-width="1.2"><line x1="62" y1="42" x2="62" y2="204"/><line x1="58.5" y1="42" x2="65.5" y2="42"/><line x1="58.5" y1="204" x2="65.5" y2="204"/></g><text x="34" y="118" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">13–17</text><text x="34" y="132" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#32649B">inch</text><polyline points="166,86 190.4,56 224.0,56" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="166" cy="86" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="45.0" width="135.7" height="22" rx="11" fill="#EDF4FC" stroke="#B9D4F2" stroke-width="1.15"/><text x="291.9" y="59.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#32649B">Ngăn chống sốc laptop</text><polyline points="186,150 202.0,118 224.0,118" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="186" cy="150" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="107.0" width="124.3" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="286.1" y="121.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Form vuông cứng cáp</text><polyline points="109,114 157.3,178 224.0,178" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="109" cy="114" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="224.0" y="167.0" width="124.3" height="22" rx="11" fill="#FFF7E6" stroke="#E5C17B" stroke-width="1.15"/><text x="286.1" y="181.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Cổng/quai xách hông</text>
+  </g>
+</svg>

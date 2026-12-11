@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ 3/4 Chiếu cuộn có viền vải">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <ellipse cx="136" cy="212" rx="88" ry="9" fill="#EFE7DA" opacity="0.72"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <!-- Unrolled woven mat plane -->
+        <polygon points="88,90 226,82 212,182 72,188" fill="#FFFFFF" stroke="#231B16" stroke-width="2.1"/>
+        <!-- Fabric edge binding strips top & bottom -->
+        <polygon points="88,90 226,82 225,92 87,100" fill="#FBECEB" stroke="#9E302A" stroke-width="1.4"/>
+        <polygon points="73,178 213,172 212,182 72,188" fill="#FBECEB" stroke="#9E302A" stroke-width="1.4"/>
+        <!-- Fine woven horizontal reed lines + vertical thread stitch -->
+        <path d="M 92 112 L 222 106 M 90 128 L 220 122 M 88 144 L 218 138 M 86 160 L 216 154" stroke="#77512F" stroke-width="1.15" opacity="0.7"/>
+        <path d="M 140 88 L 128 184 M 186 85 L 174 182" stroke="#6E5E52" stroke-width="1" stroke-dasharray="3 2"/>
+        <!-- Rolled spiral cylinder on the left -->
+        <path d="M 68 90 L 92 90 L 90 188 L 66 188 Z" fill="#FFF7E6" stroke="#231B16" stroke-width="1.9"/>
+        <ellipse cx="68" cy="139" rx="18" ry="49" fill="#FFF7E6" stroke="#231B16" stroke-width="2.1"/>
+        <path d="M 68 104 C 78 106, 80 166, 68 172 C 58 170, 56 118, 66 114 C 72 116, 74 156, 66 158 C 62 156, 62 128, 66 128" fill="none" stroke="#77512F" stroke-width="1.6"/>
+        <g stroke="#7B6B5F" stroke-width="1.2"><line x1="42" y1="90" x2="42" y2="188"/><line x1="38.5" y1="90" x2="45.5" y2="90"/><line x1="38.5" y1="188" x2="45.5" y2="188"/></g><text x="36" y="142.5" text-anchor="end" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Rộng</text><g stroke="#7B6B5F" stroke-width="1.2"><line x1="72" y1="204" x2="224" y2="204"/><line x1="72" y1="200.5" x2="72" y2="207.5"/><line x1="224" y1="200.5" x2="224" y2="207.5"/></g><text x="148.0" y="219" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Dài (cm)</text><polyline points="174,118 203.7,62 240.0,62" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="174" cy="118" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="240.0" y="51.0" width="108.0" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="294.0" y="65.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#231B16">Chất liệu chiếu</text>
+  </g>
+</svg>

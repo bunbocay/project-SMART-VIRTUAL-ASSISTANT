@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="application-name" content="F6 UNLIMITED">
+  <title>Xiu Nhiều "Tráo" · Trợ lý AI điền bản nháp</title>
+  <link rel="icon" type="image/svg+xml" href="/static/v3/assets/logo-mark.svg">
+  <link rel="stylesheet" href="/static/v3/styles.css">
+  <link rel="stylesheet" href="/static/v3/ai/ai.css">
+</head>
+<body>
+  <header class="standalone-topbar">
+    <div class="standalone-topbar-inner">
+      <a class="brand-link" href="/#/" aria-label='Xiu Nhiều "Tráo" — Về trang chủ'>
+        <img src="/static/v3/assets/logo-xiu-nhieu-trao.svg" alt='Xiu Nhiều "Tráo"' class="brand-logo-full" height="46">
+        <img src="/static/v3/assets/logo-mark.svg" alt="" aria-hidden="true" class="brand-logo-mark" width="40" height="40">
+        <span class="brand-text-mobile">Xiu Nhiều "Tráo"</span>
+      </a>
+      <nav class="nav-btn-group" aria-label="Điều hướng nhanh">
+        <a class="btn btn-secondary btn-sm" href="/#/">Trang chủ</a>
+        <a class="btn btn-secondary btn-sm" href="/static/v3/catalog/index.html">Danh mục vật phẩm</a>
+        <a class="btn btn-secondary btn-sm" href="/docs">Tài liệu OpenAPI</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <h1>Trợ lý AI điền bản nháp</h1>
+    <p class="muted">Nhập mô tả tự nhiên bằng tiếng Việt để trợ lý gợi ý các dòng vật phẩm. Bạn luôn kiểm tra lại trước khi gửi phiếu.</p>
+
+    <section>
+      <h2>1. Phiên đăng nhập &amp; Chế độ phiếu</h2>
+      <div class="g2-row">
+        <label class="g2-grow">Mã phiên đăng nhập
+          <input id="ai-token" type="password" placeholder="Tự động điền khi bạn đã đăng nhập..." autocomplete="off">
+        </label>
+        <label>Chế độ phiếu
+          <select id="ai-mode">
+            <option value="donation">Người quyên góp</option>
+            <option value="request">Người nhận hỗ trợ</option>
+          </select>
+        </label>
+      </div>
+      <p class="g2-hint">Khuyến nghị đăng nhập tại Trang chủ để hệ thống tự nhận phiên làm việc của bạn.</p>
+    </section>
+
+    <section>
+      <h2>2. Nhập mô tả vật phẩm bằng tiếng Việt</h2>
+      <form id="ai-parse-form" class="g2-form">
+        <label>Nội dung mô tả vật phẩm
+          <textarea id="ai-text" rows="4" maxlength="4000" required placeholder="VD: Tặng 5 quyển vở ô ly 100 trang mới, hoặc Cần 2 balo cỡ vừa cho học sinh..."></textarea>
+        </label>
+        <div class="g2-actions">
+          <button id="ai-submit-btn" class="btn btn-primary" type="submit">Tạo bản nháp bằng AI</button>
+        </div>
+      </form>
+      <p id="ai-status-line" class="g2-hint">Kiểm tra bản nháp trước khi gửi. Trợ lý AI không tự duyệt và không tự lưu phiếu.</p>
+    </section>
+
+    <section id="ai-result-section" hidden>
+      <h2>3. Kết quả bản nháp gợi ý</h2>
+      <div id="ai-banner" class="g2-banner"></div>
+      <div id="ai-missing-wrap" hidden>
+        <h3>Thông tin còn thiếu cần bổ sung</h3>
+        <ul id="ai-missing-list" class="g2-missing"></ul>
+      </div>
+      <details class="catalog-table-details">
+        <summary>Xem dữ liệu bản nháp chi tiết</summary>
+        <pre id="ai-output" class="g2-output">{}</pre>
+      </details>
+    </section>
+  </main>
+  <script type="module" src="/static/v3/ai/ai.js"></script>
+</body>
+</html>

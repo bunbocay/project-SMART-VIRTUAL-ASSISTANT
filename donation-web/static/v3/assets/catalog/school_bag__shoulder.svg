@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ kỹ thuật 3/4 Cặp đeo vai có dây tăng đơ">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <!-- Subtle technical drafting ground line -->
+  <ellipse cx="148" cy="216" rx="84" ry="8" fill="#EFE7DA" opacity="0.7"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <!-- Long arched strap with metal slider -->
+        <path d="M 78 86 C 84 22, 208 22, 214 82" fill="none" stroke="#77512F" stroke-width="6"/>
+        <path d="M 78 86 C 84 22, 208 22, 214 82" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+        <rect x="114" y="31" width="18" height="12" rx="2.5" fill="#FFF7E6" stroke="#231B16" stroke-width="1.6"/>
+        <path d="M 72 86 L 96 74 L 96 184 L 72 174 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="2.1"/>
+        <rect x="96" y="74" width="126" height="110" rx="10" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+        <!-- Curved messenger flap + stitch + center clasp -->
+        <path d="M 96 74 L 222 74 L 222 126 Q 159 144 96 126 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="2"/>
+        <path d="M 102 121 Q 159 138 216 121" fill="none" stroke="#6E5E52" stroke-width="1.1" stroke-dasharray="3 2"/>
+        <rect x="149" y="122" width="20" height="18" rx="4" fill="#EDF4FC" stroke="#32649B" stroke-width="1.7"/>
+        <g stroke="#7B6B5F" stroke-width="1.2"><line x1="96" y1="200" x2="222" y2="200"/><line x1="96" y1="196.5" x2="96" y2="203.5"/><line x1="222" y1="196.5" x2="222" y2="203.5"/></g><text x="159.0" y="215" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10.5" font-weight="700" fill="#231B16">Cỡ: Nhỏ · Vừa · Lớn</text><polyline points="124,36 167.9,56 228.6,56" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="124" cy="36" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="228.6" y="45.0" width="141.4" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="299.3" y="59.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Dây đeo vai có tăng đơ</text><polyline points="159,131 192.2,132 238.0,132" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="159" cy="131" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="238.0" y="121.0" width="130.0" height="22" rx="11" fill="#EDF4FC" stroke="#B9D4F2" stroke-width="1.15"/><text x="303.0" y="135.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#32649B">Khóa nắp mở tiện lợi</text>
+  </g>
+</svg>

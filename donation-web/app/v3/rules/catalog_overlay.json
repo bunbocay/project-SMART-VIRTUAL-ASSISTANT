@@ -1,0 +1,160 @@
+{
+  "version": "phase2-rc1-proposed-g2-02",
+  "aliases": {
+    "BACKPACK": {
+      "accented": ["balo", "ba lô", "balo đi học", "ba lô đi học", "balo học sinh", "balo laptop"],
+      "unaccented": ["balo", "ba lo", "balo di hoc", "ba lo di hoc", "balo hoc sinh", "balo laptop"]
+    },
+    "SCHOOL_BAG": {
+      "accented": ["cặp xách", "cặp sách", "cặp học sinh", "cặp đeo chéo", "cặp táp"],
+      "unaccented": ["cap xach", "cap sach", "cap hoc sinh", "cap deo cheo", "cap tap"]
+    },
+    "NOTEBOOK": {
+      "accented": ["vở", "tập vở", "quyển vở", "tập", "vở ô ly", "vở kẻ ngang", "tập học sinh"],
+      "unaccented": ["vo", "tap vo", "quyen vo", "tap", "vo o ly", "vo ke ngang", "tap hoc sinh"]
+    },
+    "TEXTBOOK": {
+      "accented": ["sách giáo khoa", "sgk", "sách giáo khoa lớp"],
+      "unaccented": ["sach giao khoa", "sgk", "sach giao khoa lop"]
+    },
+    "REFERENCE_BOOK": {
+      "accented": ["sách tham khảo", "sách bài tập", "sách nâng cao"],
+      "unaccented": ["sach tham khao", "sach bai tap", "sach nang cao"]
+    },
+    "BALLPOINT_PEN": {
+      "accented": ["bút bi", "viết bi", "bút bi bấm", "bút bi nắp"],
+      "unaccented": ["but bi", "viet bi", "but bi bam", "but bi nap"]
+    },
+    "PENCIL": {
+      "accented": ["bút chì", "viết chì", "bút chì gỗ", "bút chì kim"],
+      "unaccented": ["but chi", "viet chi", "but chi go", "but chi kim"]
+    },
+    "ERASER": {
+      "accented": ["tẩy", "gôm", "cục tẩy", "cục gôm", "gôm tẩy"],
+      "unaccented": ["tay", "gom", "cuc tay", "cuc gom", "gom tay"]
+    },
+    "RULER": {
+      "accented": ["thước", "thước kẻ", "cây thước", "thước thẳng", "bộ thước"],
+      "unaccented": ["thuoc", "thuoc ke", "cay thuoc", "thuoc thang", "bo thuoc"]
+    },
+    "PENCIL_CASE": {
+      "accented": ["hộp bút", "túi bút", "bóp viết", "hộp đựng bút"],
+      "unaccented": ["hop but", "tui but", "bop viet", "hop dung but"]
+    },
+    "T_SHIRT": {
+      "accented": ["áo thun", "áo phông", "áo thun ngắn tay", "áo thun dài tay"],
+      "unaccented": ["ao thun", "ao phong", "ao thun ngan tay", "ao thun dai tay"]
+    },
+    "SHIRT": {
+      "accented": ["áo sơ mi", "sơ mi"],
+      "unaccented": ["ao so mi", "so mi"]
+    },
+    "JACKET": {
+      "accented": ["áo khoác", "áo ấm", "áo khoác chống nắng", "áo khoác giữ ấm"],
+      "unaccented": ["ao khoac", "ao am", "ao khoac chong nang", "ao khoac giu am"]
+    },
+    "TROUSERS": {
+      "accented": ["quần dài", "quần tây", "quần jean", "quần vải"],
+      "unaccented": ["quan dai", "quan tay", "quan jean", "quan vai"]
+    },
+    "SHORTS": {
+      "accented": ["quần ngắn", "quần đùi", "quần short"],
+      "unaccented": ["quan ngan", "quan dui", "quan short"]
+    },
+    "SKIRT": {
+      "accented": ["váy", "chân váy"],
+      "unaccented": ["vay", "chan vay"]
+    },
+    "SHOES": {
+      "accented": ["giày", "giày thể thao", "giày bata", "giày vải"],
+      "unaccented": ["giay", "giay the thao", "giay bata", "giay vai"]
+    },
+    "SANDALS": {
+      "accented": ["dép", "dép quai hậu", "dép lê", "dép kẹp", "dép lào", "sandal"],
+      "unaccented": ["dep", "dep quai hau", "dep le", "dep kep", "dep lao", "sandal"]
+    },
+    "SOCKS": {
+      "accented": ["tất", "vớ", "tất chân", "vớ chân", "tất cổ ngắn", "tất cổ cao"],
+      "unaccented": ["tat", "vo", "tat chan", "vo chan", "tat co ngan", "tat co cao"]
+    },
+    "INSTANT_NOODLES": {
+      "accented": ["mì gói", "gói mì", "mì ăn liền", "mì tôm"],
+      "unaccented": ["mi goi", "goi mi", "mi an lien", "mi tom"]
+    },
+    "RICE": {
+      "accented": ["gạo đóng gói", "gạo", "gạo túi"],
+      "unaccented": ["gao dong goi", "gao", "gao tui"]
+    },
+    "BISCUITS": {
+      "accented": ["bánh đóng gói", "bánh quy", "bánh gói"],
+      "unaccented": ["banh dong goi", "banh quy", "banh goi"]
+    },
+    "CANNED_FOOD": {
+      "accented": ["đồ hộp", "thực phẩm đóng hộp", "cá hộp", "thịt hộp"],
+      "unaccented": ["do hop", "thuc pham dong hop", "ca hop", "thit hop"]
+    },
+    "WATER": {
+      "accented": ["nước đóng chai", "nước suối", "nước uống đóng chai"],
+      "unaccented": ["nuoc dong chai", "nuoc suoi", "nuoc uong dong chai"]
+    },
+    "UHT_MILK": {
+      "accented": ["sữa tiệt trùng", "sữa tươi", "sữa hộp"],
+      "unaccented": ["sua tiet trung", "sua tuoi", "sua hop"]
+    },
+    "JUICE": {
+      "accented": ["nước trái cây đóng hộp", "nước trái cây", "nước ép"],
+      "unaccented": ["nuoc trai cay dong hop", "nuoc trai cay", "nuoc ep"]
+    },
+    "BLANKET": {
+      "accented": ["chăn", "mền", "chăn giữ ấm", "mền mỏng"],
+      "unaccented": ["chan", "men", "chan giu am", "men mong"]
+    },
+    "PILLOW": {
+      "accented": ["gối", "gối nằm", "ruột gối"],
+      "unaccented": ["goi", "goi nam", "ruot goi"]
+    },
+    "MAT": {
+      "accented": ["chiếu", "chiếu ngủ"],
+      "unaccented": ["chieu", "chieu ngu"]
+    },
+    "BED_SHEET": {
+      "accented": ["ga trải giường", "drap trải giường", "ga giường"],
+      "unaccented": ["ga trai giuong", "drap trai giuong", "ga giuong"]
+    },
+    "TOWEL": {
+      "accented": ["khăn", "khăn mặt", "khăn tắm", "khăn lau"],
+      "unaccented": ["khan", "khan mat", "khan tam", "khan lau"]
+    },
+    "SOAP": {
+      "accented": ["xà phòng", "xà bông", "xà bông cục"],
+      "unaccented": ["xa phong", "xa bong", "xa bong cuc"]
+    },
+    "TOOTHBRUSH": {
+      "accented": ["bàn chải", "bàn chải đánh răng"],
+      "unaccented": ["ban chai", "ban chai danh rang"]
+    },
+    "TOOTHPASTE": {
+      "accented": ["kem đánh răng"],
+      "unaccented": ["kem danh rang"]
+    }
+  },
+  "clarify_terms": {
+    "bì": ["NOTEBOOK", "SCHOOL_BAG"],
+    "cặp": ["SCHOOL_BAG", "BACKPACK"],
+    "bút": ["BALLPOINT_PEN", "PENCIL", "PENCIL_CASE"],
+    "viết": ["BALLPOINT_PEN", "PENCIL", "PENCIL_CASE"],
+    "bút mực": ["BALLPOINT_PEN", "PENCIL"],
+    "tap": ["NOTEBOOK", "SCHOOL_BAG"],
+    "vo": ["NOTEBOOK", "SOCKS"]
+  },
+  "out_of_catalog_terms": [
+    "bút máy",
+    "bút mực nước",
+    "áo gió"
+  ],
+  "false_positive_guards": [
+    "tập thể dục",
+    "viết bài",
+    "mì đã nấu"
+  ]
+}

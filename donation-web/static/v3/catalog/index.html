@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="application-name" content="F6 UNLIMITED">
+  <title>Xiu Nhiều "Tráo" · Tra cứu Danh mục vật phẩm</title>
+  <link rel="icon" type="image/svg+xml" href="/static/v3/assets/logo-mark.svg">
+  <link rel="stylesheet" href="/static/v3/styles.css">
+  <link rel="stylesheet" href="/static/v3/catalog/catalog.css">
+</head>
+<body>
+  <header class="standalone-topbar">
+    <div class="standalone-topbar-inner">
+      <a class="brand-link" href="/#/" aria-label='Xiu Nhiều "Tráo" — Về trang chủ'>
+        <img src="/static/v3/assets/logo-xiu-nhieu-trao.svg" alt='Xiu Nhiều "Tráo"' class="brand-logo-full" height="46">
+        <img src="/static/v3/assets/logo-mark.svg" alt="" aria-hidden="true" class="brand-logo-mark" width="40" height="40">
+        <span class="brand-text-mobile">Xiu Nhiều "Tráo"</span>
+      </a>
+      <nav class="nav-btn-group" aria-label="Điều hướng nhanh">
+        <a class="btn btn-secondary btn-sm" href="/#/">Trang chủ</a>
+        <a class="btn btn-secondary btn-sm" href="/#/catalog">Mở danh mục trực quan</a>
+        <a class="btn btn-secondary btn-sm" href="/static/v3/ai/index.html">Trợ lý AI</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <h1>Tra cứu Danh mục &amp; Thuộc tính vật phẩm</h1>
+    <p class="muted">Tìm nhanh trong 34 loại vật phẩm chuẩn bằng tên tiếng Việt hoặc cách gọi địa phương để xem hình minh họa và thuộc tính tương ứng.</p>
+
+    <section>
+      <h2>1. Chọn chế độ &amp; Tìm vật phẩm</h2>
+      <div class="g2-row">
+        <label>Chế độ phiếu
+          <select id="g2-mode">
+            <option value="donation">Người quyên góp</option>
+            <option value="request">Người nhận hỗ trợ</option>
+          </select>
+        </label>
+        <label class="g2-grow">Tìm tên vật phẩm hoặc cách gọi khác
+          <input id="g2-query" type="text" placeholder="Ví dụ: balo học sinh, cục gôm, cuốn tập, mì tôm..." autocomplete="off">
+        </label>
+      </div>
+      <p id="g2-lookup-status" class="g2-hint">Nhập từ khóa để tra cứu 34 loại vật phẩm chuẩn.</p>
+      <div id="g2-candidates" class="g2-candidates"></div>
+    </section>
+
+    <section id="g2-form-section" hidden>
+      <h2>2. Minh họa tham khảo &amp; Thuộc tính động</h2>
+      <div id="g2-item-banner" class="g2-banner"></div>
+      <div id="g2-visual-preview" class="stack" style="margin-bottom: 1rem;"></div>
+      <form id="g2-dynamic-form" class="g2-form">
+        <div class="g2-grid">
+          <label>Phân loại vật phẩm
+            <select id="g2-subtype"></select>
+          </label>
+          <label id="g2-condition-label">Tình trạng
+            <select id="g2-condition"></select>
+          </label>
+          <label>Số lượng
+            <input id="g2-quantity" type="number" min="1" max="100000" value="1" required>
+          </label>
+          <label id="g2-expiry-wrap" hidden>Hạn sử dụng
+            <input id="g2-expiry" type="date">
+          </label>
+        </div>
+        <h3>Thuộc tính theo loại vật phẩm</h3>
+        <div id="g2-attrs-container" class="g2-grid"></div>
+        <div class="g2-actions">
+          <button class="btn btn-primary" type="submit">Xem dữ liệu chuẩn hóa</button>
+        </div>
+      </form>
+      <details class="catalog-table-details">
+        <summary>Xem dữ liệu chuẩn hóa chi tiết</summary>
+        <pre id="g2-output" class="g2-output">{}</pre>
+      </details>
+    </section>
+  </main>
+  <script type="module" src="/static/v3/catalog/catalog.js"></script>
+</body>
+</html>

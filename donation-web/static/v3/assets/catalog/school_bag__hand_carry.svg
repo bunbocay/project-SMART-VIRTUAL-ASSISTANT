@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ kỹ thuật 3/4 Cặp xách tay dáng ngang có 2 khóa cài">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <!-- Subtle technical drafting ground line -->
+  <ellipse cx="148" cy="216" rx="84" ry="8" fill="#EFE7DA" opacity="0.7"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+            <path d="M 134 66 L 134 50 C 134 45, 174 45, 174 50 L 174 66" fill="none" stroke="#231B16" stroke-width="3.6"/>
+            <path d="M 66 78 L 90 66 L 90 184 L 66 172 Z" fill="#F5EFE6" stroke="#231B16" stroke-width="2.1"/>
+            <rect x="90" y="66" width="136" height="118" rx="8" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+            <!-- Structured fold-over flap with double stitching -->
+            <path d="M 90 66 L 226 66 L 226 120 L 90 120 Z" fill="#FFF7E6" stroke="#231B16" stroke-width="2"/>
+            <path d="M 96 72 L 220 72 L 220 114 L 96 114 Z" fill="none" stroke="#6E5E52" stroke-width="1" stroke-dasharray="3 2"/>
+            <!-- Twin buckle straps -->
+            <rect x="114" y="96" width="16" height="40" rx="3" fill="#FFFFFF" stroke="#231B16" stroke-width="1.7"/>
+            <rect x="186" y="96" width="16" height="40" rx="3" fill="#FFFFFF" stroke="#231B16" stroke-width="1.7"/>
+            <rect x="116" y="114" width="12" height="10" rx="2" fill="#FBECEB" stroke="#9E302A" stroke-width="1.5"/>
+            <rect x="188" y="114" width="12" height="10" rx="2" fill="#FBECEB" stroke="#9E302A" stroke-width="1.5"/>
+            <g stroke="#7B6B5F" stroke-width="1.2"><line x1="90" y1="200" x2="226" y2="200"/><line x1="90" y1="196.5" x2="90" y2="203.5"/><line x1="226" y1="196.5" x2="226" y2="203.5"/></g><text x="158.0" y="215" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10.5" font-weight="700" fill="#231B16">Cỡ: Nhỏ · Vừa · Lớn</text><polyline points="154,48 190.1,56 240.0,56" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="154" cy="48" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="240.0" y="45.0" width="118.6" height="22" rx="11" fill="#FFFDF9" stroke="#DFC8A4" stroke-width="1.15"/><text x="299.3" y="59.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#231B16">Quai xách tay cứng</text><polyline points="194,119 213.3,128 240.0,128" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="194" cy="119" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="240.0" y="117.0" width="130.0" height="22" rx="11" fill="#FBECEB" stroke="#E8BCB8" stroke-width="1.15"/><text x="305.0" y="131.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#9E302A">2 khóa cài mặt trước</text>
+  </g>
+</svg>

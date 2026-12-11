@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lịch sử phân bổ — F6U Donation Allocation Assistant</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-page="history">
+  <header id="app-header"></header>
+  <div class="app-body">
+    <aside id="app-sidebar"></aside>
+    <main class="main-content">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Lịch sử phân bổ</h1>
+        </div>
+        <button type="button" class="btn" id="btn-reload-history">Tải lại</button>
+      </div>
+
+      <div id="history-alert" class="alert hidden"></div>
+
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Danh sách các lần chạy</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Mã lần chạy</th>
+                <th>Thuật toán</th>
+                <th>Thời điểm chạy</th>
+                <th>Trạng thái</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="runs-list-tbody">
+              <tr><td colspan="5" class="empty-state">Chưa có lịch sử chạy phân bổ.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="run-detail-card" class="card card-soft hidden">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title" id="run-detail-title">Chi tiết phương án</h2>
+            <p class="muted" id="run-detail-meta"></p>
+          </div>
+          <button type="button" class="btn btn-sm" id="btn-close-run-detail">Đóng</button>
+        </div>
+
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Tổng nhu cầu (đơn vị)</div>
+            <div class="kpi-value" id="hist-requested">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Đã đề xuất (đơn vị)</div>
+            <div class="kpi-value" id="hist-allocated">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Còn thiếu (đơn vị)</div>
+            <div class="kpi-value" id="hist-remaining">—</div>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Phiếu / Dòng</th>
+                <th>Tên món</th>
+                <th>Danh mục</th>
+                <th>Yêu cầu</th>
+                <th>Đã đề xuất</th>
+                <th>Còn thiếu</th>
+                <th>Trạng thái</th>
+              </tr>
+            </thead>
+            <tbody id="run-detail-tbody"></tbody>
+          </table>
+        </div>
+
+        <details style="margin-top:14px;">
+          <summary style="cursor:pointer; font-weight:600;">
+            Chi tiết ghép lô FCFS
+          </summary>
+          <div class="table-wrap" style="margin-top:10px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Mã lô đồ</th>
+                  <th>Mã dòng yêu cầu</th>
+                  <th>Số lượng đề xuất</th>
+                </tr>
+              </thead>
+              <tbody id="hist-fcfs-lines-tbody"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+    </main>
+  </div>
+
+  <script src="js/constants.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/api-client.js"></script>
+  <script src="js/history.js"></script>
+</body>
+</html>

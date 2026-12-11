@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 250" role="img" aria-label="Bản vẽ 3/4 Hộp nước trái cây">
+  <rect x="2" y="2" width="376" height="246" rx="16" fill="#FFFDF9" stroke="#E4D7C7" stroke-width="1.8"/>
+  <ellipse cx="136" cy="212" rx="88" ry="9" fill="#EFE7DA" opacity="0.72"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+
+        <!-- 3/4 Left side panel -->
+        <polygon points="84,68 112,50 112,196 84,182" fill="#F5EFE6" stroke="#231B16" stroke-width="2.1"/>
+        <polygon points="84,68 112,50 190,50 164,68" fill="#FFF7E6" stroke="#231B16" stroke-width="2"/>
+        <!-- Bent straw emerging from top foil hole -->
+        <circle cx="118" cy="59" r="3.5" fill="#E6DAC7" stroke="#231B16" stroke-width="1.2"/>
+        <path d="M 118 59 L 118 34 L 138 28" fill="none" stroke="#9E302A" stroke-width="3.6"/>
+        <line x1="115" y1="38" x2="122" y2="38" stroke="#FFFFFF" stroke-width="1.2"/>
+        <!-- Front face -->
+        <rect x="112" y="68" width="78" height="128" fill="#FFFFFF" stroke="#231B16" stroke-width="2.2"/>
+        <!-- Citrus slice artwork -->
+        <circle cx="151" cy="130" r="24" fill="#FFF7E6" stroke="#E6A844" stroke-width="2.2"/>
+        <circle cx="151" cy="130" r="19" fill="#FFFFFF" stroke="#C84B44" stroke-width="1.3"/>
+        <path d="M 151 111 L 151 149 M 132 130 L 170 130 M 137 116 L 165 144 M 165 116 L 137 144" stroke="#E6A844" stroke-width="1.8"/>
+        <circle cx="151" cy="130" r="3" fill="#FFFFFF"/>
+        <!-- Small leaf on fruit -->
+        <path d="M 158 106 C 166 96, 178 98, 174 108 C 166 110, 160 109, 158 106 Z" fill="#E5F4F0" stroke="#2A7B6F" stroke-width="1.4"/>
+        <polyline points="174,56 195.6,56 222.0,56" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="174" cy="56" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="222.0" y="45.0" width="114.0" height="22" rx="11" fill="#EBF7F0" stroke="#B3DEC6" stroke-width="1.15"/><text x="279.0" y="59.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#1F6B46">Nguyên hộp kín *</text><polyline points="188,128 203.3,120 222.0,120" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="188" cy="128" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="222.0" y="109.0" width="102.0" height="22" rx="11" fill="#EAF3FC" stroke="#B9D4F2" stroke-width="1.15"/><text x="273.0" y="123.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#32649B">180 / 200 ml *</text><polyline points="188,180 203.3,184 222.0,184" fill="none" stroke="#77512F" stroke-width="1.15"/><circle cx="188" cy="180" r="2.8" fill="#9E302A" stroke="#FFFFFF" stroke-width="1.1"/><rect x="222.0" y="173.0" width="96.0" height="22" rx="11" fill="#FBECEB" stroke="#E8BCB8" stroke-width="1.15"/><text x="270.0" y="187.6" text-anchor="middle" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="9.5" font-weight="700" fill="#9E302A">Hạn sử dụng *</text>
+  </g>
+</svg>

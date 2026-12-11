@@ -1,0 +1,24 @@
+{
+  "status": "PROPOSED_REVIEW_BEFORE_ACTIVATION",
+  "exact_alias_candidates": {
+    "BACKPACK": ["ba lô học sinh", "balo học sinh"],
+    "SCHOOL_BAG": ["cặp đi học"],
+    "NOTEBOOK": ["cuốn tập", "quyển tập", "cuốn vở", "vở ô ly", "vở ô li"],
+    "BALLPOINT_PEN": ["bút mực bi"],
+    "PENCIL": ["viết chì"],
+    "ERASER": ["cục gôm", "cục tẩy", "gôm tẩy"],
+    "INSTANT_NOODLES": ["mì ăn liền", "mì tôm"],
+    "BLANKET": ["mền"],
+    "SOAP": ["xà bông"],
+    "SHORTS": ["quần đùi"],
+    "BED_SHEET": ["drap giường"]
+  },
+  "clarify": {
+    "bì": ["BACKPACK", "SCHOOL_BAG"], "cặp": ["BACKPACK", "SCHOOL_BAG"],
+    "bút": ["BALLPOINT_PEN", "PENCIL"], "viết": ["BALLPOINT_PEN", "PENCIL"],
+    "bút mực": ["BALLPOINT_PEN"], "tap": ["NOTEBOOK"], "vo": ["NOTEBOOK", "SOCKS"]
+  },
+  "unsupported_until_contract_review": ["bút mực nước", "bút máy", "áo gió"],
+  "negative_context_examples": ["tập thể dục", "tập chạy", "tập trung", "tập luyện", "viết bài", "mì đã nấu"],
+  "display_groups": {"Bút": ["BALLPOINT_PEN", "PENCIL"], "Túi, cặp": ["BACKPACK", "SCHOOL_BAG"], "Vở, sách": ["NOTEBOOK", "TEXTBOOK", "REFERENCE_BOOK"]}
+}

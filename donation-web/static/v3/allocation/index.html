@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Xiu Nhiều "Tráo" · So sánh phương án phân bổ</title>
+  <link rel="icon" type="image/svg+xml" href="/static/v3/assets/logo-mark.svg">
+  <link rel="stylesheet" href="/static/v3/styles.css">
+  <link rel="stylesheet" href="./allocation.css">
+</head>
+<body>
+  <header class="standalone-topbar">
+    <div class="standalone-topbar-inner">
+      <a class="brand-link" href="/#/" aria-label='Xiu Nhiều "Tráo" — Về trang chủ'>
+        <img src="/static/v3/assets/logo-xiu-nhieu-trao.svg" alt='Xiu Nhiều "Tráo"' class="brand-logo-full" height="46">
+        <img src="/static/v3/assets/logo-mark.svg" alt="" aria-hidden="true" class="brand-logo-mark" width="40" height="40">
+        <span class="brand-text-mobile">Xiu Nhiều "Tráo"</span>
+      </a>
+      <nav class="nav-btn-group" aria-label="Điều hướng nhanh">
+        <a class="btn btn-secondary btn-sm" href="/#/">Trang chủ</a>
+        <a class="btn btn-secondary btn-sm" href="/static/v3/admin/index.html">Cổng quản trị</a>
+        <a class="btn btn-secondary btn-sm" href="/static/v3/queue/index.html">Hàng chờ nhu cầu</a>
+      </nav>
+    </div>
+  </header>
+<main>
+  <h1>So sánh phương án phân bổ</h1>
+  <section>
+    <h2>Phiên Quản trị viên</h2>
+    <p id="auth-status" role="status">Chưa xác thực.</p>
+    <p class="muted">Đăng nhập Quản trị viên tại Trang chủ hoặc Cổng quản trị trong cùng thẻ trình duyệt để chạy so sánh.</p>
+    <div class="nav-btn-group">
+      <a class="btn btn-outline-brand btn-sm" href="/static/v3/admin/index.html">Mở Cổng quản trị</a>
+      <button id="refresh" class="btn btn-secondary btn-sm" type="button">Làm mới dữ liệu hiện tại</button>
+    </div>
+    <p id="snapshot" role="status"></p>
+  </section>
+  <section>
+    <h2>1. So sánh phương án A / B / C</h2>
+    <p class="muted">Phương án A ưu tiên thứ tự gửi trước; phương án B phân bổ công bằng theo ràng buộc; phương án C tối ưu cân bằng theo tham số α. Không cộng gộp các vật phẩm khác đơn vị.</p>
+    <div class="inline-row">
+      <label>Tham số α từ 0 đến 1 <input id="alpha" type="number" min="0" max="1" step="0.01" value="0.5" required></label>
+      <button id="compare" class="btn btn-primary btn-sm" type="button">Chạy so sánh</button>
+    </div>
+    <p id="compare-status" role="status"></p>
+    <div id="comparison"></div>
+  </section>
+  <section>
+    <h2>2. Tạo phương án đề xuất</h2>
+    <p class="muted">Tạo đề xuất chưa giữ kho và chưa tự phê duyệt. Việc kiểm chứng và phê duyệt thực hiện tại Cổng quản trị.</p>
+    <div class="inline-row">
+      <label>Thuật toán <select id="algorithm"><option value="A">Phương án A — Thứ tự trước</option><option value="B">Phương án B — Cân bằng công bằng</option><option value="C">Phương án C — Tối ưu có trọng số</option></select></label>
+      <button id="create-run" class="btn btn-primary btn-sm" type="button">Tạo đề xuất</button>
+    </div>
+    <p id="run-status" role="status"></p>
+    <div id="run-details"></div>
+    <div class="nav-btn-group"><a class="btn btn-outline-brand btn-sm" href="/static/v3/admin/index.html">Mở Cổng quản trị để phê duyệt</a></div>
+  </section>
+</main>
+<script type="module" src="./allocation.js" defer></script>
+</body>
+</html>

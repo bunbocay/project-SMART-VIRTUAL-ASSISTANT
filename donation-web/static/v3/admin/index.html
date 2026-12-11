@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Xiu Nhiều "Tráo" · Cổng Quản trị</title>
+  <link rel="icon" type="image/svg+xml" href="/static/v3/assets/logo-mark.svg" />
+  <link rel="stylesheet" href="../styles.css" />
+  <style>
+    main { max-width: 1240px; margin: 24px auto; padding: 0 20px 48px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap; }
+    .tabs button { background: var(--surface); color: var(--text); border: 1.5px solid var(--border); min-height: 44px; padding: 8px 14px; border-radius: 10px; font-weight: 700; cursor: pointer; }
+    .tabs button.active { background: var(--brand-soft); color: var(--brand); border-color: var(--brand); }
+    .badge.ok { background: var(--success-bg); color: var(--success); border-color: var(--success-border); }
+    .badge.warn { background: var(--warning-bg); color: var(--warning); border-color: var(--warning-border); }
+    .badge.err { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-border); }
+    .badge.info { background: var(--info-bg); color: var(--info); border-color: var(--info-border); }
+    .banner { padding: 12px 16px; border-radius: 10px; margin-bottom: 16px; display: none; font-weight: 600; }
+    .banner.show { display: block; }
+    .banner.err { background: var(--danger-bg); color: var(--danger); border: 1px solid var(--danger-border); }
+    .banner.ok { background: var(--success-bg); color: var(--success); border: 1px solid var(--success-border); }
+    .lot-split-row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
+    .notice { font-size: 15px; color: var(--muted); margin: 8px 0 0; }
+  </style>
+</head>
+<body>
+  <header class="standalone-topbar">
+    <div class="standalone-topbar-inner">
+      <a class="brand-link" href="/#/" aria-label='Xiu Nhiều "Tráo" — Về trang chủ'>
+        <img src="/static/v3/assets/logo-xiu-nhieu-trao.svg" alt='Xiu Nhiều "Tráo"' class="brand-logo-full" height="46" />
+        <img src="/static/v3/assets/logo-mark.svg" alt="" aria-hidden="true" class="brand-logo-mark" width="40" height="40" />
+        <span class="brand-text-mobile">Xiu Nhiều "Tráo"</span>
+      </a>
+      <nav class="nav-btn-group" aria-label="Điều hướng quản trị">
+        <a class="btn btn-secondary btn-sm" href="/#/">Trang chủ</a>
+        <a class="btn btn-secondary btn-sm" href="../inventory.html">Quản lý kho</a>
+        <a class="btn btn-secondary btn-sm" href="../allocation/index.html">So sánh A/B/C</a>
+        <a class="btn btn-secondary btn-sm" href="../results/index.html">Kết quả &amp; Trao nhận</a>
+      </nav>
+      <span id="whoami" class="badge">Chưa đăng nhập</span>
+    </div>
+  </header>
+  <main>
+    <div id="banner" class="banner" role="alert"></div>
+    <section class="card">
+      <div class="row">
+        <input id="login-user" class="input" style="max-width:220px" type="text" placeholder="Tên đăng nhập quản trị" autocomplete="username" aria-label="Tên đăng nhập quản trị" />
+        <input id="login-pass" class="input" style="max-width:220px" type="password" placeholder="Mật khẩu" autocomplete="current-password" aria-label="Mật khẩu" />
+        <button id="btn-login" class="btn btn-primary btn-sm" type="button">Đăng nhập Quản trị</button>
+        <button id="btn-logout" class="btn btn-secondary btn-sm" type="button">Đăng xuất</button>
+      </div>
+      <p class="notice">Mọi quyết định kiểm định, phê duyệt phân bổ và hủy cam kết đều được ghi nhận trực tuyến kèm nhật ký kiểm tra.</p>
+    </section>
+    <section class="card">
+      <h2>Đối soát toàn vẹn dữ liệu</h2>
+      <button id="btn-reconcile" class="btn btn-secondary btn-sm" type="button">Kiểm tra toàn vẹn</button>
+      <div id="reconcile-output" role="status" style="margin-top:8px"></div>
+    </section>
+    <nav class="tabs" aria-label="Chức năng quản trị">
+      <button type="button" data-tab="donations" class="active">1. Duyệt phiếu quyên góp</button>
+      <button type="button" data-tab="requests">2. Duyệt yêu cầu ngoại lệ</button>
+      <button type="button" data-tab="runs">3. Phê duyệt đợt phân bổ</button>
+      <button type="button" data-tab="commitments">4. Quản lý cam kết</button>
+    </nav>
+    <section id="panel-donations" class="card"></section>
+    <section id="panel-requests" class="card" hidden></section>
+    <section id="panel-runs" class="card" hidden></section>
+    <section id="panel-commitments" class="card" hidden></section>
+  </main>
+  <script type="module" src="./admin.js"></script>
+</body>
+</html>

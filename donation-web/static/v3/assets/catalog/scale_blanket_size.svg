@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 164" role="img" aria-label="So sánh kích thước chăn Trẻ em, Đơn và Đôi">
+  <rect x="2" y="2" width="636" height="160" rx="18" fill="#FFFDF8" stroke="#E4D7C7" stroke-width="2"/>
+  <text x="24" y="30" font-family="-apple-system,Segoe UI,Arial,sans-serif" font-size="14" font-weight="800" fill="#30251F">So sánh kích thước Chăn (Trẻ em · Đơn · Đôi)</text>
+  <rect x="44" y="78" width="90" height="62" rx="10" fill="#FFF7E6" stroke="#30251F" stroke-width="2"/>
+  <text x="89" y="114" text-anchor="middle" font-family="sans-serif" font-size="12.5" font-weight="800" fill="#30251F">Trẻ em</text>
+  <rect x="190" y="64" width="136" height="76" rx="10" fill="#E2F4F0" stroke="#30251F" stroke-width="2"/>
+  <text x="258" y="106" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="800" fill="#1F6B46">Chăn đơn</text>
+  <rect x="380" y="50" width="214" height="90" rx="10" fill="#FBECEB" stroke="#30251F" stroke-width="2"/>
+  <text x="487" y="100" text-anchor="middle" font-family="sans-serif" font-size="13.5" font-weight="800" fill="#9E302A">Chăn đôi</text>
+</svg>

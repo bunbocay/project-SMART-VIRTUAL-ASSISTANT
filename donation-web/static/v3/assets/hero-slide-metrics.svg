@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" role="img" aria-label="Minh họa cấu trúc nền tảng 34 loại vật phẩm, 3 vai trò và 3 thuật toán">
+  <defs>
+    <linearGradient id="mBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6B1E1A"/>
+      <stop offset="50%" stop-color="#9A362C"/>
+      <stop offset="100%" stop-color="#E6AD55"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="500" fill="url(#mBg)"/>
+  <!-- Three structured metric cards floating on the right -->
+  <g font-family="-apple-system,Segoe UI,Arial,sans-serif">
+    <rect x="760" y="90" width="160" height="122" rx="20" fill="#FFFDF8" stroke="#681B17" stroke-width="2.5"/>
+    <text x="840" y="150" text-anchor="middle" font-size="42" font-weight="900" fill="#9E302A">34</text>
+    <text x="840" y="182" text-anchor="middle" font-size="14" font-weight="700" fill="#5F4E43">Loại vật phẩm chuẩn</text>
+
+    <rect x="944" y="142" width="168" height="122" rx="20" fill="#FFF7E6" stroke="#681B17" stroke-width="2.5"/>
+    <text x="1028" y="202" text-anchor="middle" font-size="42" font-weight="900" fill="#77512F">3</text>
+    <text x="1028" y="234" text-anchor="middle" font-size="14" font-weight="700" fill="#5F4E43">Vai trò tách biệt</text>
+
+    <rect x="812" y="254" width="194" height="122" rx="20" fill="#EBF7F0" stroke="#1F6B46" stroke-width="2.5"/>
+    <text x="909" y="314" text-anchor="middle" font-size="38" font-weight="900" fill="#1F6B46">A · B · C</text>
+    <text x="909" y="346" text-anchor="middle" font-size="14" font-weight="700" fill="#30251F">Thuật toán phân bổ</text>
+  </g>
+</svg>

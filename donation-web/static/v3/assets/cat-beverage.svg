@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 112" role="img" aria-label="Đồ uống đóng chai">
+  <rect x="2" y="2" width="156" height="108" rx="16" fill="#E5F4F0" stroke="#B3DEC6" stroke-width="2"/>
+  <g stroke="#2B211B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="44" y="18" width="18" height="8" rx="2" fill="#31639C"/>
+    <path d="M 45 26 L 61 26 L 70 42 L 70 90 Q 70 94 53 94 Q 36 94 36 90 L 36 42 Z" fill="#EAF2FB"/>
+    <rect x="36" y="52" width="34" height="22" fill="#FFFFFF"/>
+    <polygon points="88,36 102,28 130,28 118,36" fill="#F6C46A"/>
+    <rect x="88" y="36" width="30" height="56" fill="#FFF7E6"/>
+    <polygon points="118,36 130,28 130,84 118,92" fill="#F6C46A"/>
+    <circle cx="103" cy="64" r="9" fill="#C84B44"/>
+  </g>
+</svg>
