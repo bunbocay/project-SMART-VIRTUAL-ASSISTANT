@@ -193,6 +193,25 @@ If you enabled live AI using shell variables rather than `.env`, restore those p
 
 The fresh demo defaults to **external AI disabled** (`ai.enabled: false` in `phase2.json`). The local/manual workflow can run without a Groq API key. Submissions without a usable AI provider go to manual Admin review as appropriate; offline operation does not fabricate successful provider assessments.
 
+### How to obtain a Groq API key
+
+1. Visit [Groq Console](https://console.groq.com/) and sign in or create an account.
+2. Open [API Keys](https://console.groq.com/keys).
+3. Click **Create API Key** and copy your generated key.
+4. Check the [supported models](https://console.groq.com/docs/models) and [rate limits](https://console.groq.com/docs/rate-limits).
+5. Copy `donation-web/.env.example` to `donation-web/.env`.
+6. Configure your API key and model IDs:
+
+```dotenv
+GROQ_API_KEY=YOUR_OWN_GROQ_API_KEY
+AI_MODEL=YOUR_VERIFIED_TEXT_MODEL_ID
+AI_VISION_MODEL=YOUR_VERIFIED_VISION_MODEL_ID
+```
+
+Continue with the Phase 2 AI configuration instructions below.
+
+Never commit or share your actual API key or local `.env` file.
+
 To enable live Groq for the AI-assisted flows shown in the demonstration:
 
 1. Stop the server and any scheduler worker.
